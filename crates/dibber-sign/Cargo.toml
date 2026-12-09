@@ -1,0 +1,10 @@
+[package]
+name = "dibber-sign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Release signing for Dibber's updater: make the minisign key, sign SHA256SUMS.txt."
+
+[dependencies]
+minisign = "0.10"

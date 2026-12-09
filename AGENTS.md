@@ -1,0 +1,25 @@
+# Dibber
+
+Agile-on-rails kanban driven by an LLM agent loop we own. Rust workspace:
+`crates/dibber-core` (all logic, no GUI) and `crates/dibber-app` (gpui-kit UI).
+Reading order for the core is in `crates/dibber-core/src/lib.rs`.
+
+Read `docs/ROADMAP.md` first for the vision, principles and direction.
+
+## Rules
+- Keep the agent loop barebones and human-readable; no async runtime in core.
+- Only the orchestrator thread writes tickets and git (single writer, message
+  passing).
+- Prefer an open standard over a Dibber-only format. Agent instructions live in
+  the repo's `AGENTS.md` and skills in `.agents/skills/<name>/SKILL.md` (Agent
+  Skills); Dibber changes those only through a ticket branch, like any code.
+- Dibber's own state lives in `<repo>/.dibber/`; never hardcode a language or
+  build tool.
+- API keys only via env vars named in config; never write secrets to files.
+- Don't point Dibber at its own repo, and don't commit unless asked.
+- User-facing copy is plain sentences, with no parenthetical asides.
+
+## Before finishing
+- `cargo test -p dibber-core`
+- `cargo clippy --workspace --all-targets`
+- `cargo fmt --check`

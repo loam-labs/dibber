@@ -1,0 +1,11 @@
+[package]
+name = "dibber-egress"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A tiny allowlist proxy for the containers Dibber's agents run in (std only)."
+
+# No dependencies, and no `workspace = true` keys: Dibber builds this crate
+# alone inside Docker (see Dockerfile), from just this file and src/main.rs.
+[dependencies]

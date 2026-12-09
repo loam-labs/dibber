@@ -1,0 +1,75 @@
+# CI. Every pull request and every push to main runs the same gates on Linux,
+# Windows and macOS: format, clippy, the whole workspace's tests, a debug build
+# and its smoke test. cargo-deny runs next to them. Run the same gates locally
+# before pushing (AGENTS.md).
+# - Docs-only changes run nothing. A newer push cancels the older run.
+# - The compiler version comes from rust-toolchain.toml.
+# - Tests that need Docker, the live web or a browser are #[ignore]d; the weekly
+#   job runs the live web tests and re-checks dependency advisories, so search
+#   engine markup changes and new advisories show up without a code change.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
+  schedule:
+    - cron: "0 6 * * 1" # Mondays, 06:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    if: github.event_name != 'schedule'
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - name: Linux system packages (gpui)
+        if: runner.os == 'Linux'
+        run: bash script/linux-deps.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # A debug build: the smoke test needs the binary, not an optimized one.
+      - run: cargo build -p dibber-app --locked
+      - name: Smoke test the built binary
+        shell: bash
+        run: ./target/debug/dibber --smoke
+
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+
+  web-live:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test -p dibber-core --locked web_live -- --ignored

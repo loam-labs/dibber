@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dibber
+Comment=Local-first software factory: a kanban board run by AI agents
+Exec=dibber %U
+Icon=dev.loamlabs.dibber
+StartupWMClass=dev.loamlabs.dibber
+Categories=Development;ProjectManagement;
+Terminal=false
+MimeType=x-scheme-handler/dibber;

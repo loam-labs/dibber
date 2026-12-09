@@ -1,0 +1,913 @@
+//! A headless browser for agents: open a page, do a few steps, report what a
+//! user would see.
+//!
+//! Drives the Chrome / Edge / Chromium already installed, over the DevTools
+//! protocol (`headless_chrome`, synchronous: no async runtime). Two pieces:
+//!
+//! - `Preview`: the project's dev server (`[preview] start` in project.toml),
+//!   started on a free port in a given checkout and stopped on drop.
+//! - `Session`: one browser + one tab. `check` navigates, runs `Step`s, and
+//!   returns a `PageReport`: status, title, console errors, failed requests,
+//!   clickable controls, visible text and optionally a PNG. The report is
+//!   plain text so models without vision can check their work too.
+//!
+//! Console errors and failed requests are collected by a small script injected
+//! into every page (see `INSTRUMENT`), so everything here is plain JS
+//! evaluation plus a handful of DevTools calls.
+
+use std::cell::Cell;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use headless_chrome::protocol::cdp::{Emulation, Page};
+use headless_chrome::{Browser, LaunchOptions, Tab};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::config::Preview as PreviewConfig;
+use crate::files_server::FilesServer;
+use crate::tools::shell::Contained;
+use crate::tools::truncate;
+
+/// One thing to do on a page. The model writes these as JSON objects, e.g.
+/// `{"action":"click","text":"Save"}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Step {
+    /// Click an element, found by CSS `selector` or by its visible `text`.
+    Click {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Click into a field and type.
+    Type { selector: String, text: String },
+    /// Press a key, e.g. "Enter", "Tab", "Escape".
+    Press { key: String },
+    /// Choose an option in a `<select>` by value or label.
+    Select { selector: String, value: String },
+    /// Wait until an element (or text) appears. Up to 10 s.
+    WaitFor {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Wait a fixed time (animations, debounces). At most 10 s.
+    WaitMs { ms: u64 },
+    /// Scroll an element into view.
+    ScrollTo { selector: String },
+}
+
+/// Whether and how `check` takes a screenshot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Capture {
+    None,
+    /// What fits in the viewport.
+    Viewport,
+    /// The whole page, top to bottom (capped at `MAX_PAGE_HEIGHT`).
+    FullPage,
+}
+
+/// Full-page screenshots stop here; taller pages are cut off.
+const MAX_PAGE_HEIGHT: u32 = 8000;
+
+/// Named viewports for `check_page`, so models don't have to know device sizes.
+/// (name, width, height, mobile)
+pub const VIEWPORTS: &[(&str, u32, u32, bool)] =
+    &[("desktop", 1280, 800, false), ("tablet", 820, 1180, true), ("mobile", 390, 844, true)];
+
+/// What a page looks like to a user, plus a screenshot if asked for.
+#[derive(Debug, Default)]
+pub struct PageReport {
+    pub url: String,
+    /// The viewport the page was looked at in, `[width, height]`.
+    pub viewport: [u32; 2],
+    /// Full page height in CSS pixels.
+    pub page_height: u32,
+    /// Page width when it is wider than the viewport (sideways scrolling).
+    pub overflow_width: Option<u32>,
+    pub status: Option<u64>,
+    pub title: String,
+    pub console: Vec<String>,
+    /// console.log/info/debug output, last few lines.
+    pub logs: Vec<String>,
+    pub failed_requests: Vec<String>,
+    pub controls: Vec<String>,
+    pub text: String,
+    /// Steps that couldn't be done (the rest still ran).
+    pub step_errors: Vec<String>,
+    pub png: Option<Vec<u8>>,
+}
+
+impl PageReport {
+    /// Compact text for the model.
+    pub fn to_text(&self) -> String {
+        let status = self.status.filter(|s| *s > 0).map(|s| format!(" (HTTP {s})")).unwrap_or_default();
+        let list = |items: &[String]| {
+            if items.is_empty() { " none".to_string() } else { items.iter().map(|i| format!("\n- {i}")).collect() }
+        };
+        let mut out = format!("url: {}{status}\ntitle: {}\n", self.url, self.title);
+        let [w, h] = self.viewport;
+        if w > 0 {
+            out.push_str(&format!("viewport: {w}x{h}, page height {}px\n", self.page_height));
+        }
+        if let Some(ow) = self.overflow_width {
+            out.push_str(&format!(
+                "horizontal overflow: the page is {ow}px wide in a {w}px viewport (users must scroll sideways)\n"
+            ));
+        }
+        if !self.step_errors.is_empty() {
+            out.push_str(&format!("step problems:{}\n", list(&self.step_errors)));
+        }
+        out.push_str(&format!("console errors/warnings:{}\n", list(&self.console)));
+        if !self.logs.is_empty() {
+            out.push_str(&format!("console.log (last {}):{}\n", self.logs.len(), list(&self.logs)));
+        }
+        out.push_str(&format!("failed requests:{}\n", list(&self.failed_requests)));
+        out.push_str(&format!(
+            "controls (use in steps as {{\"action\":\"click\",\"selector\":...}} or {{\"action\":\"click\",\"text\":...}}):{}\n",
+            list(&self.controls)
+        ));
+        out.push_str(&format!("visible text:\n{}", if self.text.trim().is_empty() { "(none)" } else { &self.text }));
+        out
+    }
+}
+
+/// Find a Chromium-based browser: the configured path, `$CHROME`, then the
+/// usual install locations (on Windows, Edge is always there).
+pub fn find_browser(configured: &str) -> Result<PathBuf> {
+    if !configured.trim().is_empty() {
+        let p = PathBuf::from(configured.trim());
+        if p.exists() {
+            return Ok(p);
+        }
+        bail!("[preview] browser = {configured:?} doesn't exist");
+    }
+    headless_chrome::browser::default_executable().map_err(|_| {
+        anyhow::anyhow!(
+            "no Chrome, Edge or Chromium found. Install one, or set [preview] browser in .dibber/project.toml"
+        )
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The project's dev server
+// ---------------------------------------------------------------------------
+
+/// A running dev server. Stopped (with its child processes) on drop.
+pub struct Preview {
+    child: Option<Contained>,
+    pub url: String,
+    log: PathBuf,
+    /// Started in a toolchain container: stopping also kills it in there.
+    inside: Option<(std::sync::Arc<crate::toolchain::Toolchain>, String)>,
+    /// The configured URL, when the server answered somewhere else (it
+    /// printed its own address, e.g. it ignored `{port}`).
+    pub moved_from: Option<String>,
+}
+
+/// `url`, then the same with `localhost` spelled `127.0.0.1` and `[::1]`
+/// (a server may listen on only one of IPv4 and IPv6).
+fn loopback_variants(url: &str) -> Vec<String> {
+    let mut out = vec![url.to_string()];
+    if url.contains("://localhost") {
+        out.push(url.replacen("://localhost", "://127.0.0.1", 1));
+        out.push(url.replacen("://localhost", "://[::1]", 1));
+    }
+    out
+}
+
+/// Local addresses a dev server printed in its output ("Local:
+/// http://localhost:5173/"), newest last, color codes removed. `0.0.0.0`
+/// (all interfaces) is read as `localhost`.
+fn announced_urls(log: &str) -> Vec<String> {
+    static ANSI: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static LOCAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let ansi = ANSI.get_or_init(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
+    let local = LOCAL.get_or_init(|| {
+        regex::Regex::new(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):\d{2,5}(?:/[^\s'\x22<>]*)?").unwrap()
+    });
+    let clean = ansi.replace_all(log, "");
+    let mut out: Vec<String> = vec![];
+    for m in local.find_iter(&clean) {
+        let mut u = m.as_str().trim_end_matches(['.', ',', ')']).replacen("://0.0.0.0", "://localhost", 1);
+        if !u[u.find("://").map_or(0, |i| i + 3)..].contains('/') {
+            u.push('/');
+        }
+        out.retain(|x| x != &u);
+        out.push(u);
+    }
+    out
+}
+
+impl Preview {
+    /// The app to look at in `root`: start `[preview] start` there on a free
+    /// port (after `setup`), or use `url` as-is when there's no start command.
+    /// `None` when nothing is configured. The commands run with `base_env`
+    /// (the scrubbed environment, see `envscrub.rs`) plus `env` (services).
+    /// With `toolchain`, both commands run in the ticket's container, on one
+    /// of its published ports, with `HOST=0.0.0.0` so the server answers
+    /// from outside the container.
+    pub fn start(
+        cfg: &PreviewConfig,
+        root: &Path,
+        shell: &[String],
+        base_env: &[(String, String)],
+        env: &[(String, String)],
+        toolchain: Option<&std::sync::Arc<crate::toolchain::Toolchain>>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Self>> {
+        if cfg.start.trim().is_empty() {
+            if !cfg.configured() {
+                return Ok(None);
+            }
+            return Ok(Some(Self {
+                child: None,
+                url: cfg.url.clone(),
+                log: PathBuf::new(),
+                inside: None,
+                moved_from: None,
+            }));
+        }
+        let port = match toolchain {
+            Some(tc) => tc.port().context("the dev container has no published port for the app")?,
+            None => free_port()?,
+        };
+        let fill = |s: &str| s.replace("{port}", &port.to_string());
+        let (prog, prefix) = shell.split_first().context("no shell configured")?;
+        // One command line, on this machine or in the container.
+        let command = |line: &str, extra: &[(&str, String)]| -> (Command, Option<String>) {
+            match toolchain {
+                Some(tc) => {
+                    let mut all = env.to_vec();
+                    all.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+                    let id = crate::toolchain::exec_id();
+                    (tc.command(&id, line, &all), Some(id))
+                }
+                None => {
+                    let mut cmd = crate::proc::command(prog);
+                    cmd.args(prefix)
+                        .arg(line)
+                        .current_dir(root)
+                        .env_clear()
+                        .envs(base_env.iter().map(|(k, v)| (k, v)))
+                        .envs(env.iter().map(|(k, v)| (k, v)))
+                        .envs(extra.iter().map(|(k, v)| (k, v)));
+                    (cmd, None)
+                }
+            }
+        };
+        let mut extra = vec![("PORT", port.to_string())];
+        if toolchain.is_some() {
+            extra.push(("HOST", "0.0.0.0".to_string()));
+        }
+
+        if let Some(tc) = toolchain {
+            tc.before().context("copying the worktree into the container")?;
+        }
+        if !cfg.setup.trim().is_empty() {
+            let out = command(&fill(&cfg.setup), &extra)
+                .0
+                .stdin(Stdio::null())
+                .output()
+                .with_context(|| format!("running [preview] setup `{}`", cfg.setup))?;
+            if let Some(tc) = toolchain {
+                tc.after().context("copying the setup's file changes back to the worktree")?;
+            }
+            if !out.status.success() {
+                bail!(
+                    "[preview] setup `{}` failed:\n{}",
+                    cfg.setup,
+                    truncate(&String::from_utf8_lossy(&out.stderr), 3000)
+                );
+            }
+        }
+
+        let log = std::env::temp_dir().join(format!("dibber-preview-{port}.log"));
+        let log_file = std::fs::File::create(&log)?;
+        let (mut cmd, exec) = command(&fill(&cfg.start), &extra);
+        cmd.stdin(Stdio::null()).stdout(log_file.try_clone()?).stderr(log_file);
+        // Contained, so drop can stop the whole tree.
+        let child = Contained::spawn(&mut cmd).with_context(|| format!("starting [preview] `{}`", cfg.start))?;
+        let inside = toolchain.cloned().zip(exec);
+        let mut preview = Self { child: Some(child), url: fill(&cfg.url), log, inside, moved_from: None };
+        preview.wait_ready(Duration::from_secs(cfg.ready_timeout_secs.max(1)), cancel)?;
+        Ok(Some(preview))
+    }
+
+    /// Poll until the server answers anything (even a 404). Besides the
+    /// configured URL it tries the other loopback spellings of `localhost`
+    /// and, on this machine, the address the server itself printed: a dev
+    /// server that ignores `{port}` still works. Then `url` is the one that
+    /// answered and `moved_from` the configured one.
+    fn wait_ready(&mut self, timeout: Duration, cancel: &AtomicBool) -> Result<()> {
+        let http = ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build();
+        let start = Instant::now();
+        let configured = self.url.clone();
+        loop {
+            let mut tries = loopback_variants(&configured);
+            // A port printed inside a container isn't reachable from here.
+            if self.inside.is_none() {
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                for u in announced_urls(&log) {
+                    if !tries.contains(&u) {
+                        tries.push(u);
+                    }
+                }
+            }
+            for url in tries {
+                if let Ok(_) | Err(ureq::Error::Status(..)) = http.get(&url).call() {
+                    if url != configured {
+                        self.moved_from = Some(configured);
+                    }
+                    self.url = url;
+                    return Ok(());
+                }
+            }
+            if let Some(proc) = &mut self.child
+                && let Ok(Some(status)) = proc.child.try_wait()
+            {
+                bail!("the preview server exited ({status}) before answering:\n{}", self.log_tail());
+            }
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            if start.elapsed() > timeout {
+                bail!(
+                    "the preview server didn't answer at {} within {}s:\n{}",
+                    self.url,
+                    timeout.as_secs(),
+                    self.log_tail()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    fn log_tail(&self) -> String {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let tail: Vec<&str> = text.lines().rev().take(30).collect();
+        tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        let Some(mut proc) = self.child.take() else { return };
+        // Dev servers spawn children (node, vite...): stop the whole tree.
+        if let Some((tc, exec)) = &self.inside {
+            tc.stop(exec);
+        }
+        proc.kill_all();
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
+/// Escape one path segment for a URL.
+fn url_escape(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn free_port() -> Result<u16> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+// ---------------------------------------------------------------------------
+// Browser session
+// ---------------------------------------------------------------------------
+
+/// One headless browser + tab, plus the app it looks at. Dropping it closes
+/// the browser and stops the server.
+pub struct Session {
+    // Field order = drop order: tab, then browser, then the server.
+    tab: Arc<Tab>,
+    _browser: Browser,
+    preview: Option<Preview>,
+    /// Project files resolve against this.
+    root: PathBuf,
+    /// Serves `root` over http when there is no app (`file://` pages break
+    /// ES modules and `fetch`). `None` if it couldn't start: then `file://`.
+    files: Option<FilesServer>,
+    viewport: Cell<[u32; 2]>,
+}
+
+/// Injected into every page before its own scripts: records console errors,
+/// uncaught exceptions and failed loads/fetches in `window.__dibber`.
+const INSTRUMENT: &str = r#"
+(() => {
+  if (window.__dibber) return;
+  const d = window.__dibber = { console: [], logs: [], failed: [] };
+  const fmt = a => a.map(x => { try { return typeof x === 'string' ? x : (x instanceof Error ? x.message : JSON.stringify(x)); } catch { return String(x); } }).join(' ').slice(0, 500);
+  for (const level of ['error', 'warn']) {
+    const orig = console[level];
+    console[level] = function (...a) { d.console.push(level + ': ' + fmt(a)); return orig.apply(this, a); };
+  }
+  for (const level of ['log', 'info', 'debug']) {
+    const orig = console[level];
+    console[level] = function (...a) { d.logs.push(fmt(a)); if (d.logs.length > 200) d.logs.shift(); return orig.apply(this, a); };
+  }
+  window.addEventListener('error', e => {
+    const t = e.target;
+    if (t && t !== window && (t.src || t.href)) d.failed.push('failed to load ' + (t.src || t.href));
+    else d.console.push('uncaught: ' + (e.message || 'error'));
+  }, true);
+  window.addEventListener('unhandledrejection', e => d.console.push('unhandled rejection: ' + fmt([e.reason])));
+  const f = window.fetch;
+  if (f) window.fetch = function (...a) {
+    const url = String(a[0] && a[0].url || a[0]);
+    return f.apply(this, a).then(r => { if (r.status >= 400) d.failed.push(r.status + ' ' + url); return r; },
+                                 err => { d.failed.push('failed ' + url + ': ' + err); throw err; });
+  };
+})();
+"#;
+
+/// Gathers the report (everything except the screenshot) as JSON.
+const REPORT: &str = r#"
+(() => {
+  const d = window.__dibber || { console: [], logs: [], failed: [] };
+  const nav = performance.getEntriesByType('navigation')[0];
+  const failed = d.failed.concat(performance.getEntriesByType('resource')
+    .filter(r => r.responseStatus >= 400).map(r => r.responseStatus + ' ' + r.name));
+  const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const label = el => (el.innerText || el.value || el.getAttribute('aria-label') || el.placeholder || el.title || el.name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  const sel = el => {
+    if (el.id) return '#' + CSS.escape(el.id);
+    for (const a of ['data-testid', 'name', 'aria-label']) {
+      const v = el.getAttribute(a); if (v) return el.tagName.toLowerCase() + '[' + a + '="' + v.replace(/"/g, '\\"') + '"]';
+    }
+    return null;
+  };
+  const controls = [...document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=link],[role=tab]')]
+    .filter(visible).slice(0, 40).map(el => {
+      const tag = el.tagName.toLowerCase() + (el.type && el.tagName !== 'BUTTON' ? '[' + el.type + ']' : '');
+      const s = sel(el);
+      return tag + ' "' + label(el) + '"' + (s ? ' -> ' + s : '');
+    });
+  const de = document.documentElement;
+  return JSON.stringify({
+    url: location.href, title: document.title, status: nav ? (nav.responseStatus || null) : null,
+    scroll_width: de.scrollWidth, client_width: de.clientWidth, page_height: de.scrollHeight,
+    console: d.console.slice(-20), logs: (d.logs || []).slice(-30), failed: [...new Set(failed)].slice(-20), controls,
+    text: document.body ? document.body.innerText : ''
+  });
+})()
+"#;
+
+impl Session {
+    /// Launch a browser looking at `preview` (if any) with project files under `root`.
+    pub fn launch(cfg: &PreviewConfig, preview: Option<Preview>, root: &Path) -> Result<Self> {
+        let path = find_browser(&cfg.browser)?;
+        let [w, h] = cfg.viewport;
+        let options = LaunchOptions::default_builder()
+            .path(Some(path.clone()))
+            .headless(true)
+            .window_size(Some((w, h)))
+            // Agents think between calls; don't let the connection idle out.
+            .idle_browser_timeout(Duration::from_secs(3600))
+            .build()
+            .map_err(|e| anyhow::anyhow!("browser options: {e}"))?;
+        let browser = Browser::new(options).with_context(|| format!("starting {}", path.display()))?;
+        let tab = browser.new_tab().context("opening a browser tab")?;
+        tab.set_default_timeout(Duration::from_secs(30));
+        tab.call_method(Page::Enable { enable_file_chooser_opened_event: None })?;
+        tab.call_method(Page::AddScriptToEvaluateOnNewDocument {
+            source: INSTRUMENT.to_string(),
+            world_name: None,
+            include_command_line_api: None,
+            run_immediately: None,
+        })?;
+        let files = if preview.is_none() { FilesServer::start(root).ok() } else { None };
+        let s = Self { tab, _browser: browser, preview, root: root.to_path_buf(), files, viewport: Cell::new([w, h]) };
+        // The window size includes browser chrome; pin the page area itself.
+        s.set_viewport(w, h, false)?;
+        Ok(s)
+    }
+
+    /// Resize the page area, e.g. to check a mobile layout. Stays until changed.
+    pub fn set_viewport(&self, width: u32, height: u32, mobile: bool) -> Result<()> {
+        self.tab.call_method(Emulation::SetDeviceMetricsOverride {
+            width,
+            height,
+            device_scale_factor: 1.0,
+            mobile,
+            scale: None,
+            screen_width: None,
+            screen_height: None,
+            position_x: None,
+            position_y: None,
+            dont_set_visible_size: None,
+            screen_orientation: None,
+            viewport: None,
+            display_feature: None,
+            device_posture: None,
+        })?;
+        self.viewport.set([width, height]);
+        Ok(())
+    }
+
+    /// Whether a preview is configured for the project.
+    pub fn has_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Turn what the model wrote into a URL: an absolute URL, a path on the
+    /// app ("/settings"), or a project file ("docs/index.html").
+    pub fn resolve_target(&self, target: &str) -> Result<String> {
+        let target = target.trim();
+        if ["http://", "https://", "file://", "about:", "data:"].iter().any(|p| target.starts_with(p)) {
+            return Ok(target.to_string());
+        }
+        // "index.html?level=2#top": the file is the part before the query.
+        let split = target.find(['?', '#']).unwrap_or(target.len());
+        let (path, suffix) = target.split_at(split);
+        let mut rel = path.trim_start_matches('/').to_string();
+        // Without an app, a folder path means its index.html, as on a static
+        // server: models reach for '/' first, and failing that they start servers.
+        if self.preview.is_none() && (rel.is_empty() || rel.ends_with('/')) {
+            rel.push_str("index.html");
+        }
+        let rel = rel.as_str();
+        let file = self.root.join(rel);
+        let is_file = !rel.is_empty() && file.is_file() && !rel.contains("..");
+        match &self.preview {
+            // On the app, a path is a route, unless it only exists as a file and isn't routed.
+            Some(p) if !is_file || target.starts_with('/') => {
+                Ok(format!("{}/{}{suffix}", p.url.trim_end_matches('/'), rel))
+            }
+            _ if is_file && self.files.is_some() => {
+                let url = self.files.as_ref().map_or("", |f| f.url.as_str());
+                let path: Vec<String> = rel.split(['/', '\\']).map(url_escape).collect();
+                Ok(format!("{url}/{}{suffix}", path.join("/")))
+            }
+            _ if is_file => {
+                let abs = file.canonicalize()?.to_string_lossy().replace('\\', "/");
+                let abs = abs.trim_start_matches("//?/");
+                let url = if abs.starts_with('/') { format!("file://{abs}") } else { format!("file:///{abs}") };
+                Ok(url + suffix)
+            }
+            _ => bail!(
+                "{target:?} isn't a file in the project, and no app is configured to open it on \
+                 (set [preview] start or url in .dibber/project.toml, or give a full URL)"
+            ),
+        }
+    }
+
+    /// Open `target` (or stay on the current page), run `steps`, report.
+    pub fn check(&self, target: Option<&str>, steps: &[Step], capture: Capture) -> Result<PageReport> {
+        // Nothing open yet: no target means the home page, not about:blank.
+        let target =
+            target.filter(|t| !t.trim().is_empty()).or_else(|| (self.tab.get_url() == "about:blank").then_some("/"));
+        if let Some(t) = target {
+            let url = self.resolve_target(t)?;
+            self.tab.navigate_to(&url).with_context(|| format!("opening {url}"))?;
+            self.tab.wait_until_navigated().with_context(|| format!("loading {url}"))?;
+        }
+        self.settle();
+        let mut step_errors = vec![];
+        for (i, step) in steps.iter().enumerate() {
+            if let Err(e) = self.step(step) {
+                step_errors.push(format!("step {} {}: {e:#}", i + 1, serde_json::to_string(step).unwrap_or_default()));
+                break; // later steps usually depend on this one
+            }
+            self.settle();
+        }
+        let raw = self.tab.evaluate(REPORT, false)?.value.context("page report was empty")?;
+        let v: Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
+        let strings = |k: &str| -> Vec<String> {
+            v[k].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
+        };
+        let num = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
+        let page_height = num("page_height");
+        let png = match capture {
+            Capture::None => None,
+            Capture::Viewport => {
+                Some(self.tab.capture_screenshot(Page::CaptureScreenshotFormatOption::Png, None, None, true)?)
+            }
+            Capture::FullPage => Some(self.full_page_png(page_height)?),
+        };
+        let [vw, vh] = self.viewport.get();
+        Ok(PageReport {
+            url: v["url"].as_str().unwrap_or_default().to_string(),
+            viewport: [vw, vh],
+            page_height,
+            overflow_width: (num("scroll_width") > num("client_width") + 1).then(|| num("scroll_width")),
+            status: v["status"].as_u64(),
+            title: v["title"].as_str().unwrap_or_default().to_string(),
+            console: strings("console"),
+            logs: strings("logs"),
+            failed_requests: strings("failed"),
+            controls: strings("controls"),
+            text: truncate(v["text"].as_str().unwrap_or_default().trim(), 4000),
+            step_errors,
+            png,
+        })
+    }
+
+    /// The whole page in one PNG, without resizing the viewport.
+    fn full_page_png(&self, page_height: u32) -> Result<Vec<u8>> {
+        let [w, h] = self.viewport.get();
+        let height = page_height.clamp(h, MAX_PAGE_HEIGHT);
+        let data = self
+            .tab
+            .call_method(Page::CaptureScreenshot {
+                format: Some(Page::CaptureScreenshotFormatOption::Png),
+                quality: None,
+                clip: Some(Page::Viewport { x: 0.0, y: 0.0, width: w.into(), height: height.into(), scale: 1.0 }),
+                from_surface: Some(true),
+                capture_beyond_viewport: Some(true),
+                optimize_for_speed: None,
+            })?
+            .data;
+        Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
+    }
+
+    /// Let the page finish loading and rendering (best effort, max ~3 s).
+    /// Open `url` and return the page's HTML after its scripts have run
+    /// (`fetch_url` on pages built by scripts).
+    pub fn rendered_html(&self, url: &str) -> Result<String> {
+        self.tab.navigate_to(url).with_context(|| format!("opening {url}"))?;
+        self.tab.wait_until_navigated().with_context(|| format!("loading {url}"))?;
+        self.settle();
+        let html = self.tab.evaluate("document.documentElement.outerHTML", false)?.value;
+        Ok(html.and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default())
+    }
+
+    fn settle(&self) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let ready = self
+                .tab
+                .evaluate("document.readyState", false)
+                .ok()
+                .and_then(|r| r.value)
+                .is_some_and(|v| v == "complete");
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    fn step(&self, step: &Step) -> Result<()> {
+        match step {
+            Step::Click { selector, text } => {
+                let css = self.mark(selector.as_deref(), text.as_deref())?;
+                self.tab.find_element(&css)?.click()?;
+            }
+            Step::Type { selector, text } => {
+                let css = self.mark(Some(selector), None)?;
+                self.tab.find_element(&css)?.click()?;
+                self.tab.type_str(text)?;
+            }
+            Step::Press { key } => {
+                self.tab.press_key(key)?;
+            }
+            Step::Select { selector, value } => {
+                let js = format!(
+                    "(() => {{ const s = document.querySelector({sel}); if (!s) return 'no element matches the selector';
+                       const o = [...s.options].find(o => o.value === {val} || o.text.trim() === {val});
+                       if (!o) return 'no option ' + {val}; s.value = o.value;
+                       s.dispatchEvent(new Event('input', {{bubbles: true}})); s.dispatchEvent(new Event('change', {{bubbles: true}})); return ''; }})()",
+                    sel = js_str(selector),
+                    val = js_str(value)
+                );
+                self.js_ok(&js)?;
+            }
+            Step::WaitFor { selector, text } => {
+                let js = match (selector, text) {
+                    (Some(s), _) => format!("!!document.querySelector({})", js_str(s)),
+                    (None, Some(t)) => format!("document.body && document.body.innerText.includes({})", js_str(t)),
+                    (None, None) => bail!("wait_for needs a selector or text"),
+                };
+                let start = Instant::now();
+                loop {
+                    if self.tab.evaluate(&js, false)?.value == Some(Value::Bool(true)) {
+                        break;
+                    }
+                    if start.elapsed() > Duration::from_secs(10) {
+                        bail!("still not there after 10s");
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+            Step::WaitMs { ms } => std::thread::sleep(Duration::from_millis((*ms).min(10_000))),
+            Step::ScrollTo { selector } => {
+                let css = self.mark(Some(selector), None)?;
+                self.tab.find_element(&css)?.scroll_into_view()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Find an element by selector or visible text and tag it, so DevTools
+    /// can act on it with a real mouse click. Returns the CSS to use.
+    fn mark(&self, selector: Option<&str>, text: Option<&str>) -> Result<String> {
+        let find = match (selector, text) {
+            (Some(s), _) => format!("document.querySelector({})", js_str(s)),
+            (None, Some(t)) => format!(
+                "(() => {{ const want = {t}.trim().toLowerCase();
+                   const all = [...document.querySelectorAll('button,a,[role=button],[role=link],[role=tab],input[type=submit],input[type=button],label,summary,option,li,span,div')];
+                   const label = el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').toLowerCase();
+                   return all.find(el => label(el) === want) || all.find(el => label(el).includes(want)); }})()",
+                t = js_str(t)
+            ),
+            (None, None) => bail!("give a selector or text"),
+        };
+        let js = format!(
+            "(() => {{ document.querySelectorAll('[data-dibber-target]').forEach(e => e.removeAttribute('data-dibber-target'));
+               const el = {find}; if (!el) return 'no element found';
+               el.setAttribute('data-dibber-target', '1'); return ''; }})()"
+        );
+        self.js_ok(&js)?;
+        Ok("[data-dibber-target='1']".into())
+    }
+
+    /// Run JS that returns '' on success or an error message.
+    fn js_ok(&self, js: &str) -> Result<()> {
+        match self.tab.evaluate(js, false)?.value {
+            Some(Value::String(s)) if !s.is_empty() => bail!(s),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "''".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_address_a_dev_server_printed() {
+        // Vite colors its banner; the port is in bold.
+        let vite = "\x1b[32m  VITE v8.0.1\x1b[39m  ready in 312 ms\n\n  \x1b[32m➜\x1b[39m  \x1b[1mLocal\x1b[22m:   \
+                    \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\n  ➜  Network: use --host to expose\n";
+        assert_eq!(announced_urls(vite), ["http://localhost:5173/"]);
+        // Plain servers, all interfaces, trailing punctuation, the newest last.
+        let log = "Listening on http://0.0.0.0:3000.\nPlaypit running at http://localhost:51761\n";
+        assert_eq!(announced_urls(log), ["http://localhost:3000/", "http://localhost:51761/"]);
+        // Remote addresses are never followed.
+        assert!(announced_urls("see https://example.com:8443/docs").is_empty());
+    }
+
+    #[test]
+    fn localhost_is_tried_on_ipv4_and_ipv6() {
+        assert_eq!(
+            loopback_variants("http://localhost:4000/app"),
+            ["http://localhost:4000/app", "http://127.0.0.1:4000/app", "http://[::1]:4000/app"]
+        );
+        assert_eq!(loopback_variants("http://10.0.0.2/"), ["http://10.0.0.2/"]);
+    }
+
+    #[test]
+    fn steps_parse_from_model_json() {
+        let steps: Vec<Step> = serde_json::from_str(
+            r##"[{"action":"click","text":"Save"},{"action":"type","selector":"#q","text":"hi"},{"action":"wait_ms","ms":50}]"##,
+        )
+        .unwrap();
+        assert_eq!(steps[0], Step::Click { selector: None, text: Some("Save".into()) });
+        assert_eq!(steps.len(), 3);
+    }
+
+    #[test]
+    fn report_text_is_compact() {
+        let r = PageReport {
+            url: "http://x/".into(),
+            status: Some(200),
+            title: "Home".into(),
+            console: vec!["error: boom".into()],
+            logs: vec!["score=3".into()],
+            ..Default::default()
+        };
+        let t = r.to_text();
+        assert!(t.contains("url: http://x/ (HTTP 200)"));
+        assert!(t.contains("- error: boom"));
+        assert!(t.contains("failed requests: none"));
+        assert!(t.contains("console.log (last 1):\n- score=3"), "{t}");
+    }
+
+    /// Real browser against a file page. Skips when no browser is installed.
+    #[test]
+    fn checks_a_real_page() {
+        let cfg = PreviewConfig::default();
+        if find_browser("").is_err() {
+            eprintln!("skipping: no Chrome/Edge/Chromium installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dibber-browser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<!doctype html><title>Greeter</title>
+               <button id="go" onclick="document.getElementById('out').textContent='Hello, Ada'">Greet</button>
+               <p id="out"></p><script>console.error('boom'); console.log('ready', {n: 2})</script>"#,
+        )
+        .unwrap();
+        let s = Session::launch(&cfg, None, &dir).unwrap();
+        let r = s.check(Some("index.html"), &[], Capture::None).unwrap();
+        assert_eq!(r.title, "Greeter");
+        assert!(r.console.iter().any(|c| c.contains("boom")), "{r:?}");
+        assert!(r.logs.iter().any(|c| c == r#"ready {"n":2}"#), "{r:?}");
+        assert!(r.controls.iter().any(|c| c.contains("Greet") && c.contains("#go")), "{r:?}");
+
+        let r =
+            s.check(None, &[Step::Click { selector: None, text: Some("Greet".into()) }], Capture::Viewport).unwrap();
+        assert!(r.step_errors.is_empty(), "{r:?}");
+        assert!(r.text.contains("Hello, Ada"), "{}", r.text);
+        assert!(r.png.as_deref().is_some_and(|p| p.starts_with(b"\x89PNG")));
+        assert_eq!(r.viewport, [1280, 800]);
+        assert_eq!(r.overflow_width, None);
+
+        // A wide element on a phone: reported as overflow; full page is taller than the viewport.
+        std::fs::write(
+            dir.join("wide.html"),
+            r#"<!doctype html><meta name="viewport" content="width=device-width"><title>Wide</title>
+               <div style="width:600px;height:3000px">wide</div>"#,
+        )
+        .unwrap();
+        s.set_viewport(390, 844, true).unwrap();
+        let r = s.check(Some("wide.html"), &[], Capture::FullPage).unwrap();
+        assert!(r.overflow_width.is_some_and(|w| w >= 600), "{r:?}");
+        assert!(r.to_text().contains("horizontal overflow"), "{}", r.to_text());
+        let png = r.png.unwrap();
+        let png_height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        assert!(png_height > 844, "full page should be taller than the viewport: {png_height}");
+
+        // ES modules and fetch work: pages are served over http, not file://.
+        std::fs::write(dir.join("data.json"), r#"{"name":"Ada"}"#).unwrap();
+        std::fs::write(dir.join("app.js"), "export const greet = n => 'Hi ' + n;").unwrap();
+        std::fs::write(
+            dir.join("mod.html"),
+            r#"<!doctype html><title>Mod</title><p id="o"></p><script type="module">
+               import { greet } from './app.js';
+               const d = await (await fetch('data.json')).json();
+               document.getElementById('o').textContent = greet(d.name);</script>"#,
+        )
+        .unwrap();
+        s.set_viewport(1280, 800, false).unwrap();
+        let r = s.check(Some("mod.html?level=2"), &[], Capture::None).unwrap();
+        assert!(r.url.starts_with("http://127.0.0.1:") && r.url.ends_with("/mod.html?level=2"), "{r:?}");
+        assert!(r.text.contains("Hi Ada"), "{r:?}");
+
+        assert!(s.resolve_target("/missing.html").is_err());
+        // No app configured: '/' is the project's index.html, like a static server.
+        std::fs::write(dir.join("index.html"), "<title>Home</title>").unwrap();
+        assert!(s.resolve_target("/").unwrap().ends_with("/index.html"));
+        assert!(s.resolve_target("/nope/").is_err());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// `[preview] start` runs a real server on a free port and stops it on drop.
+    /// Needs Python and a browser: `cargo test -p dibber-core -- --ignored`.
+    #[test]
+    #[ignore]
+    fn starts_and_stops_a_dev_server() {
+        let dir = std::env::temp_dir().join(format!("dibber-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<title>Served</title><p>from the dev server</p>").unwrap();
+        let cfg = PreviewConfig { start: "python -m http.server {port}".into(), ..Default::default() };
+        let shell = crate::config::ProjectConfig::default().shell_prefix();
+        let preview = Preview::start(
+            &cfg,
+            &dir,
+            &shell,
+            &crate::envscrub::scrubbed(crate::envscrub::current(), &Default::default()),
+            &[],
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+        let url = preview.url.clone();
+        let s = Session::launch(&cfg, Some(preview), &dir).unwrap();
+        let r = s.check(Some("/"), &[], Capture::None).unwrap();
+        assert_eq!(r.title, "Served");
+        assert_eq!(r.status, Some(200));
+        let r = s.check(Some("/nope"), &[], Capture::None).unwrap();
+        assert_eq!(r.status, Some(404));
+        drop(s);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(ureq::get(&url).call().is_err(), "server should be stopped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

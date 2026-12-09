@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in Dibber doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For a security problem, do not use this form.
+        See SECURITY.md.
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Windows 11, macOS 15, Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Dibber version
+      description: A release version, or a commit hash if you built from source.
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: Model server
+      options:
+        - Ollama
+        - LM Studio
+        - llama.cpp
+        - vLLM
+        - OpenRouter
+        - OpenAI
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      placeholder: qwen2.5-coder:14b
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >
+        Run transcripts are in `<project>/.dibber/runs/`. Paste the relevant
+        part, and remove anything private. Never paste API keys.
+      render: text

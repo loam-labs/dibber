@@ -1,0 +1,15 @@
+# The stack question on an empty repo: the refiner's first round must ask what
+# to build with, offer 2-3 researched options plus "your call", and cite a
+# version source. Only that first round runs. See docs/BENCHMARKS.md.
+# `scripted_*` fields are only used by `--provider scripted` (CI, no model).
+name = "new-project"
+
+[[case]]
+name = "stack-question-empty-repo"
+kind = "refine"
+request = "Build me a small browser game where you dodge falling blocks."
+scripted_options = [
+  "Plain HTML, CSS and JavaScript with Vitest (Vitest 3.2, https://vitest.dev)",
+  "TypeScript with Vite (Vite 7, https://vite.dev/blog)",
+  "Your call",
+]

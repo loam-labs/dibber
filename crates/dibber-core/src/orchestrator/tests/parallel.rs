@@ -1,0 +1,220 @@
+//! Parallel agents and merging branches that conflict or break together.
+
+use super::*;
+
+/// One script per ticket, picked by the `id:` of the ticket a run starts
+/// from, so parallel runs don't take each other's replies. Each ticket's
+/// first call waits (up to 10 s) until every ticket has made one, and the
+/// peak of calls in flight is recorded: proof that runs overlapped.
+pub(super) struct Routed {
+    scripts: HashMap<String, Arc<S>>,
+    active: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    started: (Mutex<std::collections::HashSet<String>>, std::sync::Condvar),
+}
+
+pub(super) struct RoutedRun(Arc<Routed>);
+
+impl Provider for RoutedRun {
+    fn chat(&self, m: &[Msg], t: &[ToolSpec], f: &mut dyn FnMut(Delta)) -> Result<ChatResponse> {
+        let id = m
+            .iter()
+            .find_map(|msg| match msg {
+                Msg::User(text) => text.lines().find_map(|l| l.strip_prefix("id: ")).map(str::trim),
+                _ => None,
+            })
+            .context("no ticket id in the run's input")?;
+        let script = self.0.scripts.get(id).with_context(|| format!("no script for {id}"))?.clone();
+        let now = self.0.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.0.peak.fetch_max(now, Ordering::SeqCst);
+        let (lock, cvar) = &self.0.started;
+        let mut started = lock.lock().unwrap();
+        if started.insert(id.to_string()) {
+            cvar.notify_all();
+            let all = self.0.scripts.len();
+            started = cvar.wait_timeout_while(started, Duration::from_secs(10), |s| s.len() < all).unwrap().0;
+            self.0.peak.fetch_max(self.0.active.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+        drop(started);
+        let out = script.chat(m, t, f);
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+        out
+    }
+    fn model_name(&self) -> String {
+        "routed".into()
+    }
+}
+
+/// Two Todo tasks, two agents at once, one script each.
+pub(super) fn parallel_world(
+    name: &str,
+    scripts: [Vec<ChatResponse>; 2],
+    tweak: impl FnOnce(&mut ProjectConfig),
+) -> (World, Arc<Routed>) {
+    let repo = temp_repo(name);
+    init_project(&repo).unwrap();
+    let mut b = Board::load(&repo).unwrap();
+    b.create(Kind::Task, "First", Status::Todo).unwrap();
+    b.create(Kind::Task, "Second", Status::Todo).unwrap();
+    git::commit_path(&repo, DIBBER_DIR, "init dibber").unwrap();
+    let [one, two] = scripts;
+    let routed = Arc::new(Routed {
+        scripts: [("T-001".to_string(), Arc::new(S::new(one))), ("T-002".to_string(), Arc::new(S::new(two)))]
+            .into_iter()
+            .collect(),
+        active: Default::default(),
+        peak: Default::default(),
+        started: Default::default(),
+    });
+    let mut project = ProjectConfig::load(&repo).unwrap();
+    project.max_parallel = 2;
+    tweak(&mut project);
+    let r = routed.clone();
+    let cfg = OrchestratorConfig {
+        repo: repo.clone(),
+        project,
+        worktrees_dir: std::env::temp_dir().join(format!("dibber-wt-{name}-{}", std::process::id())),
+        providers: Arc::new(move |_| Ok(Box::new(RoutedRun(r.clone())) as Box<dyn Provider>)),
+        code_host: Arc::new(GhCli),
+        reloadable: false,
+        secret_vars: Default::default(),
+        onboard: false,
+    };
+    let (handle, events, _) = spawn(cfg).unwrap();
+    (World { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] }, routed)
+}
+
+/// Coder writes `file`, reviewer approves.
+pub(super) fn writes(file: &str, content: &str) -> Vec<ChatResponse> {
+    vec![
+        S::call("write_file", json!({"path": file, "content": content})),
+        S::call("submit_for_review", json!({"work_log": format!("wrote {file}")})),
+        S::call("approve", json!({"notes": "ok", "summary": format!("{file} is there.")})),
+    ]
+}
+
+pub(super) fn give_up() -> ChatResponse {
+    S::call("escalate", json!({"summary": "s", "decision": "d", "options": [{"label": "a"}]}))
+}
+
+#[test]
+fn two_agents_work_at_once_and_both_merge() {
+    let (mut w, routed) = parallel_world("par", [writes("a.txt", "a\n"), writes("b.txt", "b\n")], |_| {});
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.wait("T-002", Status::MergeReview);
+    assert!(
+        routed.peak.load(Ordering::SeqCst) >= 2,
+        "both agents ran at the same time: peak {} {:?}",
+        routed.peak.load(Ordering::SeqCst),
+        w.log.lock().unwrap()
+    );
+
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    // main moved under T-002: Dibber brings it into the branch (no checks
+    // configured), then merges.
+    w.human("T-002", HumanAction::ApproveMerge);
+    w.wait("T-002", Status::Done);
+    assert_eq!(std::fs::read_to_string(w.repo.join("a.txt")).unwrap(), "a\n");
+    assert_eq!(std::fs::read_to_string(w.repo.join("b.txt")).unwrap(), "b\n");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn same_lines_go_back_to_the_coder_then_to_the_human() {
+    let mut second = writes("same.txt", "two\n");
+    second.extend([
+        // The fix round answers M1 but doesn't really fix it.
+        S::call("write_file", json!({"path": "same.txt", "content": "two, again\n"})),
+        S::call(
+            "submit_for_review",
+            json!({"work_log": "w", "responses": [{"item": "M1", "status": "fixed", "evidence": "merged"}]}),
+        ),
+        S::call("approve", json!({"notes": "ok", "summary": "s"})),
+    ]);
+    let (mut w, _) = parallel_world("parconf", [writes("same.txt", "one\n"), second], |p| p.max_merge_attempts = 1);
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.wait("T-002", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+
+    w.human("T-002", HumanAction::ApproveMerge);
+    let t = w.wait("T-002", Status::ChangesRequested);
+    let log = t.section(sections::REVIEW_LOG).unwrap();
+    assert!(log.contains("resolve the conflicts in: same.txt"), "{log}");
+    assert_eq!(t.meta.open_items, vec!["M1".to_string()]);
+
+    // The coder's fix round runs, then it's back in merge review.
+    w.wait_until("T-002", "back in merge review", |t| {
+        t.meta.status == Status::MergeReview && t.meta.merge_attempts == 1
+    });
+    w.human("T-002", HumanAction::ApproveMerge);
+    let t = w.wait("T-002", Status::NeedsHuman);
+    assert!(t.meta.escalation.as_ref().unwrap().summary.contains("failed to merge 2 times"));
+    assert_eq!(std::fs::read_to_string(w.repo.join("same.txt")).unwrap(), "one\n", "main keeps the first");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn changes_that_merge_but_break_together_go_back() {
+    let (mut w, _) = parallel_world(
+        "parbreak",
+        [writes("a.txt", "a\n"), {
+            let mut s = writes("b.txt", "b\n");
+            s.push(give_up());
+            s
+        }],
+        |p| {
+            // Stands for "the two features conflict at runtime".
+            let both = if p.shell_prefix()[0] == "cmd" {
+                "if exist a.txt if exist b.txt exit 1"
+            } else {
+                "! { test -f a.txt && test -f b.txt; }"
+            };
+            p.checks = vec![both.into()];
+        },
+    );
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.wait("T-002", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+
+    w.human("T-002", HumanAction::ApproveMerge);
+    let t = w.wait("T-002", Status::ChangesRequested);
+    let log = t.section(sections::REVIEW_LOG).unwrap();
+    assert!(log.contains("the checks fail now"), "{log}");
+    assert!(!w.repo.join("b.txt").exists(), "nothing broken reached main");
+    // The merge commit stays on the branch for the coder to fix from.
+    let wt = std::env::temp_dir().join(format!("dibber-wt-parbreak-{}", std::process::id())).join("T-002");
+    assert!(wt.join("a.txt").exists());
+    w.handle.send(Command::Shutdown);
+}
+
+/// A ticket in merge review whose branch (made by hand, so the coder's own
+/// check gate never sees it) adds `file`.
+pub(super) fn branch_in_merge_review(repo: &Path, id: &str, file: &str) {
+    let branch = format!("dibber/{id}");
+    git::git(repo, &["checkout", "-q", "-b", &branch]).unwrap();
+    std::fs::write(repo.join(file), "x\n").unwrap();
+    git::git(repo, &["add", file]).unwrap();
+    git::git(repo, &["commit", "-q", "-m", &format!("{id}: add {file}")]).unwrap();
+    git::git(repo, &["checkout", "-q", "main"]).unwrap();
+    let mut t = Ticket::new(id, format!("Add {file}"), Kind::Task, Status::MergeReview);
+    t.meta.branch = Some(branch);
+    Board::load(repo).unwrap().save(t).unwrap();
+}
+
+/// A ticket that was `merging` when Dibber stopped, optionally still owing its checks.
+pub(super) fn merging_at_restart(repo: &Path, id: &str, file: &str, owes_checks: bool) {
+    branch_in_merge_review(repo, id, file);
+    let mut board = Board::load(repo).unwrap();
+    let mut t = board.get(id).cloned().unwrap();
+    t.meta.status = Status::Merging;
+    if owes_checks {
+        t.meta.checks_owed = git::branch_head(repo, &format!("dibber/{id}"));
+    }
+    board.save(t).unwrap();
+}
