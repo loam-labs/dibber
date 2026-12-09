@@ -13,8 +13,10 @@
 //! link: the ticket for a single item, the Inbox for a batch.
 
 use dibber_core::deeplink::DeepLink;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 #[cfg(not(windows))]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// At most one notification per this long; more news waits and is batched.
