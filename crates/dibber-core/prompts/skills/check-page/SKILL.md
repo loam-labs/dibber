@@ -1,0 +1,35 @@
+---
+name: check-page
+description: "Check anything a user sees (pages, forms, layouts) in a real browser with check_page"
+metadata:
+  dibber-roles: coder reviewer
+---
+# Checking UI work with `check_page`
+
+`check_page` opens the real app in a headless browser and reports what is on
+screen: status, title, console errors, failed requests, the controls you can
+click, visible text, and sideways overflow. One call beats guessing from code.
+
+## How
+1. Open the page the scenario is about: `{"target": "/settings"}`. The app's
+   dev server starts on first use; later calls reuse it and keep state
+   (logins, form input).
+2. Do the scenario's steps in the same call (`click`, `type`, `wait_for`...),
+   then read the report: does the user see what the scenario promises?
+3. Treat these as bugs: console errors, failed requests, missing text, a
+   control you expected but isn't listed, a broken layout in a screenshot.
+4. Narrow screens: if the ticket mentions phones or narrow screens, check
+   again with `"viewport": "mobile"` and fix any "horizontal overflow".
+5. Omit `target` to look at the current page again (e.g. after async work,
+   with a `wait_ms` or `wait_for` step); giving `target` reloads it.
+6. Name a `screenshot` only when you want to see the picture; text is
+   usually enough and cheaper.
+
+## For the coder's submit
+For visible changes, list `screenshots` in `submit_for_review`: the 1-3 pages
+(and steps, if needed) that show the change best. Dibber captures them before
+and after your change for the reviewer and the product manager.
+
+## For the reviewer
+Don't re-check what the before/after screenshots already show. Use one or two
+targeted calls for a scenario nothing else covers, then decide.

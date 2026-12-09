@@ -1,0 +1,251 @@
+# Releases. See docs/RELEASING.md for the whole picture.
+#
+# - Release candidate: every green CI run on main builds Dibber for Windows,
+#   macOS (arm64 and x64) and Linux, and publishes a pre-release tagged
+#   v<version>-rc.<n>. The in-app updater offers it to people who turned on
+#   pre-releases in Settings.
+# - Full release: Actions > Release > Run workflow, with the candidate's tag in
+#   "promote". The same commit is rebuilt with the final version number and
+#   published as v<version>. Everyone gets it, and the candidates are removed.
+# - Dry run: run the workflow with "promote" empty to build and smoke test any
+#   ref without publishing.
+#
+# SHA256SUMS.txt is signed (minisign, secret MINISIGN_SECRET_KEY): the in-app
+# updater installs nothing whose checksum isn't signed by that key.
+# Builds are unsigned (ad-hoc on macOS); docs/GETTING_STARTED.md explains the
+# Gatekeeper and SmartScreen warnings.
+name: Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      promote:
+        description: "Release candidate to promote to a full release, for example v0.1.0-rc.2. Leave empty for a dry run."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# One release job at a time. A queued run waits instead of being cancelled, so
+# a half-published release is never cut off.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    timeout-minutes: 10
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.p.outputs.mode }}
+      version: ${{ steps.p.outputs.version }}
+      tag: ${{ steps.p.outputs.tag }}
+      sha: ${{ steps.p.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: p
+        name: Decide what to build
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PROMOTE: ${{ inputs.promote }}
+        run: |
+          die() { echo "::error::$*" >&2; exit 1; }
+          skip() { echo "mode=skip" >> "$GITHUB_OUTPUT"; echo "::notice::$*"; exit 0; }
+          crate_at() { git show "$1:Cargo.toml" | grep -m1 '^version' | cut -d '"' -f2; }
+          git fetch -q --tags origin main
+
+          if [ "$EVENT" = workflow_run ]; then
+            mode=rc
+            sha="$HEAD_SHA"
+            [ "$sha" = "$(git rev-parse origin/main)" ] || skip "main has moved on; a newer run builds the candidate."
+            git tag --points-at "$sha" | grep -q -- '-rc\.' && skip "This commit already has a release candidate."
+            base=$(crate_at "$sha")
+            git rev-parse -q --verify "refs/tags/v$base" > /dev/null \
+              && skip "v$base is already released. Bump the version in Cargo.toml to start the next one."
+            last=$(git tag -l "v$base-rc.*" | sed 's/.*-rc\.//' | sort -n | tail -1)
+            version="$base-rc.$(( ${last:-0} + 1 ))"
+          elif [ -n "$PROMOTE" ]; then
+            mode=final
+            [[ "$PROMOTE" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]] || die "promote takes a candidate tag like v0.1.0-rc.2, got '$PROMOTE'."
+            version="${BASH_REMATCH[1]}"
+            git rev-parse -q --verify "refs/tags/$PROMOTE" > /dev/null || die "no tag $PROMOTE."
+            sha=$(git rev-list -n1 "$PROMOTE")
+            git merge-base --is-ancestor "$sha" origin/main || die "$PROMOTE isn't on main."
+            [ "$(crate_at "$sha")" = "$version" ] || die "Cargo.toml at $PROMOTE isn't $version."
+            git rev-parse -q --verify "refs/tags/v$version" > /dev/null && die "v$version is already released."
+          else
+            mode=dry
+            sha="$GITHUB_SHA"
+            version=$(crate_at "$sha")
+          fi
+          {
+            echo "mode=$mode"
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::$mode: $version from ${sha:0:7}"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.mode != 'skip'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          # The oldest supported runner, so the binary runs on older glibc.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: Linux system packages (gpui)
+        if: runner.os == 'Linux'
+        run: bash script/linux-deps.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Stamp the candidate version
+        if: needs.plan.outputs.mode == 'rc'
+        shell: bash
+        run: bash script/stamp-version.sh ${{ needs.plan.outputs.version }}
+      - run: cargo build --release --locked -p dibber-app --target ${{ matrix.target }}
+      - name: Smoke test
+        # The x64 Mac build is cross-compiled on an arm64 runner and can't run.
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          bin=./target/${{ matrix.target }}/release/dibber
+          "$bin" --version | grep -Fx "dibber ${{ needs.plan.outputs.version }}"
+          "$bin" --smoke
+      - name: Package
+        shell: bash
+        run: bash script/package.sh ${{ matrix.target }} ${{ needs.plan.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.mode == 'rc' || needs.plan.outputs.mode == 'final'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - name: Checksums and notes
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          base="${VERSION%%-*}"
+          section() { awk -v h="$1" 'index($0, "## [" h "]") == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md; }
+          section "$base" > notes.md
+          if [ "$MODE" = final ] && ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $base. Run script/release.sh and merge it first." >&2
+            exit 1
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then section Unreleased > notes.md; fi
+          if ! grep -q '[^[:space:]]' notes.md; then echo "Built automatically from \`${SHA:0:7}\`." > notes.md; fi
+          if [ "$MODE" = rc ]; then
+            printf 'Release candidate for %s, built automatically from `%s`. Turn on pre-releases in Settings to get it.\n\n' "$base" "${SHA:0:7}" | cat - notes.md > notes.new
+            mv notes.new notes.md
+          fi
+      - name: Sign the checksums
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::MINISIGN_SECRET_KEY is not set: releases must be signed for the updater" >&2
+            exit 1
+          fi
+          cargo run --release --locked -q -p dibber-sign -- sign dist/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ needs.plan.outputs.sha }}
+          name: Dibber ${{ needs.plan.outputs.version }}
+          body_path: notes.md
+          prerelease: ${{ needs.plan.outputs.mode == 'rc' }}
+          make_latest: ${{ needs.plan.outputs.mode == 'final' }}
+          files: dist/*
+      - name: Remove old release candidates
+        if: needs.plan.outputs.mode == 'final'
+        run: |
+          base="${VERSION%%-*}"
+          gh release list --limit 200 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease) | .tagName' | grep -- '-rc\.' | while read -r t; do
+            b="${t#v}"; b="${b%%-*}"
+            if [ "$(printf '%s\n%s\n' "$b" "$base" | sort -V | head -1)" = "$b" ]; then
+              gh release delete "$t" --cleanup-tag --yes
+            fi
+          done
+
+  # After a full release, main moves on to the next version so the next merge
+  # builds a candidate for it. A patch bump; edit Cargo.toml for a bigger one.
+  next-version:
+    needs: [plan, publish]
+    if: needs.plan.outputs.mode == 'final'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - name: Start the next version
+        run: |
+          released="${{ needs.plan.outputs.version }}"
+          current=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          if [ "$current" != "$released" ]; then
+            echo "::notice::main is already at $current."
+            exit 0
+          fi
+          IFS=. read -r major minor patch <<< "$released"
+          next="$major.$minor.$((patch + 1))"
+          bash script/stamp-version.sh "$next"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Start $next"
+          git push origin HEAD:main || echo "::warning::Couldn't push to main. Bump the version to $next by hand."

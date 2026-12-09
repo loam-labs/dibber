@@ -1,0 +1,44 @@
+# A tiny suite: three generic cases that need nothing but a POSIX shell.
+# `scripted_files` is only used by `--provider scripted` (CI, no model).
+# See docs/BENCHMARKS.md.
+name = "smoke"
+
+[[case]]
+name = "add-file"
+seed = "fixtures/notes"
+request = "Add a file named hello.txt containing the word hello."
+scenarios = "GIVEN the repo WHEN I read hello.txt THEN it says hello"
+checks = ["grep -q hello hello.txt"]
+[case.scripted_files]
+"hello.txt" = "hello\n"
+
+[[case]]
+name = "add-function-with-test"
+seed = "fixtures/shell-lib"
+request = "Add an add(a, b) function to lib.sh that prints the sum, and a test for it in test.sh."
+scenarios = "GIVEN lib.sh WHEN I run add 2 3 THEN it prints 5"
+checks = ["sh test.sh", "grep -q add test.sh"]
+[case.scripted_files]
+"lib.sh" = """
+# A tiny shell library.
+greet() { echo "hello, $1"; }
+add() { echo $(( $1 + $2 )); }
+"""
+"test.sh" = """
+. ./lib.sh
+[ "$(greet bob)" = "hello, bob" ] || { echo "greet failed"; exit 1; }
+[ "$(add 2 3)" = 5 ] || { echo "add failed"; exit 1; }
+echo ok
+"""
+
+[[case]]
+name = "fix-off-by-one"
+seed = "fixtures/shell-bug"
+request = "test.sh fails: last 2 should print the last two lines, not three. Fix lib.sh."
+scenarios = "GIVEN the repo WHEN I run sh test.sh THEN it passes"
+checks = ["sh test.sh"]
+[case.scripted_files]
+"lib.sh" = """
+# last N: print the last N lines of stdin.
+last() { tail -n "$1"; }
+"""

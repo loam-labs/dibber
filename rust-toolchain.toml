@@ -1,0 +1,6 @@
+# The compiler CI, releases and contributors all build with. Bump it on purpose,
+# in its own change, so a new Rust release can't break a build by surprise.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

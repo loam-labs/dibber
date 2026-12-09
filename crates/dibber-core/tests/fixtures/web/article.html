@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Migrating to Widgets 3 | Widgets Blog</title>
+  <meta property="og:title" content="Migrating to Widgets 3">
+  <script>window.trackPageView && trackPageView("/guide");</script>
+  <style>body { font-family: sans-serif; }</style>
+</head>
+<body>
+  <header class="site-header">
+    <nav><a href="/">Home</a> <a href="/blog">Blog</a> <a href="/docs">Docs</a> <a href="/pricing">Pricing</a></nav>
+  </header>
+  <aside class="sidebar newsletter">
+    <p>Subscribe to our newsletter for weekly tips!</p>
+    <form><input type="email"><button>Subscribe</button></form>
+  </aside>
+  <main>
+    <article>
+      <h1>Migrating to Widgets 3</h1>
+      <p class="byline">By the Widgets team, November 2026</p>
+      <p>Widgets 3 is the first major release in two years. This guide walks through every breaking
+        change and how to update your code, with examples for each one. Most projects can upgrade in
+        under an hour by following the steps below in order.</p>
+      <h2>Renamed methods</h2>
+      <p>Widgets 3 renames <code>spin()</code> to <code>rotate()</code>, because the old name suggested an
+        animation when the method only ever set an angle. The old name still works in 3.0 but logs a
+        deprecation warning, and it will be removed in 3.2.</p>
+      <pre><code>widget.rotate(90);</code></pre>
+      <h2>Async configuration</h2>
+      <p>Loading a configuration is now asynchronous. Replace <code>Widget.load(path)</code> with
+        <code>await Widget.loadAsync(path)</code>. The synchronous loader was removed because it blocked
+        the main thread for large files, which made pages feel frozen during start-up.</p>
+      <ul>
+        <li>Node 20 or newer is required.</li>
+        <li>The <code>legacy</code> build is no longer published.</li>
+      </ul>
+      <p>If you hit a problem not covered here, open an issue with a minimal example and the exact
+        error message, and include the version you are upgrading from.</p>
+    </article>
+  </main>
+  <footer class="site-footer">
+    <p>© 2026 Widgets Inc. All rights reserved. Privacy · Terms · Cookies</p>
+  </footer>
+</body>
+</html>

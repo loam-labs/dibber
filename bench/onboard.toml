@@ -1,0 +1,33 @@
+# Prompts not yet tried on a real model: the setup run (onboarding) and the
+# project chat (ask), on a tiny shell project that needs only a POSIX shell.
+# `scripted_*` fields are only used by `--provider scripted` (CI, no model).
+# See docs/BENCHMARKS.md.
+name = "onboard"
+
+[[case]]
+name = "onboard-shell-app"
+kind = "onboard"
+seed = "fixtures/shell-app"
+requires = ["sh"]
+expect_checks_contain = ["test.sh"]
+scripted_checks = ["sh test.sh"]
+
+[[case]]
+name = "ask-what-does-lib-do"
+kind = "ask"
+seed = "fixtures/shell-app"
+question = "What does lib.sh do?"
+expect = ["shout"]
+requires = ["sh"]
+scripted_answer = "lib.sh has two helpers: shout prints text in capitals and count_words counts the words in a string."
+scripted_sources = ["lib.sh:4"]
+
+[[case]]
+name = "ask-which-tests-exist"
+kind = "ask"
+seed = "fixtures/shell-app"
+question = "Which tests exist?"
+expect = ["test_shout", "test_count_words"]
+requires = ["sh"]
+scripted_answer = "test.sh holds two tests, test_shout and test_count_words. Run them with sh test.sh."
+scripted_sources = ["test.sh"]

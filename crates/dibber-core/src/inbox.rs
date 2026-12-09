@@ -1,0 +1,415 @@
+//! Everything waiting on you, most urgent first: one list across projects.
+//!
+//! Urgency is cost of delay, worked out without a model:
+//! 1. how much work it holds up, in expected agent hours
+//!    (`forecast::Estimates`): the ticket's own work (or, for a spec, the
+//!    tickets it would create) plus every open ticket that depends on it,
+//!    directly or not
+//! 2. then how many tickets that is
+//! 3. then its priority score (`priority.rs`)
+//! 4. then how long it has waited (oldest first)
+
+use std::cmp::Ordering;
+
+use chrono::{DateTime, Utc};
+
+use crate::config::PriorityConfig;
+use crate::escalation::Answer;
+use crate::forecast::Estimates;
+use crate::priority;
+use crate::ticket::{Status, Ticket, sections};
+use crate::workflow::{self, HumanAction};
+
+/// Statuses where the ball is in your court.
+pub fn waits_on_you(s: Status) -> bool {
+    matches!(s, Status::AwaitingUser | Status::SpecReview | Status::MergeReview | Status::NeedsHuman)
+}
+
+/// Does `t` wait on you? Also a project's setup proposal (`onboarding.rs`):
+/// it sits in the backlog like other proposals, but until you decide, agents
+/// work without checks or a way to run the app. And a finished request once
+/// its demo card is ready (before that, the demo run has it).
+pub fn needs_you(t: &Ticket) -> bool {
+    waits_on_you(t.meta.status)
+        || (t.meta.status == Status::Backlog && (t.meta.setup.is_some() || t.meta.trust.is_some()))
+        || (t.meta.status == Status::Acceptance && t.meta.demo.is_some())
+}
+
+/// One thing waiting on you, with what you can decide right there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    /// The one thing you're asked, e.g. "Approve the merge".
+    pub ask: String,
+    /// One line of context: the question, the recommendation, why it waits.
+    pub detail: String,
+    /// Other tickets that can't go on until you act.
+    pub blocks: usize,
+    /// Expected agent time of the work waiting on this decision: its own
+    /// (or its spec's tickets) plus everything that depends on it.
+    pub held_secs: f64,
+    pub score: f32,
+    /// When it started waiting (its last change).
+    pub since: DateTime<Utc>,
+    /// Decisions you can make right in the Inbox, one key each.
+    pub actions: Vec<QuickAction>,
+    /// Decisions that need words: `RejectSpec` / `RequestChanges` with
+    /// your note as the comment.
+    pub send_back: Option<SendBack>,
+}
+
+/// One decision made from the Inbox with a key press.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickAction {
+    /// '1'-'4' for escalation options, 'a' to approve / accept.
+    pub key: char,
+    pub label: String,
+    /// The tradeoff or other detail, if any.
+    pub hint: String,
+    pub action: HumanAction,
+    /// Does your note go with it (escalations)?
+    pub takes_note: bool,
+}
+
+/// Where a "send back" goes, by the kind of item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendBack {
+    Spec,
+    Merge,
+    /// Acceptance: your note becomes a follow-up request.
+    Demo,
+}
+
+impl SendBack {
+    /// The button text for sending back.
+    pub fn label(self) -> &'static str {
+        match self {
+            SendBack::Spec => "Send the spec back",
+            SendBack::Merge => "Request changes",
+            SendBack::Demo => "Reply with what didn't work",
+        }
+    }
+
+    /// The `HumanAction` that sending back with `comment` means.
+    pub fn action(self, comment: String) -> HumanAction {
+        match self {
+            SendBack::Spec => HumanAction::RejectSpec { comment },
+            SendBack::Merge => HumanAction::RequestChanges { comment },
+            SendBack::Demo => HumanAction::Reply { text: comment },
+        }
+    }
+}
+
+/// What you can decide about `t` without opening it.
+pub fn quick_actions(t: &Ticket) -> (Vec<QuickAction>, Option<SendBack>) {
+    let qa = |key, label: &str, hint: &str, action, takes_note| QuickAction {
+        key,
+        label: label.to_string(),
+        hint: hint.to_string(),
+        action,
+        takes_note,
+    };
+    match t.meta.status {
+        Status::NeedsHuman => {
+            let opts = t.meta.escalation.as_ref().map(|e| e.options.as_slice()).unwrap_or_default();
+            let actions = opts
+                .iter()
+                .take(4)
+                .enumerate()
+                .map(|(i, c)| {
+                    let key = char::from(b'1' + i as u8);
+                    let label = if i == 0 { format!("{} (recommended)", c.label) } else { c.label.clone() };
+                    let action = HumanAction::ResolveEscalation { choice: Some(i), note: String::new() };
+                    qa(key, &label, &c.tradeoff, action, true)
+                })
+                .collect();
+            (actions, None)
+        }
+        Status::Backlog if t.meta.trust.is_some() => (
+            vec![qa(
+                'a',
+                "Loosen this gate",
+                "Writes the new setting to project.toml; dismiss the card to keep it as it is",
+                HumanAction::Promote,
+                false,
+            )],
+            None,
+        ),
+        Status::Backlog if t.meta.setup.is_some() => (
+            vec![qa(
+                'a',
+                "Apply this setup",
+                "Writes the settings to project.toml; dismiss it from the ticket",
+                HumanAction::Promote,
+                false,
+            )],
+            None,
+        ),
+        Status::SpecReview => {
+            (vec![qa('a', "Approve the spec", "", HumanAction::ApproveSpec, false)], Some(SendBack::Spec))
+        }
+        Status::MergeReview => {
+            (vec![qa('a', "Approve the merge", "", HumanAction::ApproveMerge, false)], Some(SendBack::Merge))
+        }
+        Status::Acceptance if t.meta.demo.is_some() => (
+            vec![qa('a', "Accept the request", "It worked: the request is done", HumanAction::Accept, false)],
+            Some(SendBack::Demo),
+        ),
+        // Only when every question has a recommended option to take.
+        Status::AwaitingUser
+            if !t.meta.questions.is_empty() && t.meta.questions.iter().all(|q| !q.options.is_empty()) =>
+        {
+            let answers = t.meta.questions.iter().map(|_| Answer { choice: Some(0), note: String::new() }).collect();
+            let picks = t.meta.questions.iter().map(|q| q.options[0].clone()).collect::<Vec<_>>().join("; ");
+            let action = HumanAction::AnswerQuestions { answers, note: String::new() };
+            (vec![qa('a', "Take the recommended answers", &picks, action, false)], None)
+        }
+        _ => (vec![], None),
+    }
+}
+
+impl QuickAction {
+    /// The action with your note added, where it takes one.
+    pub fn with_note(&self, note: &str) -> HumanAction {
+        match (&self.action, self.takes_note) {
+            (HumanAction::ResolveEscalation { choice, .. }, true) => {
+                HumanAction::ResolveEscalation { choice: *choice, note: note.trim().to_string() }
+            }
+            (a, _) => a.clone(),
+        }
+    }
+}
+
+/// The board's items that wait on you, most urgent first.
+pub fn items<'a>(board: impl IntoIterator<Item = &'a Ticket>, cfg: &PriorityConfig, est: &Estimates) -> Vec<Item> {
+    let board: Vec<&Ticket> = board.into_iter().collect();
+    let mut out: Vec<Item> = board
+        .iter()
+        .filter(|t| needs_you(t))
+        .map(|t| {
+            let dependents = dependents(&board, t.id());
+            let (ask, detail, held) = ask(t);
+            let (actions, send_back) = quick_actions(t);
+            let own = match t.meta.status {
+                Status::SpecReview => {
+                    workflow::parse_proposal(t).map_or(0.0, |d| d.iter().map(|d| est.agent_secs(Some(d.size))).sum())
+                }
+                _ => est.agent_secs(t.meta.size),
+            };
+            Item {
+                id: t.id().to_string(),
+                title: t.meta.title.clone(),
+                status: t.meta.status,
+                ask,
+                detail,
+                blocks: dependents.len() + held,
+                held_secs: own + dependents.iter().map(|d| est.agent_secs(d.meta.size)).sum::<f64>(),
+                score: priority::score(t, cfg).score,
+                since: t.meta.updated,
+                actions,
+                send_back,
+            }
+        })
+        .collect();
+    out.sort_by(order);
+    out
+}
+
+/// Open tickets that wait for `id`, directly or through another ticket.
+fn dependents<'a>(board: &[&'a Ticket], id: &str) -> Vec<&'a Ticket> {
+    let open: Vec<&Ticket> =
+        board.iter().copied().filter(|o| !matches!(o.meta.status, Status::Done | Status::Dismissed)).collect();
+    let mut found: Vec<&Ticket> = vec![];
+    let mut frontier = vec![id.to_string()];
+    while let Some(cur) = frontier.pop() {
+        for o in &open {
+            if o.meta.depends_on.contains(&cur) && o.id() != id && !found.iter().any(|f| f.id() == o.id()) {
+                found.push(o);
+                frontier.push(o.id().to_string());
+            }
+        }
+    }
+    found
+}
+
+/// Most urgent first (works across projects too). Held work is compared in
+/// whole quarter hours, so tiny differences don't override the rest.
+pub fn order(a: &Item, b: &Item) -> Ordering {
+    let quarters = |i: &Item| (i.held_secs / 900.0).round() as i64;
+    quarters(b)
+        .cmp(&quarters(a))
+        .then(b.blocks.cmp(&a.blocks))
+        .then(b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal))
+        .then(a.since.cmp(&b.since))
+        .then(a.id.cmp(&b.id))
+}
+
+/// (what you're asked, one line of context, tickets it would release).
+fn ask(t: &Ticket) -> (String, String, usize) {
+    match t.meta.status {
+        Status::Backlog if t.meta.trust.is_some() => {
+            let p = t.meta.trust.as_ref().expect("checked");
+            (format!("Loosen {} to \"{}\"?", p.gate.key(), p.to.as_str()), p.evidence.clone(), 0)
+        }
+        Status::Backlog if t.meta.setup.is_some() => {
+            let s = t.meta.setup.as_ref().expect("checked");
+            let mut parts = vec![format!("{} check{}", s.checks.len(), if s.checks.len() == 1 { "" } else { "s" })];
+            if s.preview.is_some() {
+                parts.push("how to run the app".into());
+            }
+            if !s.services.is_empty() {
+                parts.push("services".into());
+            }
+            if !s.agents_md.is_empty() {
+                parts.push("an AGENTS.md".into());
+            }
+            if !s.devcontainer.is_empty() {
+                parts.push("a dev container".into());
+            }
+            ("Approve this project's setup".into(), format!("Proposes {}", parts.join(", ")), 0)
+        }
+        Status::AwaitingUser => {
+            let n = t.meta.questions.len();
+            let first = t.meta.questions.first().map(|q| q.question.clone()).unwrap_or_default();
+            (format!("Answer {n} question{} from the refiner", if n == 1 { "" } else { "s" }), first, 0)
+        }
+        Status::SpecReview => {
+            let n = workflow::parse_proposal(t).map_or(0, |d| d.len());
+            let story = first_line(t.section(sections::USER_STORY).unwrap_or(""));
+            (
+                format!("Approve the spec ({n} ticket{})", if n == 1 { "" } else { "s" }),
+                waiting_reason(t, sections::CONVERSATION).unwrap_or(story),
+                n,
+            )
+        }
+        Status::MergeReview => {
+            let summary = first_line(t.section(sections::SUMMARY).unwrap_or(""));
+            ("Approve the merge".into(), waiting_reason(t, sections::REVIEW_LOG).unwrap_or(summary), 0)
+        }
+        Status::Acceptance => {
+            let detail = match t.meta.demo.as_ref() {
+                Some(d) if d.error.is_some() => {
+                    format!("The demo couldn't run: {}", first_line(d.error.as_deref().unwrap_or("")))
+                }
+                Some(d) => format!("Demo: {} of {} scenarios passed", d.passed, d.total),
+                None => String::new(),
+            };
+            ("Did this request work?".into(), waiting_reason(t, sections::DEMO).unwrap_or(detail), 0)
+        }
+        Status::NeedsHuman => match &t.meta.escalation {
+            Some(e) => {
+                let rec = e.options.first().map(|c| format!("Recommended: {}", c.label)).unwrap_or_default();
+                (format!("Decide: {}", e.decision.trim()), rec, 0)
+            }
+            None => ("Decide how this ticket goes on".into(), String::new(), 0),
+        },
+        _ => (String::new(), String::new(), 0),
+    }
+}
+
+/// The latest "Waiting for you because ..." note (see `workflow::note_waiting`).
+fn waiting_reason(t: &Ticket, section: &str) -> Option<String> {
+    let body = t.section(section)?;
+    let line = body.lines().rev().find(|l| l.starts_with("**Waiting for you because**"))?;
+    Some(line.replace("**Waiting for you because**", "Waits because").trim().to_string())
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::escalation::{Choice, Escalation};
+    use crate::ticket::Kind;
+
+    fn t(id: &str, status: Status) -> Ticket {
+        Ticket::new(id, id, Kind::Task, status)
+    }
+
+    #[test]
+    fn blockers_first_then_priority_then_oldest() {
+        let cfg = PriorityConfig::default();
+        let est = Estimates::guesses(&crate::config::ForecastConfig::default());
+        let mut merge = t("T-001", Status::MergeReview);
+        merge.set_section(sections::REVIEW_LOG, "**Waiting for you because** it's size M.");
+        let mut stuck = t("T-002", Status::NeedsHuman);
+        stuck.meta.escalation = Some(Escalation::system(
+            "x",
+            "Keep the old format?",
+            vec![Choice::new("Keep", "", None), Choice::new("Drop", "", None)],
+        ));
+        let mut waiting_on_stuck = t("T-003", Status::Todo);
+        waiting_on_stuck.meta.depends_on = vec!["T-002".into()];
+        let mut older = t("T-004", Status::MergeReview);
+        older.meta.updated = merge.meta.updated - chrono::Duration::hours(1);
+        let busy = t("T-005", Status::InProgress);
+
+        let items = items([&merge, &stuck, &waiting_on_stuck, &older, &busy], &cfg, &est);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["T-002", "T-004", "T-001"]);
+        assert_eq!(items[0].blocks, 1);
+        assert_eq!(items[0].held_secs, 2.0 * 3600.0, "its own M work and its dependent's M work");
+        assert_eq!(items[0].ask, "Decide: Keep the old format?");
+        assert_eq!(items[0].detail, "Recommended: Keep");
+        assert_eq!(items[2].detail, "Waits because it's size M.");
+    }
+
+    #[test]
+    fn more_work_held_up_comes_first() {
+        let cfg = PriorityConfig::default();
+        let est = Estimates::guesses(&crate::config::ForecastConfig::default()); // XS 10m, L 150m
+        let mut small = t("T-001", Status::NeedsHuman);
+        small.meta.size = Some(crate::ticket::Size::XS);
+        let mut chain_a = t("T-002", Status::Todo);
+        chain_a.meta.depends_on = vec!["T-001".into()];
+        chain_a.meta.size = Some(crate::ticket::Size::XS);
+        let mut chain_b = t("T-003", Status::Todo);
+        chain_b.meta.depends_on = vec!["T-002".into()];
+        chain_b.meta.size = Some(crate::ticket::Size::XS);
+        let mut big = t("T-004", Status::MergeReview);
+        big.meta.size = Some(crate::ticket::Size::L);
+
+        let items = items([&small, &chain_a, &chain_b, &big], &cfg, &est);
+        assert_eq!(items[0].id, "T-004", "150m of finished work waiting beats 3 XS tickets (30m)");
+        assert_eq!((items[1].blocks, items[1].held_secs), (2, 30.0 * 60.0), "dependents count through chains");
+    }
+
+    #[test]
+    fn decisions_you_can_make_without_opening_the_ticket() {
+        let mut stuck = t("T-001", Status::NeedsHuman);
+        stuck.meta.escalation = Some(Escalation::system(
+            "x",
+            "Keep the old format?",
+            vec![Choice::new("Keep", "less work", None), Choice::new("Drop", "", None)],
+        ));
+        let (actions, send_back) = quick_actions(&stuck);
+        assert_eq!(
+            actions.iter().map(|a| (a.key, a.label.as_str())).collect::<Vec<_>>(),
+            vec![('1', "Keep (recommended)"), ('2', "Drop")]
+        );
+        assert_eq!(
+            actions[0].with_note(" users asked "),
+            HumanAction::ResolveEscalation { choice: Some(0), note: "users asked".into() }
+        );
+        assert!(send_back.is_none());
+
+        let (actions, send_back) = quick_actions(&t("T-002", Status::MergeReview));
+        assert_eq!((actions[0].key, &actions[0].action), ('a', &HumanAction::ApproveMerge));
+        assert_eq!(send_back.unwrap().action("no".into()), HumanAction::RequestChanges { comment: "no".into() });
+
+        let mut asks = t("R-001", Status::AwaitingUser);
+        asks.meta.questions = vec![crate::escalation::Question {
+            question: "Which?".into(),
+            why: String::new(),
+            options: vec!["A".into(), "B".into()],
+        }];
+        let (actions, _) = quick_actions(&asks);
+        assert_eq!((actions[0].label.as_str(), actions[0].hint.as_str()), ("Take the recommended answers", "A"));
+        asks.meta.questions.push(crate::escalation::Question::new("Anything else?"));
+        assert!(quick_actions(&asks).0.is_empty(), "an open question needs you to open the ticket");
+    }
+}

@@ -1,0 +1,17 @@
+/target
+bench/results/
+/dist/
+
+# Local state and secrets
+/.claude/
+/.dibber/
+.env
+.env.*
+*.key
+*.minisign*
+*.log
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store

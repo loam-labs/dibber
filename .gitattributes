@@ -1,0 +1,3 @@
+# Shell scripts also run inside Linux containers: keep them LF on Windows checkouts.
+*.sh text eol=lf
+*.Dockerfile text eol=lf

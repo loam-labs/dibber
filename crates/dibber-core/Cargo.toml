@@ -1,0 +1,37 @@
+[package]
+name = "dibber-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dibber's logic: workflow rails, agent loop, tools, orchestrator and git. No GUI."
+publish = false
+
+# No GUI dependencies here: everything in this crate must be testable headless.
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+ureq.workspace = true
+headless_chrome.workspace = true
+base64.workspace = true
+ignore.workspace = true
+globset.workspace = true
+regex.workspace = true
+dom_smoothie.workspace = true
+url.workspace = true
+sha2 = "0.10"
+semver = "1.0.28"
+minisign-verify = "0.3.0"
+self-replace = "1.5.1"
+
+[target.'cfg(windows)'.dependencies]
+# Restart Manager: names the process holding a folder that cannot be deleted.
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_RestartManager"] }
+
+[dev-dependencies]
+minisign = "0.10"

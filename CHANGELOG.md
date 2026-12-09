@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Dibber is pre-1.0: anything can change between 0.x releases.
+
+## [Unreleased]
+
+## [0.0.1] - 2026-12-09
+
+First public release. Early software: the whole loop works end to end, but it
+is not production-ready.
+
+### Added
+
+- A kanban board per project with agent roles (refiner, coder, reviewer)
+  running a fixed workflow: refine, spec, code, review, merge.
+- Any OpenAI-compatible model server, local or hosted, with a model per role
+  and a stronger tier for tickets that bounce in review.
+- Tickets as Markdown files in `<repo>/.dibber/`, one git worktree per ticket,
+  and parallel agents with re-checked merges.
+- An Inbox across projects, escalations with ranked options, notifications
+  with `dibber://` links, a digest, snooze and office hours.
+- An autonomy dial for spec and merge approval, and Monte Carlo forecasts
+  from your own history.
+- Checks as gates: baseline before and after each change, red-green proof for
+  new tests, and browser checks with before/after screenshots.
+- Merge locally or open GitHub PRs through `gh`, with conflicts sent back to
+  the coder.
+- Optional ceremonies (dreamer, retro, docs gardener), web research without an
+  API key, `AGENTS.md` and Agent Skills support.
+- Project setup that proposes checks, run commands and an `AGENTS.md`; dev
+  container support with an optional egress allowlist.
+- Diff review with line comments, a Ctrl+K command palette, light and dark
+  themes, a headless benchmark suite, and a signed, click-to-update updater.
+- Release candidates built and published automatically after every green merge,
+  which the updater offers to anyone who turns on pre-releases.
