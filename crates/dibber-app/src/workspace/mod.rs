@@ -663,6 +663,8 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             let Some(ws) = ws.upgrade() else { return true };
             ws.update(cx, |ws, cx| {
+                #[cfg(target_os = "macos")]
+                let _ = &ws;
                 #[cfg(windows)]
                 if ws.tray.is_some() {
                     crate::tray::hide(window);
