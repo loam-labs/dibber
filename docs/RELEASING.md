@@ -37,9 +37,11 @@ finishes, only the newest commit gets a candidate.
 
 Promoting builds the same commit again with the final version number, because
 the number is part of the binary. It publishes `v0.1.0` as the latest release,
-deletes the candidates for that version, and commits `Start 0.1.1` to `main` so
-the next merge builds a candidate for the next version. Edit `Cargo.toml` to
-aim for a bigger step.
+deletes the candidates for that version, and tries to commit `Start 0.1.1` to
+`main` so the next merge builds a candidate for the next version. Branch
+protection requires pull requests, so that push is refused and the job
+warns instead. Bump `Cargo.toml` to the next version in a pull request; do it
+with `script/stamp-version.sh 0.1.1`. Aim for a bigger step the same way.
 
 If the candidate is bad, fix it with a normal pull request. The merge builds
 `rc.4`; promote that one.
