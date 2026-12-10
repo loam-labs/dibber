@@ -123,8 +123,9 @@ impl Orchestrator {
                     .to_string(),
             ),
             Ok(Err(files)) => Update::Conflict(format!(
-                "Work merged since this branch started changes the same lines. In your worktree run \
-                 `git merge {base}` and resolve the conflicts in: {}.",
+                "Work merged since this branch started changes the same lines. Dibber started the merge of \
+                 `{base}` in your worktree and left conflict markers in: {}. Resolve them by editing the \
+                 files (skill `merge-conflicts`); Dibber finishes the merge when you submit.",
                 files.join(", ")
             )),
             // Already has the base: nothing to bring in.

@@ -501,12 +501,13 @@ fn unanswered(open: &[String], responses: &[Response]) -> Option<String> {
     ))
 }
 
-/// Dibber commits the worktree on submit: refuse while git is mid-operation.
+/// Dibber commits the worktree on submit (and finishes a merge it started):
+/// refuse while conflict markers are left or git is mid-operation.
 fn unfinished_git(ctx: &ToolCtx) -> Option<String> {
     let why = crate::git::unfinished_operation(&ctx.root).ok().flatten()?;
     Some(format!(
-        "error: submit refused: {why} in your worktree. Finish it first (resolve the conflicts, `git add` \
-         them and `git commit --no-edit`, or abort), then call submit_for_review again."
+        "error: submit refused: {why} in your worktree. Resolve every conflict by editing the files so no \
+         conflict markers are left, then call submit_for_review again."
     ))
 }
 
