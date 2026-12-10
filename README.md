@@ -13,9 +13,9 @@ OpenAI-compatible API, whether you're running local models on your own machine
 or calling a hosted provider. Point it at Unsloth Studio, Strata, Ollama or LM
 Studio.
 
-> **Status: early (0.0.1).** The whole loop works end to end, but this is not
-> production-ready: expect rough edges and breaking changes. See
-> [docs/ROADMAP.md](docs/ROADMAP.md) for the vision and direction.
+> **Status: early.** Dibber is not meant to be production-ready yet. Expect
+> rough edges and breaking changes. See [docs/ROADMAP.md](docs/ROADMAP.md) for
+> the vision and direction.
 
 ---
 
