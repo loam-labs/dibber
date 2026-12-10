@@ -279,7 +279,7 @@ impl Orchestrator {
                 "{id}: {}\n\nAssisted-by: Dibber",
                 self.board.get(id).map(|t| t.meta.title.as_str()).unwrap_or("")
             );
-            if let Err(e) = git::commit_all(&self.worktree_path(id), &msg) {
+            if let Err(e) = git::commit_work(&self.worktree_path(id), &msg) {
                 outcome = Outcome::Failed { error: format!("committing the work failed: {e:#}") };
             }
         }

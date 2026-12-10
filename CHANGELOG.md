@@ -7,6 +7,13 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- A formatter run over the whole repo no longer rewrites Dibber's ticket files
+  into a ticket's branch. Those files stay off ticket branches, and a conflict
+  in them is settled in favor of the base branch, so tickets no longer bounce
+  on a merge conflict in their own bookkeeping.
+
 ## [0.0.1] - 2026-12-09
 
 First public release. Early software: the whole loop works end to end, but it

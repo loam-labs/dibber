@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::config::DIBBER_DIR;
+
 /// Run git in `dir`; Ok(stdout) on success, Err(stderr) otherwise.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let (ok, out, err) = git_raw(dir, args)?;
@@ -265,6 +267,25 @@ pub fn commit_all(dir: &Path, message: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Commit a ticket's work on its branch: everything except `.dibber/`.
+///
+/// `.dibber/` is Dibber's own bookkeeping, and only the orchestrator writes it,
+/// on the base branch. A project tool can rewrite those files in the worktree
+/// (a formatter run over the whole repo does), and a copy of them on the branch
+/// conflicts with the base branch's next status commit. Whatever a tool did to
+/// them is put back, so the worktree stays clean and the base can merge in.
+pub fn commit_work(dir: &Path, message: &str) -> Result<bool> {
+    git(dir, &["add", "-A", "--", ".", &format!(":(exclude){DIBBER_DIR}")])?;
+    // Not `restore --staged`: during a merge the index holds the base's changes.
+    let _ = git_raw(dir, &["checkout", "-q", "--", DIBBER_DIR]);
+    let (clean, _, _) = git_raw(dir, &["diff", "--cached", "--quiet"])?;
+    if clean {
+        return Ok(false);
+    }
+    git(dir, &["commit", "-q", "-m", message])?;
+    Ok(true)
+}
+
 /// Commit only changes under `pathspec`, leaving anything else you have staged alone.
 pub fn commit_path(repo: &Path, pathspec: &str, message: &str) -> Result<bool> {
     git(repo, &["add", "-A", "--", pathspec])?;
@@ -402,25 +423,47 @@ pub fn dirty_files(repo: &Path, except: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Files with unresolved conflicts in `dir`.
+fn unmerged(dir: &Path) -> Vec<String> {
+    git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+/// Is every one of these files Dibber's own bookkeeping (and is there one)?
+fn only_state_files(files: &[String]) -> bool {
+    let prefix = format!("{DIBBER_DIR}/");
+    !files.is_empty() && files.iter().all(|f| f.starts_with(&prefix))
+}
+
 /// Bring `rev` (the base branch) into the branch checked out in `worktree`,
 /// with a merge commit. Ok(Ok(true)) merged, Ok(Ok(false)) already up to date,
 /// Ok(Err(files)) conflicted in these files (and aborted, worktree unchanged).
+///
+/// `.dibber/` is the base branch's: a conflict only in those files is settled
+/// by taking the base's copy, and a branch that carries changes to them (from
+/// before they were kept off ticket branches) has them reset to the base's.
 pub fn merge_into_worktree(worktree: &Path, rev: &str) -> Result<std::result::Result<bool, Vec<String>>> {
     let before = git(worktree, &["rev-parse", "HEAD"])?;
     let (ok, out, err) = git_raw(worktree, &["merge", "--no-edit", rev])?;
-    if ok {
-        return Ok(Ok(git(worktree, &["rev-parse", "HEAD"])? != before));
+    if !ok {
+        let files = unmerged(worktree);
+        if only_state_files(&files) {
+            git(worktree, &["checkout", rev, "--", DIBBER_DIR])?;
+            git(worktree, &["commit", "-q", "--no-edit"])?;
+        } else {
+            let _ = git_raw(worktree, &["merge", "--abort"]);
+            if files.is_empty() {
+                bail!("git merge {rev} failed: {}", format!("{out}\n{err}").trim());
+            }
+            let prefix = format!("{DIBBER_DIR}/");
+            return Ok(Err(files.into_iter().filter(|f| !f.starts_with(&prefix)).collect()));
+        }
     }
-    let files: Vec<String> = git(worktree, &["diff", "--name-only", "--diff-filter=U"])
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let _ = git_raw(worktree, &["merge", "--abort"]);
-    if files.is_empty() {
-        bail!("git merge {rev} failed: {}", format!("{out}\n{err}").trim());
+    let (same, _, _) = git_raw(worktree, &["diff", "--quiet", rev, "--", DIBBER_DIR])?;
+    if !same {
+        git(worktree, &["checkout", rev, "--", DIBBER_DIR])?;
+        git(worktree, &["commit", "-q", "-m", "Reset Dibber's files to the base branch"])?;
     }
-    Ok(Err(files))
+    Ok(Ok(git(worktree, &["rev-parse", "HEAD"])? != before))
 }
 
 /// A merge, rebase, cherry-pick or revert left half done in `dir`, or
@@ -448,14 +491,19 @@ pub fn unfinished_operation(dir: &Path) -> Result<Option<String>> {
 }
 
 /// `git merge --no-ff`. Ok(Ok(sha)) merged, Ok(Err(text)) conflicted (and aborted).
+/// A conflict only in `.dibber/` is settled by keeping this checkout's copy:
+/// the base branch owns those files.
 pub fn merge_no_ff(repo: &Path, branch: &str, message: &str) -> Result<std::result::Result<String, String>> {
     let (ok, out, err) = git_raw(repo, &["merge", "--no-ff", "-m", message, branch])?;
-    if ok {
-        let sha = git(repo, &["rev-parse", "--short", "HEAD"])?;
-        return Ok(Ok(sha.trim().to_string()));
+    if !ok && only_state_files(&unmerged(repo)) {
+        git(repo, &["checkout", "HEAD", "--", DIBBER_DIR])?;
+        git(repo, &["commit", "-q", "--no-edit"])?;
+    } else if !ok {
+        let _ = git_raw(repo, &["merge", "--abort"]);
+        return Ok(Err(format!("{out}\n{err}").trim().to_string()));
     }
-    let _ = git_raw(repo, &["merge", "--abort"]);
-    Ok(Err(format!("{out}\n{err}").trim().to_string()))
+    let sha = git(repo, &["rev-parse", "--short", "HEAD"])?;
+    Ok(Ok(sha.trim().to_string()))
 }
 
 fn git_idx(dir: &Path, index: &Path, args: &[&str]) -> Result<String> {
@@ -770,6 +818,100 @@ mod tests {
         std::fs::write(wt.join("x.txt"), "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n").unwrap();
         git(&wt, &["add", "x.txt"]).unwrap();
         assert!(unfinished_operation(&wt).unwrap().unwrap().contains("x.txt"));
+
+        let _ = remove_worktree(&repo, &wt, "dibber/T-1");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// A repo with a ticket file, and a ticket worktree on `dibber/T-1`.
+    fn repo_with_ticket_branch(name: &str) -> (PathBuf, PathBuf) {
+        let repo = temp_repo(name);
+        std::fs::create_dir_all(repo.join(".dibber/tickets")).unwrap();
+        std::fs::write(repo.join(".dibber/tickets/T-1.md"), "---\nstatus: todo\n  nested: 1\n---\n").unwrap();
+        commit_all(&repo, "board").unwrap();
+        let wt = repo.with_extension("wt");
+        let _ = std::fs::remove_dir_all(&wt);
+        ensure_worktree(&repo, &wt, "dibber/T-1", "main").unwrap();
+        (repo, wt)
+    }
+
+    /// What a formatter run over the whole repo did to the games-portal's
+    /// ticket files: the branch's commit rewrote them, and the base kept
+    /// committing status changes to the same files, so the merge conflicted.
+    #[test]
+    fn a_tool_rewriting_ticket_files_does_not_land_on_the_ticket_branch() {
+        let (repo, wt) = repo_with_ticket_branch("state-commit");
+        std::fs::write(wt.join(".dibber/tickets/T-1.md"), "---\nstatus: todo\nnested: 1\n---\n").unwrap();
+        std::fs::write(wt.join("app.rs"), "fn main() {}\n").unwrap();
+        assert!(commit_work(&wt, "T-1: app").unwrap());
+
+        let files = git(&wt, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(files.trim(), "app.rs", "only the work is committed");
+        assert!(dirty_files(&wt, "nothing").unwrap().is_empty(), "the rewrite is put back, so the base can merge in");
+
+        // The base moves the same ticket file on; the branch still merges.
+        std::fs::write(repo.join(".dibber/tickets/T-1.md"), "---\nstatus: review\n  nested: 1\n---\n").unwrap();
+        commit_all(&repo, "T-1 review").unwrap();
+        assert!(merge_into_worktree(&wt, "main").unwrap().is_ok());
+        merge_no_ff(&repo, "dibber/T-1", "merge").unwrap().unwrap();
+        assert!(std::fs::read_to_string(repo.join(".dibber/tickets/T-1.md")).unwrap().contains("status: review"));
+        assert!(repo.join("app.rs").exists());
+
+        // Nothing but state files changed: nothing to commit.
+        std::fs::write(wt.join(".dibber/tickets/T-1.md"), "junk").unwrap();
+        assert!(!commit_work(&wt, "empty").unwrap());
+
+        let _ = remove_worktree(&repo, &wt, "dibber/T-1");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// A branch that already carries a rewritten ticket file (committed before
+    /// state files were kept off ticket branches) still updates and merges:
+    /// the conflict is only Dibber's own bookkeeping, and the base's copy wins.
+    #[test]
+    fn a_branch_with_rewritten_state_files_merges_and_is_reset() {
+        let (repo, wt) = repo_with_ticket_branch("state-old");
+        std::fs::write(wt.join(".dibber/tickets/T-1.md"), "---\nstatus: todo\nnested: 1\n---\n").unwrap();
+        std::fs::write(wt.join("app.rs"), "fn main() {}\n").unwrap();
+        commit_all(&wt, "T-1: app").unwrap(); // the old behavior
+        std::fs::write(repo.join(".dibber/tickets/T-1.md"), "---\nstatus: review\n  nested: 1\n---\n").unwrap();
+        commit_all(&repo, "T-1 review").unwrap();
+        std::fs::write(repo.join("other.rs"), "\n").unwrap();
+        commit_all(&repo, "other ticket").unwrap();
+
+        assert_eq!(merge_into_worktree(&wt, "main").unwrap(), Ok(true));
+        assert_eq!(unfinished_operation(&wt).unwrap(), None);
+        let main_copy = git(&repo, &["show", "main:.dibber/tickets/T-1.md"]).unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join(".dibber/tickets/T-1.md")).unwrap(), main_copy);
+        assert!(wt.join("app.rs").exists() && wt.join("other.rs").exists());
+
+        // The base only moved a state file: no update is needed, and the merge
+        // into the base still settles the conflict in the base's favor.
+        std::fs::write(repo.join(".dibber/tickets/T-1.md"), "---\nstatus: merging\n---\n").unwrap();
+        commit_all(&repo, "T-1 merging").unwrap();
+        merge_no_ff(&repo, "dibber/T-1", "merge T-1").unwrap().unwrap();
+        assert!(std::fs::read_to_string(repo.join(".dibber/tickets/T-1.md")).unwrap().contains("status: merging"));
+        assert!(repo.join("app.rs").exists());
+
+        let _ = remove_worktree(&repo, &wt, "dibber/T-1");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Real code conflicts still come back as conflicts, without the state files.
+    #[test]
+    fn code_conflicts_are_still_reported_and_state_files_are_left_out() {
+        let (repo, wt) = repo_with_ticket_branch("state-mixed");
+        std::fs::write(wt.join(".dibber/tickets/T-1.md"), "branch\n").unwrap();
+        std::fs::write(wt.join("README.md"), "branch\n").unwrap();
+        commit_all(&wt, "T-1: edit").unwrap();
+        std::fs::write(repo.join(".dibber/tickets/T-1.md"), "main\n").unwrap();
+        std::fs::write(repo.join("README.md"), "main\n").unwrap();
+        commit_all(&repo, "main edit").unwrap();
+
+        assert_eq!(merge_into_worktree(&wt, "main").unwrap(), Err(vec!["README.md".to_string()]));
+        assert_eq!(unfinished_operation(&wt).unwrap(), None, "aborted");
+        assert!(merge_no_ff(&repo, "dibber/T-1", "m").unwrap().is_err());
+        assert_eq!(unfinished_operation(&repo).unwrap(), None, "aborted");
 
         let _ = remove_worktree(&repo, &wt, "dibber/T-1");
         let _ = std::fs::remove_dir_all(&repo);

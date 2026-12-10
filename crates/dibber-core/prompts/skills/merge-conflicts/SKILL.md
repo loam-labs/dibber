@@ -25,3 +25,7 @@ Review log names the base branch and the conflicting files.
    In `responses`, say which files conflicted and how you resolved them.
 
 Dibber refuses a submit while a merge or rebase is still in progress.
+
+Files under `.dibber/` are Dibber's own bookkeeping, not yours. If one of them
+is in conflict, keep the base branch's copy (`git checkout <base> -- .dibber`)
+and don't edit them by hand.
