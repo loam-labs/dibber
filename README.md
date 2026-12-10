@@ -13,11 +13,50 @@ OpenAI-compatible API, whether you're running local models on your own machine
 or calling a hosted provider. Point it at Unsloth Studio, Strata, Ollama or LM
 Studio.
 
-> **Status: early (0.0.1).** The whole loop works end to end, but this is not
-> production-ready: expect rough edges and breaking changes. See
-> [docs/ROADMAP.md](docs/ROADMAP.md) for the vision and direction.
+> **Status: early.** Dibber is not meant to be production-ready yet. Expect
+> rough edges and breaking changes. See [docs/ROADMAP.md](docs/ROADMAP.md) for
+> the vision and direction.
 
 ---
+
+## Quickstart
+
+**Download:** get Dibber for Windows, macOS or Linux from the
+[Releases page](https://github.com/loam-labs/dibber/releases). Builds are
+not code-signed, so macOS and Windows warn you the first time you start it. See
+[how to get past that](docs/GETTING_STARTED.md#3-install-or-build-dibber).
+
+Dibber can update itself. Updates are signed, and they never install without
+your click. To try release candidates early, turn on **Include pre-releases** in
+Settings > Updates. [docs/RELEASING.md](docs/RELEASING.md) explains how releases
+are made.
+
+**Or build it:** you need [Rust](https://rustup.rs), git, and a model server such as
+[Ollama](https://ollama.com), LM Studio or llama.cpp running on this machine.
+Dibber finds it and lets you pick a model on first launch.
+
+```sh
+# 1. A model that can call tools (see the Ollama library's "tools" tag)
+ollama pull <model>
+
+# 2. Build and run Dibber
+git clone https://github.com/loam-labs/dibber
+cd dibber
+cargo run --release -p dibber-app
+```
+
+3. Click **+** next to **Projects** in the sidebar. Open a folder you have, or
+   name a new one and click **Create**.
+4. Wait for the setup card in your Inbox: it proposes the checks, how to run
+   the app and an `AGENTS.md`. Review it and click **Apply this setup**. (Or set
+   `checks` yourself in `.dibber/project.toml`, e.g. `checks = ["npm test"]`.)
+5. Type a request under **New request** and click **Submit**. Watch it move
+   across the board.
+
+The full walkthrough, including hosted models and GitHub PRs, is in
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Common questions are in
+[docs/FAQ.md](docs/FAQ.md). If something goes wrong, see
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Why this exists
 
@@ -117,45 +156,6 @@ with the agent to unblock it.
   TOML files in `.dibber/`. Agents can also search the web with no API key.
 - **Ask and review.** Press Ctrl+K to ask about a project. Read a ticket's diff
   like a PR and comment on lines before you merge.
-
-## Quickstart
-
-**Download:** get Dibber for Windows, macOS or Linux from the
-[Releases page](https://github.com/loam-labs/dibber/releases). Builds are
-not code-signed, so macOS and Windows warn you the first time you start it. See
-[how to get past that](docs/GETTING_STARTED.md#3-install-or-build-dibber).
-
-Dibber can update itself. Updates are signed, and they never install without
-your click. To try release candidates early, turn on **Include pre-releases** in
-Settings > Updates. [docs/RELEASING.md](docs/RELEASING.md) explains how releases
-are made.
-
-**Or build it:** you need [Rust](https://rustup.rs), git, and a model server such as
-[Ollama](https://ollama.com), LM Studio or llama.cpp running on this machine.
-Dibber finds it and lets you pick a model on first launch.
-
-```sh
-# 1. A model that can call tools (see the Ollama library's "tools" tag)
-ollama pull <model>
-
-# 2. Build and run Dibber
-git clone https://github.com/loam-labs/dibber
-cd dibber
-cargo run --release -p dibber-app
-```
-
-3. Click **+** next to **Projects** in the sidebar. Open a folder you have, or
-   name a new one and click **Create**.
-4. Wait for the setup card in your Inbox: it proposes the checks, how to run
-   the app and an `AGENTS.md`. Review it and click **Apply this setup**. (Or set
-   `checks` yourself in `.dibber/project.toml`, e.g. `checks = ["npm test"]`.)
-5. Type a request under **New request** and click **Submit**. Watch it move
-   across the board.
-
-The full walkthrough, including hosted models and GitHub PRs, is in
-[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Common questions are in
-[docs/FAQ.md](docs/FAQ.md). If something goes wrong, see
-[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Repository layout
 

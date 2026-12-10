@@ -706,49 +706,38 @@ impl SettingsView {
         };
 
         let cfg = &self.draft.updates;
-        let token_line = if cfg.token().is_some() {
-            format!("Using the GitHub token in {} (needed for private repositories).", cfg.token_env)
-        } else {
-            format!("No GitHub token ({} isn't set): fine for a public repository.", cfg.token_env)
-        };
         let last = last_check
             .map(|at| format!("Last checked {}.", at.with_timezone(&chrono::Local).format("%b %-d, %H:%M")))
             .unwrap_or_else(|| "Not checked yet.".into());
-        section(
-            "Updates",
-            "Dibber never updates on its own: it tells you about a new version, and installs it when you click \
-             Update. A check is one request to GitHub that carries nothing about you.",
-            &t,
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().t_secondary().child(format!("Version {}", dibber_core::update::current())))
-                .child(div().t_tertiary().text_color(t.muted_foreground).child(last)),
-        )
-        .child(body)
-        .child(
-            Switch::new("update-auto")
-                .small()
-                .checked(cfg.check)
-                .label("Check for new versions at startup and once a day")
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.set_update_flag(move |u| u.check = on, cx)
-                })),
-        )
-        .child(
-            Switch::new("update-pre")
-                .small()
-                .checked(cfg.prereleases)
-                .label("Include pre-releases and release candidates")
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.set_update_flag(move |u| u.prereleases = on, cx)
-                })),
-        )
-        .child(div().t_tertiary().text_color(t.muted_foreground).child(token_line))
+        section("Updates", "", &t)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().t_secondary().child(format!("Version {}", dibber_core::update::current())))
+                    .child(div().t_tertiary().text_color(t.muted_foreground).child(last)),
+            )
+            .child(body)
+            .child(
+                Switch::new("update-auto")
+                    .small()
+                    .checked(cfg.check)
+                    .label("Check for new versions at startup and once a day")
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.set_update_flag(move |u| u.check = on, cx)
+                    })),
+            )
+            .child(
+                Switch::new("update-pre")
+                    .small()
+                    .checked(cfg.prereleases)
+                    .label("Include pre-releases and release candidates")
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.set_update_flag(move |u| u.prereleases = on, cx)
+                    })),
+            )
     }
 
     // -- save ---------------------------------------------------------------
@@ -1367,7 +1356,9 @@ pub(crate) fn section(title: &str, about: &str, t: &gpui_kit::component::Theme) 
         .border_t_1()
         .border_color(t.border)
         .child(div().t_heading().child(title.to_string()))
-        .child(div().pb(px(space::XS)).t_secondary().text_color(t.muted_foreground).child(about.to_string()))
+        .when(!about.is_empty(), |d| {
+            d.child(div().pb(px(space::XS)).t_secondary().text_color(t.muted_foreground).child(about.to_string()))
+        })
 }
 
 fn same(a: &Target, b: &Target) -> bool {
