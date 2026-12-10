@@ -18,7 +18,7 @@ use anyhow::{Result, bail};
 use crate::config::{Compaction, DIBBER_DIR, EditMode, ProjectConfig, dibber_home};
 use crate::skills;
 use crate::ticket::{Kind, Status, Ticket, sections};
-use crate::tools::{Toolbox, browser, finish, fs, hashline, service, shell, skill, web};
+use crate::tools::{Toolbox, browser, finish, fs, git, hashline, service, shell, skill, web};
 use crate::workflow::Role;
 
 /// What a role is told and may do: its prompt, tools and turn limit.
@@ -112,13 +112,15 @@ fn toolbox(role: Role, repo: &Path, project: &ProjectConfig) -> Result<Toolbox> 
                 EditMode::Replace => tb.with(fs::EditFile),
                 EditMode::Hashline => tb.with(hashline::EditLines),
             };
-            tb.with(shell::RunCommand::new(shell))
+            tb.with(git::Git)
+                .with(shell::RunCommand::new(shell))
                 .with(shell::WaitCommand)
                 .with(browser::CheckPage)
                 .with(finish::submit_for_review())
                 .with(finish::escalate())
         }
         Role::Reviewer => read_only()
+            .with(git::Git)
             .with(shell::RunCommand::new(shell))
             .with(shell::WaitCommand)
             .with(browser::CheckPage)

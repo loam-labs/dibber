@@ -931,6 +931,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
+    /// A merge conflict in volume mode: the host leaves the merge open, the
+    /// container sees the markers and has no git, the coder resolves by editing
+    /// files, and the host finishes the merge.
+    #[test]
+    #[ignore]
+    fn a_conflict_is_resolved_through_the_volume_without_git_in_the_container() {
+        if std::env::var("DIBBER_DOCKER_TESTS").is_err() {
+            return;
+        }
+        use crate::git::{commit_all, commit_work, ensure_worktree, git, merge_in_progress, merge_into_worktree};
+        let repo = volume_repo("conflict");
+        git(&repo, &["config", "user.email", "dibber@example.invalid"]).unwrap();
+        git(&repo, &["config", "user.name", "Dibber Test"]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "main"]).unwrap();
+        std::fs::write(repo.join("same.txt"), "start\n").unwrap();
+        commit_all(&repo, "init").unwrap();
+        let wt = repo.with_extension("wt");
+        let _ = std::fs::remove_dir_all(&wt);
+        ensure_worktree(&repo, &wt, "dibber/T-1", "main").unwrap();
+        std::fs::write(wt.join("same.txt"), "branch\n").unwrap();
+        commit_all(&wt, "T-1: branch").unwrap();
+        std::fs::write(repo.join("same.txt"), "main\n").unwrap();
+        commit_all(&repo, "main").unwrap();
+
+        assert_eq!(merge_into_worktree(&wt, "main").unwrap(), Err(vec!["same.txt".to_string()]));
+        assert!(merge_in_progress(&wt));
+
+        let mut ctx = crate::tools::ToolCtx::new(&wt, crate::config::ProjectConfig::default().shell_prefix());
+        ctx.volume = true;
+        let owner = format!("c{}", std::process::id());
+        ctx.find_toolchain("dibber-test", &owner);
+        ctx.start_services().unwrap();
+        assert!(ctx.toolchain.is_some(), "{:?}", ctx.not_isolated);
+        let run = |line: &str| crate::tools::shell::run_shell(line, &ctx, std::time::Duration::from_secs(60)).unwrap();
+
+        // The markers reach the container; the history does not.
+        let out = run("grep -c '^<<<<<<<' same.txt; ls -d .git 2>&1");
+        assert!(out.contains('1') && out.contains("No such file"), "{out}");
+        // The coder resolves it by editing the file, with no git.
+        run("printf 'branch\\nmain\\n' > same.txt");
+        assert_eq!(std::fs::read_to_string(wt.join("same.txt")).unwrap(), "branch\nmain\n");
+        assert_eq!(crate::git::unfinished_operation(&wt).unwrap(), None);
+
+        assert!(commit_work(&wt, "T-1: resolved").unwrap());
+        assert!(!merge_in_progress(&wt));
+        assert_eq!(git(&wt, &["rev-list", "--parents", "-n1", "HEAD"]).unwrap().split_whitespace().count(), 3);
+
+        down("dibber-test", &owner);
+        let _ = crate::git::remove_worktree(&repo, &wt, "dibber/T-1");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
     /// Timing, bind mount against volume: `DIBBER_DOCKER_TESTS=1 cargo test -p
     /// dibber-core -- --ignored --nocapture timing`. Reads a few thousand files.
     #[test]

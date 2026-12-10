@@ -274,16 +274,29 @@ pub fn commit_all(dir: &Path, message: &str) -> Result<bool> {
 /// (a formatter run over the whole repo does), and a copy of them on the branch
 /// conflicts with the base branch's next status commit. Whatever a tool did to
 /// them is put back, so the worktree stays clean and the base can merge in.
+///
+/// A merge Dibber started in the worktree (`merge_into_worktree` leaves a
+/// conflict open for the coder to edit) is finished here with its own message:
+/// the coder never needs git, which a container with only the files lacks.
 pub fn commit_work(dir: &Path, message: &str) -> Result<bool> {
     git(dir, &["add", "-A", "--", ".", &format!(":(exclude){DIBBER_DIR}")])?;
     // Not `restore --staged`: during a merge the index holds the base's changes.
     let _ = git_raw(dir, &["checkout", "-q", "--", DIBBER_DIR]);
+    if merge_in_progress(dir) {
+        git(dir, &["commit", "-q", "--no-edit"])?;
+        return Ok(true);
+    }
     let (clean, _, _) = git_raw(dir, &["diff", "--cached", "--quiet"])?;
     if clean {
         return Ok(false);
     }
     git(dir, &["commit", "-q", "-m", message])?;
     Ok(true)
+}
+
+/// Is a merge started and not yet committed in `dir`?
+pub fn merge_in_progress(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--git-path", "MERGE_HEAD"]).is_ok_and(|p| dir.join(p.trim()).exists())
 }
 
 /// Commit only changes under `pathspec`, leaving anything else you have staged alone.
@@ -436,27 +449,33 @@ fn only_state_files(files: &[String]) -> bool {
 
 /// Bring `rev` (the base branch) into the branch checked out in `worktree`,
 /// with a merge commit. Ok(Ok(true)) merged, Ok(Ok(false)) already up to date,
-/// Ok(Err(files)) conflicted in these files (and aborted, worktree unchanged).
+/// Ok(Err(files)) conflicted in these files.
 ///
-/// `.dibber/` is the base branch's: a conflict only in those files is settled
-/// by taking the base's copy, and a branch that carries changes to them (from
+/// A conflict is left open: the files hold conflict markers and the merge is
+/// in progress, for the coder to resolve by editing files. Git stays on this
+/// side: the coder's container has the files, not the history. `commit_work`
+/// finishes the merge when the coder submits.
+///
+/// `.dibber/` is the base branch's: a conflict in those files is settled by
+/// taking the base's copy, and a branch that carries changes to them (from
 /// before they were kept off ticket branches) has them reset to the base's.
 pub fn merge_into_worktree(worktree: &Path, rev: &str) -> Result<std::result::Result<bool, Vec<String>>> {
     let before = git(worktree, &["rev-parse", "HEAD"])?;
     let (ok, out, err) = git_raw(worktree, &["merge", "--no-edit", rev])?;
     if !ok {
         let files = unmerged(worktree);
-        if only_state_files(&files) {
-            git(worktree, &["checkout", rev, "--", DIBBER_DIR])?;
-            git(worktree, &["commit", "-q", "--no-edit"])?;
-        } else {
+        if files.is_empty() {
             let _ = git_raw(worktree, &["merge", "--abort"]);
-            if files.is_empty() {
-                bail!("git merge {rev} failed: {}", format!("{out}\n{err}").trim());
-            }
-            let prefix = format!("{DIBBER_DIR}/");
-            return Ok(Err(files.into_iter().filter(|f| !f.starts_with(&prefix)).collect()));
+            bail!("git merge {rev} failed: {}", format!("{out}\n{err}").trim());
         }
+        if files.iter().any(|f| f.starts_with(&format!("{DIBBER_DIR}/"))) {
+            git(worktree, &["checkout", rev, "--", DIBBER_DIR])?;
+        }
+        let code = unmerged(worktree);
+        if !code.is_empty() {
+            return Ok(Err(code));
+        }
+        git(worktree, &["commit", "-q", "--no-edit"])?;
     }
     let (same, _, _) = git_raw(worktree, &["diff", "--quiet", rev, "--", DIBBER_DIR])?;
     if !same {
@@ -466,11 +485,11 @@ pub fn merge_into_worktree(worktree: &Path, rev: &str) -> Result<std::result::Re
     Ok(Ok(git(worktree, &["rev-parse", "HEAD"])? != before))
 }
 
-/// A merge, rebase, cherry-pick or revert left half done in `dir`, or
-/// conflict markers in tracked files: committing now would save a broken state.
+/// A rebase, cherry-pick or revert left half done in `dir`, or conflict
+/// markers in tracked files: committing now would save a broken state. (A merge
+/// in progress is fine: Dibber started it, and `commit_work` finishes it.)
 pub fn unfinished_operation(dir: &Path) -> Result<Option<String>> {
     for (marker, what) in [
-        ("MERGE_HEAD", "a merge"),
         ("rebase-merge", "a rebase"),
         ("rebase-apply", "a rebase"),
         ("CHERRY_PICK_HEAD", "a cherry-pick"),
@@ -809,12 +828,19 @@ mod tests {
         commit_all(&repo, "main edit").unwrap();
         assert!(base_moved(&repo, "main", "dibber/T-1", ".dibber"));
         assert_eq!(merge_into_worktree(&wt, "main").unwrap(), Err(vec!["README.md".to_string()]));
-        assert_eq!(unfinished_operation(&wt).unwrap(), None, "the failed merge was aborted");
 
-        // Left half done by hand: refused.
-        let _ = git_raw(&wt, &["merge", "main"]);
-        assert!(unfinished_operation(&wt).unwrap().unwrap().contains("merge is still in progress"));
-        let _ = git_raw(&wt, &["merge", "--abort"]);
+        // The conflict is left open for the coder, markers in the file; the
+        // merge being in progress is fine, the markers are what blocks a submit.
+        assert!(merge_in_progress(&wt));
+        assert!(std::fs::read_to_string(wt.join("README.md")).unwrap().contains("<<<<<<<"));
+        assert!(unfinished_operation(&wt).unwrap().unwrap().contains("README.md"));
+        std::fs::write(wt.join("README.md"), "branch\nmain\n").unwrap();
+        assert_eq!(unfinished_operation(&wt).unwrap(), None);
+        assert!(commit_work(&wt, "T-1: resolved").unwrap(), "finishes the merge");
+        assert!(!merge_in_progress(&wt));
+        assert_eq!(git(&wt, &["rev-list", "--parents", "-n1", "HEAD"]).unwrap().split_whitespace().count(), 3);
+        assert!(git(&wt, &["log", "-1", "--format=%s"]).unwrap().starts_with("Merge"), "its own message");
+        assert_eq!(merge_into_worktree(&wt, "main").unwrap(), Ok(false), "up to date now");
         std::fs::write(wt.join("x.txt"), "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n").unwrap();
         git(&wt, &["add", "x.txt"]).unwrap();
         assert!(unfinished_operation(&wt).unwrap().unwrap().contains("x.txt"));
@@ -909,7 +935,9 @@ mod tests {
         commit_all(&repo, "main edit").unwrap();
 
         assert_eq!(merge_into_worktree(&wt, "main").unwrap(), Err(vec!["README.md".to_string()]));
-        assert_eq!(unfinished_operation(&wt).unwrap(), None, "aborted");
+        assert!(merge_in_progress(&wt), "left open for the coder");
+        assert_eq!(git(&wt, &["diff", "--name-only", "--diff-filter=U"]).unwrap().trim(), "README.md");
+        git(&wt, &["merge", "--abort"]).unwrap();
         assert!(merge_no_ff(&repo, "dibber/T-1", "m").unwrap().is_err());
         assert_eq!(unfinished_operation(&repo).unwrap(), None, "aborted");
 

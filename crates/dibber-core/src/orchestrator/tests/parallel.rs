@@ -121,19 +121,21 @@ fn two_agents_work_at_once_and_both_merge() {
     w.handle.send(Command::Shutdown);
 }
 
+/// The container has the files and not the history, so the coder never runs
+/// git: Dibber starts the merge on the host and leaves the conflict open, the
+/// coder edits the files, and Dibber finishes the merge when it submits.
 #[test]
-fn same_lines_go_back_to_the_coder_then_to_the_human() {
+fn a_conflict_is_left_open_and_the_coder_resolves_it_by_editing_files() {
     let mut second = writes("same.txt", "two\n");
     second.extend([
-        // The fix round answers M1 but doesn't really fix it.
-        S::call("write_file", json!({"path": "same.txt", "content": "two, again\n"})),
+        S::call("write_file", json!({"path": "same.txt", "content": "one\ntwo\n"})),
         S::call(
             "submit_for_review",
-            json!({"work_log": "w", "responses": [{"item": "M1", "status": "fixed", "evidence": "merged"}]}),
+            json!({"work_log": "w", "responses": [{"item": "M1", "status": "fixed", "evidence": "both lines kept"}]}),
         ),
         S::call("approve", json!({"notes": "ok", "summary": "s"})),
     ]);
-    let (mut w, _) = parallel_world("parconf", [writes("same.txt", "one\n"), second], |p| p.max_merge_attempts = 1);
+    let (mut w, _) = parallel_world("parconf", [writes("same.txt", "one\n"), second], |_| {});
     w.handle.send(Command::Reload);
     w.wait("T-001", Status::MergeReview);
     w.wait("T-002", Status::MergeReview);
@@ -143,17 +145,17 @@ fn same_lines_go_back_to_the_coder_then_to_the_human() {
     w.human("T-002", HumanAction::ApproveMerge);
     let t = w.wait("T-002", Status::ChangesRequested);
     let log = t.section(sections::REVIEW_LOG).unwrap();
-    assert!(log.contains("resolve the conflicts in: same.txt"), "{log}");
+    assert!(log.contains("left conflict markers in: same.txt"), "{log}");
+    assert!(!log.contains("git merge"), "the coder is not told to run git: {log}");
     assert_eq!(t.meta.open_items, vec!["M1".to_string()]);
 
-    // The coder's fix round runs, then it's back in merge review.
-    w.wait_until("T-002", "back in merge review", |t| {
-        t.meta.status == Status::MergeReview && t.meta.merge_attempts == 1
-    });
+    // The coder's fix round runs and resolves it; Dibber finishes the merge.
+    w.wait_until("T-002", "back in merge review", |t| t.meta.status == Status::MergeReview);
     w.human("T-002", HumanAction::ApproveMerge);
-    let t = w.wait("T-002", Status::NeedsHuman);
-    assert!(t.meta.escalation.as_ref().unwrap().summary.contains("failed to merge 2 times"));
-    assert_eq!(std::fs::read_to_string(w.repo.join("same.txt")).unwrap(), "one\n", "main keeps the first");
+    w.wait("T-002", Status::Done);
+    assert_eq!(std::fs::read_to_string(w.repo.join("same.txt")).unwrap(), "one\ntwo\n", "both changes landed");
+    let merges = git::git(&w.repo, &["log", "--merges", "--format=%s"]).unwrap();
+    assert!(merges.contains("Merge branch 'main'"), "Dibber's own merge of the base is in the history: {merges}");
     w.handle.send(Command::Shutdown);
 }
 

@@ -10,6 +10,7 @@
 pub mod browser;
 pub mod finish;
 pub mod fs;
+pub mod git;
 pub mod hashline;
 pub mod lsp;
 pub mod service;
