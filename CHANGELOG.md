@@ -13,6 +13,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   into a ticket's branch. Those files stay off ticket branches, and a conflict
   in them is settled in favor of the base branch, so tickets no longer bounce
   on a merge conflict in their own bookkeeping.
+- A real merge conflict is resolved by editing files. Dibber starts the merge
+  on your machine and finishes it when the coder submits, so it works when the
+  coder's container has no git history. Coders and reviewers also get a
+  read-only `git` tool.
 
 ## [0.0.1] - 2026-12-09
 
