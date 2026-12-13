@@ -34,14 +34,13 @@ finishes, only the newest commit gets a candidate.
    with pre-releases on, and try it.
 4. Open **Actions > Release > Run workflow**, and put the candidate's tag, for
    example `v0.1.0-rc.3`, in **promote**.
+5. Open a pull request that starts the next version:
+   `bash script/stamp-version.sh 0.1.1`, or a bigger step if you plan one.
+   Until it merges, merges to `main` build no candidates.
 
 Promoting builds the same commit again with the final version number, because
-the number is part of the binary. It publishes `v0.1.0` as the latest release,
-deletes the candidates for that version, and tries to commit `Start 0.1.1` to
-`main` so the next merge builds a candidate for the next version. Branch
-protection requires pull requests, so that push is refused and the job
-warns instead. Bump `Cargo.toml` to the next version in a pull request; do it
-with `script/stamp-version.sh 0.1.1`. Aim for a bigger step the same way.
+the number is part of the binary. It publishes `v0.1.0` as the latest release
+and deletes the candidates for that version.
 
 If the candidate is bad, fix it with a normal pull request. The merge builds
 `rc.4`; promote that one.
@@ -60,16 +59,25 @@ only offers what is listed.
 
 ## One-time setup
 
-- The repository secret `MINISIGN_SECRET_KEY` holds the release signing key.
-  Its public half is compiled into the updater in
-  `crates/dibber-core/src/update.rs`. Without the secret, releases fail on
-  purpose. `cargo run -p dibber-sign -- keygen <dir>` makes a new pair.
-- In Settings > Actions > General, workflow permissions must allow read and
-  write, so the workflow can publish and start the next version. If you protect
-  `main`, let `github-actions` bypass it, or bump the version by hand after a
-  release.
+- The `release` environment holds the secret `MINISIGN_SECRET_KEY`, the release
+  signing key. Only `main` can use the environment, so a workflow on any other
+  branch can't read the key. Without the secret, releases fail on purpose.
+- The key's public half is compiled into the updater as `PUBLIC_KEY` in
+  `crates/dibber-core/src/update.rs`, and is printed in
+  [SECURITY.md](../SECURITY.md). `cargo run -p dibber-sign -- keygen <dir>`
+  makes a new pair.
+- Keep the only copy of the secret key in a password manager, not on disk.
 
-## From your own machine
+## Replacing the signing key
 
-`script/release-local.sh` builds Windows and Linux locally, signs, and can
-publish. It is the fallback when Actions is unavailable. It has no macOS build.
+Installed copies trust only the key compiled into them, so a new key has to
+reach users through a release signed with the old one.
+
+1. Make a new pair with `dibber-sign keygen`.
+2. Put the new public key in `PUBLIC_KEY` and in SECURITY.md, and release that
+   version signed with the old key.
+3. Once that release is out, replace `MINISIGN_SECRET_KEY` in the `release`
+   environment with the new secret key.
+
+If the old key leaked, users have to download the release by hand instead,
+because anyone holding the old key can also sign updates.

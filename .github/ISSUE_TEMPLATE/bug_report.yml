@@ -1,6 +1,6 @@
 name: Bug report
 description: Something in Dibber doesn't work as it should.
-labels: ["bug"]
+labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
