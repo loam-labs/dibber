@@ -3,6 +3,8 @@ name = "dibber-sign"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 publish = false
 description = "Release signing for Dibber's updater: make the minisign key, sign SHA256SUMS.txt."
 

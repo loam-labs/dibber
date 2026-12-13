@@ -2,6 +2,10 @@
 
 **You decide what gets planted. AI agents do the digging.**
 
+[![CI](https://github.com/loam-labs/dibber/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/loam-labs/dibber/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/loam-labs/dibber?include_prereleases&sort=semver)](https://github.com/loam-labs/dibber/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 ![The Dibber board for a sample recipe site: two agents at work, two epics in flight, and three decisions waiting on you](docs/images/board.png)
 
 Drop an idea onto the board. Dibber's agents break it down into small tickets,
@@ -16,6 +20,9 @@ Studio.
 > **Status: early.** Dibber is not meant to be production-ready yet. Expect
 > rough edges and breaking changes. See [docs/ROADMAP.md](docs/ROADMAP.md) for
 > the vision and direction.
+>
+> Dibber's agents run shell commands on your machine. Read
+> [SECURITY.md](SECURITY.md) before you point it at a project.
 
 ---
 
@@ -48,8 +55,9 @@ cargo run --release -p dibber-app
 3. Click **+** next to **Projects** in the sidebar. Open a folder you have, or
    name a new one and click **Create**.
 4. Wait for the setup card in your Inbox: it proposes the checks, how to run
-   the app and an `AGENTS.md`. Review it and click **Apply this setup**. (Or set
-   `checks` yourself in `.dibber/project.toml`, e.g. `checks = ["npm test"]`.)
+   the app and an `AGENTS.md`. Review it and click **Apply this setup**. You can
+   also set `checks` yourself in `.dibber/project.toml`, for example
+   `checks = ["npm test"]`.
 5. Type a request under **New request** and click **Submit**. Watch it move
    across the board.
 

@@ -1,0 +1,10 @@
+# Who reviews what. The lines below the default cover what can change how
+# Dibber is built, signed and updated on users' machines.
+*                                   @Tyler-Churchill
+
+/.github/                           @Tyler-Churchill
+/script/                            @Tyler-Churchill
+/deny.toml                          @Tyler-Churchill
+/rust-toolchain.toml                @Tyler-Churchill
+/crates/dibber-core/src/update.rs   @Tyler-Churchill
+/crates/dibber-sign/                @Tyler-Churchill

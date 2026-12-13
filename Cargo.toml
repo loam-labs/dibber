@@ -7,7 +7,6 @@ version = "0.0.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/loam-labs/dibber"
-homepage = "https://github.com/loam-labs/dibber"
 readme = "README.md"
 
 [workspace.dependencies]
