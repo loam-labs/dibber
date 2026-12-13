@@ -87,6 +87,31 @@ that runs agents, and the advice above still applies.
 
 Local model servers need no key.
 
+## Verifying a download
+
+Every release has a `SHA256SUMS.txt` signed with this minisign key. The in-app
+updater checks the signature itself and installs nothing that fails it.
+
+```
+RWQEedNwRVhWtEs4sLyHyKF7aNVteJPpM5vYErtJvmy0XWxCFM2CS0t3
+```
+
+To check a download by hand, put it next to `SHA256SUMS.txt` and
+`SHA256SUMS.txt.minisig` from the same release, then run:
+
+```sh
+minisign -Vm SHA256SUMS.txt -P RWQEedNwRVhWtEs4sLyHyKF7aNVteJPpM5vYErtJvmy0XWxCFM2CS0t3
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
+
+Releases built after this section was added also carry a GitHub build
+provenance attestation, which shows the file was built by this repository's
+release workflow:
+
+```sh
+gh attestation verify <file> -R loam-labs/dibber
+```
+
 ## Reporting a vulnerability
 
 Please do not open a public issue for a security problem.

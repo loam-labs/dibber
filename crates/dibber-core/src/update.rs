@@ -560,7 +560,7 @@ mod tests {
     }
 
     /// A release built into dist/ is signed with the key the app trusts, and
-    /// every file in it is listed (script/release-local.sh runs this).
+    /// every file in it is listed.
     #[test]
     #[ignore = "needs a release built into dist/"]
     fn dist_is_signed() {

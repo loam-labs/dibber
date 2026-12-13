@@ -10,8 +10,11 @@
 # - Dry run: run the workflow with "promote" empty to build and smoke test any
 #   ref without publishing.
 #
-# SHA256SUMS.txt is signed (minisign, secret MINISIGN_SECRET_KEY): the in-app
-# updater installs nothing whose checksum isn't signed by that key.
+# SHA256SUMS.txt is signed with minisign. The key is the secret
+# MINISIGN_SECRET_KEY of the "release" environment, which only main can use.
+# The in-app updater installs nothing whose checksum isn't signed by that key.
+# Every published file also gets a build provenance attestation, which
+# `gh attestation verify <file> -R loam-labs/dibber` checks.
 # Builds are unsigned (ad-hoc on macOS); docs/GETTING_STARTED.md explains the
 # Gatekeeper and SmartScreen warnings.
 name: Release
@@ -154,8 +157,11 @@ jobs:
     if: needs.plan.outputs.mode == 'rc' || needs.plan.outputs.mode == 'final'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       MODE: ${{ needs.plan.outputs.mode }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -198,6 +204,9 @@ jobs:
             exit 1
           fi
           cargo run --release --locked -q -p dibber-sign -- sign dist/SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
@@ -219,33 +228,3 @@ jobs:
             fi
           done
 
-  # After a full release, main moves on to the next version so the next merge
-  # builds a candidate for it. A patch bump; edit Cargo.toml for a bigger one.
-  next-version:
-    needs: [plan, publish]
-    if: needs.plan.outputs.mode == 'final'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: main
-      - name: Rust toolchain
-        run: rustup toolchain install
-      - name: Start the next version
-        run: |
-          released="${{ needs.plan.outputs.version }}"
-          current=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
-          if [ "$current" != "$released" ]; then
-            echo "::notice::main is already at $current."
-            exit 0
-          fi
-          IFS=. read -r major minor patch <<< "$released"
-          next="$major.$minor.$((patch + 1))"
-          bash script/stamp-version.sh "$next"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Start $next"
-          git push origin HEAD:main || echo "::warning::Couldn't push to main. Bump the version to $next by hand."

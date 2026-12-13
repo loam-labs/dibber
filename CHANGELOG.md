@@ -7,18 +7,7 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ## [Unreleased]
 
-### Fixed
-
-- A formatter run over the whole repo no longer rewrites Dibber's ticket files
-  into a ticket's branch. Those files stay off ticket branches, and a conflict
-  in them is settled in favor of the base branch, so tickets no longer bounce
-  on a merge conflict in their own bookkeeping.
-- A real merge conflict is resolved by editing files. Dibber starts the merge
-  on your machine and finishes it when the coder submits, so it works when the
-  coder's container has no git history. Coders and reviewers also get a
-  read-only `git` tool.
-
-## [0.0.1] - 2026-12-09
+## [0.0.1] - 2026-12-13
 
 First public release. Early software: the whole loop works end to end, but it
 is not production-ready.
@@ -47,3 +36,16 @@ is not production-ready.
   themes, a headless benchmark suite, and a signed, click-to-update updater.
 - Release candidates built and published automatically after every green merge,
   which the updater offers to anyone who turns on pre-releases.
+- Release downloads carry a GitHub build provenance attestation, and
+  SECURITY.md shows how to check a download's signature by hand.
+
+### Fixed
+
+- A formatter run over the whole repo no longer rewrites Dibber's ticket files
+  into a ticket's branch. Those files stay off ticket branches, and a conflict
+  in them is settled in favor of the base branch, so tickets no longer bounce
+  on a merge conflict in their own bookkeeping.
+- A real merge conflict is resolved by editing files. Dibber starts the merge
+  on your machine and finishes it when the coder submits, so it works when the
+  coder's container has no git history. Coders and reviewers also get a
+  read-only `git` tool.
