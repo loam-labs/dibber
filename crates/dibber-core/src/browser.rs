@@ -560,9 +560,13 @@ impl Session {
                 let url = if abs.starts_with('/') { format!("file://{abs}") } else { format!("file:///{abs}") };
                 Ok(url + suffix)
             }
+            // Don't point the agent at .dibber/ or at starting a server: both
+            // happened, on ticket branches, when this message suggested it.
             _ => bail!(
-                "{target:?} isn't a file in the project, and no app is configured to open it on \
-                 (set [preview] start or url in .dibber/project.toml, or give a full URL)"
+                "{target:?} isn't a file in the project, and no app is configured for it yet, so \
+                 check_page can only open the project's HTML files or a full URL. Don't start a server \
+                 or change .dibber/ to make it work. Check the change with tests or a build instead, and \
+                 say in your notes that it wasn't checked in a browser"
             ),
         }
     }

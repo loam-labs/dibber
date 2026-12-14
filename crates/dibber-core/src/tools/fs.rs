@@ -61,7 +61,15 @@ fn read_parameters() -> Value {
 }
 
 fn read(args: &Value, ctx: &ToolCtx, anchored: bool) -> Result<ToolResult> {
-    let path = ctx.resolve(&arg_str(args, "path")?)?;
+    let rel = arg_str(args, "path")?;
+    let path = ctx.resolve(&rel)?;
+    // Plain words instead of the OS's ("Access is denied", "os error 2").
+    if path.is_dir() {
+        bail!("`{rel}` is a folder, not a file. Use list_dir to see what's in it");
+    }
+    if !path.exists() {
+        bail!("no such file: `{rel}`. Use list_dir or grep to find the right path");
+    }
     let (text, lossy) = read_lossy(&path)?;
     let offset = arg_opt_u64(args, "offset").unwrap_or(1).max(1) as usize;
     let limit = arg_opt_u64(args, "limit").unwrap_or(u64::MAX) as usize;
@@ -259,8 +267,8 @@ impl Tool for Grep {
     }
     fn description(&self) -> &str {
         "Search file contents (case-insensitive). Returns path:line: text. `text` is literal unless \
-         `regex` is true. Optional `path` limits the search to a subdirectory, `glob` to matching \
-         files (e.g. '*.rs'). Skips binary files and what .gitignore ignores."
+         `regex` is true. Optional `path` limits the search to a subdirectory or one file, `glob` to \
+         matching files (e.g. '*.rs'). Skips binary files and what .gitignore ignores."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object","properties":{
@@ -280,19 +288,27 @@ impl Tool for Grep {
         let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
         let dir = ctx.resolve(rel)?;
         let mut hits = vec![];
-        walk(&dir, &ctx.root, None, &mut |p, is_dir| {
-            if is_dir || glob.as_ref().is_some_and(|g| !g.is_match(p)) {
-                return true;
-            }
-            let Some(text) = read_text(&ctx.root.join(p)) else { return true };
+        let search = |p: &str, hits: &mut Vec<String>| {
+            let Some(text) = read_text(&ctx.root.join(p)) else { return };
             for (i, line) in text.lines().enumerate() {
                 if re.is_match(line) {
                     // Minified files have endless lines: show the start only.
                     hits.push(format!("{p}:{}: {}", i + 1, truncate_line(line.trim(), 300)));
                 }
             }
-            hits.len() < 200
-        })?;
+        };
+        if dir.is_file() {
+            // Models often point grep at the one file they care about.
+            let p = dir.strip_prefix(&ctx.root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+            search(&p, &mut hits);
+        } else {
+            walk(&dir, &ctx.root, None, &mut |p, is_dir| {
+                if !is_dir && glob.as_ref().is_none_or(|g| g.is_match(p)) {
+                    search(p, &mut hits);
+                }
+                hits.len() < 200
+            })?;
+        }
         Ok(ToolResult::Output(if hits.is_empty() { "no matches".into() } else { hits.join("\n") }))
     }
 }
@@ -387,6 +403,12 @@ mod tests {
         assert_eq!(hits, "src/a.txt:3: three");
         let ls = out(ListDir.run(json!({}), &c));
         assert_eq!(ls, "src/\nsrc/a.txt");
+        // grep on one file, and plain errors for a folder or a missing file.
+        assert_eq!(out(Grep.run(json!({"text":"three","path":"./src/a.txt"}), &c)), "src/a.txt:3: three");
+        assert_eq!(out(Grep.run(json!({"text":"nope","path":"src/a.txt"}), &c)), "no matches");
+        let err = |r: Result<ToolResult>| format!("{:#}", r.err().unwrap());
+        assert!(err(ReadFile.run(json!({"path":"src"}), &c)).contains("is a folder"));
+        assert!(err(ReadFile.run(json!({"path":"src/b.txt"}), &c)).contains("no such file: `src/b.txt`"));
         let _ = std::fs::remove_dir_all(&c.root);
     }
 
