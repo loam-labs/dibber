@@ -123,9 +123,18 @@ is no worse and tokens per passed run drop. The smoke fixtures are a few lines
 long, so context numbers barely move there; check context changes on a real
 project too.
 
-The retro report has the same view for everyday work: a "Where context went"
-section with each role's largest prompt and which tools' output filled the
-context.
+## Reading a real project
+
+`dibber --report <repo>` prints the retro's numbers for a project, whole,
+without running a retro: flow, reviews, escalations, runs and tool errors per
+role, input tokens and cache hits, and "Where context went", which has each
+role's first-turn prompt, its largest prompt and the tools whose output filled
+the context. It ends with what each role's fixed prompt is made of today:
+shared rules, role prompt, skill index, project instructions and tool
+definitions, all of which go with every turn. Add `--since-last-retro` to see
+only what happened since the last retro.
+
+Use it to pick what to change, then the bench to check that the change helped.
 
 ## Edit modes: replace vs hashline (first run)
 

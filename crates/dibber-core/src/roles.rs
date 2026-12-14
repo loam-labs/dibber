@@ -330,6 +330,26 @@ fn product_section(role: Role, repo: &Path) -> String {
     }
 }
 
+/// What a role's fixed prompt is made of, in characters: each part of the
+/// system prompt, then the tool definitions that go with every model call.
+/// Together they are sent on every turn, so this is where a lean prompt pays.
+pub fn prompt_breakdown(role: Role, repo: &Path, project: &ProjectConfig) -> Result<Vec<(&'static str, usize)>> {
+    let spec = build(role, repo, project)?;
+    let mut parts = vec![
+        ("shared rules", load_prompt("_preamble", repo)?.len()),
+        ("role prompt", load_prompt(role.as_str(), repo)?.len()),
+        ("skill index", skills::index(&offered_skills(role, repo, project)).len()),
+        ("project instructions", project_instructions(repo).len()),
+        ("product", product_section(role, repo).len()),
+    ];
+    let named: usize = parts.iter().map(|(_, n)| n).sum();
+    parts.push(("checks, date and other notes", spec.system_prompt.len().saturating_sub(named)));
+    let tools: usize =
+        spec.toolbox.specs().iter().map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len()).sum();
+    parts.push(("tool definitions", tools));
+    Ok(parts)
+}
+
 /// Preamble + role prompt + skill index + project instructions + checks.
 fn system_prompt(
     role: Role,
@@ -380,6 +400,23 @@ fn system_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_breakdown_adds_up_to_the_system_prompt_plus_tools() {
+        let repo = std::env::temp_dir().join(format!("dibber-roles-breakdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        crate::config::init_project(&repo).unwrap();
+        std::fs::write(repo.join("AGENTS.md"), "Use tabs.").unwrap();
+        let cfg = ProjectConfig::default();
+        let parts = prompt_breakdown(Role::Coder, &repo, &cfg).unwrap();
+        let get = |name: &str| parts.iter().find(|(n, _)| *n == name).unwrap().1;
+        let spec = build(Role::Coder, &repo, &cfg).unwrap();
+        let system: usize = parts.iter().filter(|(n, _)| *n != "tool definitions").map(|(_, c)| c).sum();
+        assert_eq!(system, spec.system_prompt.len());
+        assert!(get("project instructions") > "Use tabs.".len());
+        assert!(get("tool definitions") > 1000, "the coder has many tools: {parts:?}");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
 
     #[test]
     fn hashline_mode_gives_only_the_coder_anchored_tools() {

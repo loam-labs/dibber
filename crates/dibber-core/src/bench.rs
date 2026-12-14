@@ -230,6 +230,10 @@ pub struct CaseResult {
     /// e.g. `read_file 62%`.
     #[serde(default)]
     pub top_tool: String,
+    /// The median first-turn prompt of the case's agent runs: the fixed
+    /// prompt every turn carries.
+    #[serde(default)]
+    pub first_prompt_tokens: u64,
 }
 
 /// What `.dibber/metrics.jsonl` says about one run.
@@ -911,7 +915,7 @@ pub fn summary(rs: &[CaseResult]) -> String {
     );
     if repeated {
         s += "\nMedian per case, with the range across runs:\n\n\
-              | case | passed | turns | tokens in | peak context | minutes |\n|---|---|---|---|---|---|\n";
+              | case | passed | turns | tokens in | first prompt | peak context | minutes |\n|---|---|---|---|---|---|---|\n";
         for (case, runs) in by_case(rs) {
             let spread = |f: fn(&CaseResult) -> f64| {
                 let v: Vec<f64> = runs.iter().map(|r| f(r)).collect();
@@ -919,11 +923,12 @@ pub fn summary(rs: &[CaseResult]) -> String {
                 format!("{} ({}-{})", trim(median(v)), trim(lo), trim(hi))
             };
             s += &format!(
-                "| {case} | {}/{} | {} | {} | {} | {} |\n",
+                "| {case} | {}/{} | {} | {} | {} | {} | {} |\n",
                 runs.iter().filter(|r| r.pass).count(),
                 runs.len(),
                 spread(|r| r.turns.into()),
                 spread(|r| r.tokens_in as f64),
+                spread(|r| r.first_prompt_tokens as f64),
                 spread(|r| r.peak_prompt_tokens as f64),
                 spread(|r| r.minutes),
             );
@@ -982,13 +987,18 @@ fn by_case(rs: &[CaseResult]) -> Vec<(String, Vec<&CaseResult>)> {
 /// context of any turn, and the tool whose output took the most room.
 fn read_transcripts(runs: &Path, r: &mut CaseResult) {
     let mut by_tool: BTreeMap<String, u64> = BTreeMap::new();
+    let mut firsts = vec![];
     for run in retro::load_runs(runs, None) {
+        if run.first_prompt_tokens > 0 {
+            firsts.push(run.first_prompt_tokens as f64);
+        }
         r.edit_errors += run.edit_errors;
         r.peak_prompt_tokens = r.peak_prompt_tokens.max(run.peak_prompt_tokens);
         for (tool, chars) in run.context_by_tool {
             *by_tool.entry(tool).or_default() += chars;
         }
     }
+    r.first_prompt_tokens = median(firsts) as u64;
     let total: u64 = by_tool.values().sum();
     if let Some((tool, chars)) = by_tool.iter().max_by_key(|(_, c)| **c).filter(|_| total > 0) {
         r.top_tool = format!("{tool} {:.0}%", *chars as f64 * 100.0 / total as f64);
@@ -1018,7 +1028,7 @@ impl MetricDelta {
     }
 }
 
-const METRICS: [&str; 11] = [
+const METRICS: [&str; 12] = [
     "pass",
     "demo",
     "bounces",
@@ -1027,12 +1037,13 @@ const METRICS: [&str; 11] = [
     "tokens_out",
     "tokens_cached",
     "peak_prompt_tokens",
+    "first_prompt_tokens",
     "minutes",
     "escalations",
     "edit_errors",
 ];
 
-fn metrics_of(r: &CaseResult) -> [f64; 11] {
+fn metrics_of(r: &CaseResult) -> [f64; 12] {
     [
         f64::from(u8::from(r.pass)),
         f64::from(u8::from(r.demo == Some(true))),
@@ -1042,6 +1053,7 @@ fn metrics_of(r: &CaseResult) -> [f64; 11] {
         r.tokens_out as f64,
         r.tokens_cached as f64,
         r.peak_prompt_tokens as f64,
+        r.first_prompt_tokens as f64,
         r.minutes,
         r.escalations.into(),
         r.edit_errors.into(),
@@ -1050,8 +1062,8 @@ fn metrics_of(r: &CaseResult) -> [f64; 11] {
 
 /// One case's metrics over its runs: the median of each, except pass and
 /// demo, which are the share of runs that passed.
-fn case_metrics(runs: &[&CaseResult]) -> [f64; 11] {
-    let all: Vec<[f64; 11]> = runs.iter().map(|r| metrics_of(r)).collect();
+fn case_metrics(runs: &[&CaseResult]) -> [f64; 12] {
+    let all: Vec<[f64; 12]> = runs.iter().map(|r| metrics_of(r)).collect();
     std::array::from_fn(|i| {
         let v: Vec<f64> = all.iter().map(|m| m[i]).collect();
         if i < 2 { v.iter().sum::<f64>() / v.len() as f64 } else { median(v) }
@@ -1063,7 +1075,7 @@ fn case_metrics(runs: &[&CaseResult]) -> [f64; 11] {
 /// headline numbers. A case run several times counts by its median.
 pub fn compare(a: &[CaseResult], b: &[CaseResult]) -> Vec<MetricDelta> {
     let mut out = vec![];
-    let mut totals = [(0.0, 0.0); 11];
+    let mut totals = [(0.0, 0.0); 12];
     let b_cases = by_case(b);
     for (case, ra) in by_case(a) {
         let Some((_, rb)) = b_cases.iter().find(|(c, _)| *c == case) else { continue };
@@ -1180,6 +1192,7 @@ mod tests {
         std::fs::create_dir_all(runs.join("T-001")).unwrap();
         // The transcript's own format: every event wrapped as {"at", "event"}.
         let lines = [
+            json!({"type":"started","system_prompt":"s","input":"i"}),
             json!({"type":"usage","prompt_tokens":900,"completion_tokens":5}),
             json!({"type":"tool_output","name":"edit_file","output":"error: old_text not found"}),
             json!({"type":"tool_output","name":"edit_file","output":"edited"}),
@@ -1191,7 +1204,7 @@ mod tests {
         std::fs::write(runs.join("T-001").join("20261204-101500-coder.jsonl"), text.join("\n")).unwrap();
         let mut r = CaseResult::default();
         read_transcripts(&runs, &mut r);
-        assert_eq!((r.edit_errors, r.peak_prompt_tokens), (2, 4_000));
+        assert_eq!((r.edit_errors, r.peak_prompt_tokens, r.first_prompt_tokens), (2, 4_000, 900));
         assert!(r.top_tool.starts_with("read_file "), "{}", r.top_tool);
         let mut none = CaseResult::default();
         read_transcripts(&runs.join("missing"), &mut none);
@@ -1497,7 +1510,7 @@ scripted_sources = ["x.txt"]
         assert_eq!((k.ran, k.passed, k.tokens_per_pass), (1, 0, None));
         let md = summary(&a);
         assert!(md.contains("| x #2 | NO |"), "{md}");
-        assert!(md.contains("| x | 2/3 | 12 (10-30) | 120 (100-900) |"), "{md}");
+        assert!(md.contains("| x | 2/3 | 12 (10-30) | 120 (100-900) | 0 (0-0) |"), "{md}");
         assert!(md.contains("Tokens per passed run: 560"), "{md}");
     }
 

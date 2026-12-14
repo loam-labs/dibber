@@ -72,6 +72,11 @@ pub struct Run {
     pub context_by_tool: BTreeMap<String, u64>,
     /// `edit_file` calls that failed (no match, stale anchor...).
     pub edit_errors: u32,
+    /// The first turn's prompt: what the run costs before it has done anything.
+    pub first_prompt_tokens: u64,
+    /// Of that first prompt, characters of system prompt and of ticket input.
+    pub system_prompt_chars: u64,
+    pub input_chars: u64,
 }
 
 /// Tool outputs logged in a transcript that never reach the model.
@@ -82,6 +87,71 @@ pub fn report(repo: &Path, tickets: &[Ticket], since: Option<DateTime<Utc>>, now
     let log = metrics::load(repo).unwrap_or_default();
     let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
     build(&log, tickets, &runs, forecast::load_records(repo), since, now)
+}
+
+/// `dibber --report <repo> [--since-last-retro]`: the retro's numbers for a
+/// project, printed whole, plus what each role's fixed prompt is made of.
+/// For tuning prompts and the harness from real runs. None when `args` don't
+/// ask for it; otherwise the process exit code.
+pub fn cli(args: &[String]) -> Option<i32> {
+    let i = args.iter().position(|a| a == "--report")?;
+    let Some(repo) = args.get(i + 1).map(std::path::PathBuf::from) else {
+        eprintln!("usage: dibber --report <repo> [--since-last-retro]");
+        return Some(2);
+    };
+    let result = (|| -> anyhow::Result<String> {
+        anyhow::ensure!(repo.join(DIBBER_DIR).is_dir(), "{} has no .dibber folder", repo.display());
+        let since = if args.iter().any(|a| a == "--since-last-retro") { last_retro(&repo) } else { None };
+        let tickets: Vec<Ticket> = crate::board::Board::load(&repo)?.all().cloned().collect();
+        let log = metrics::load(&repo).unwrap_or_default();
+        let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
+        let mut out = sections(&log, &tickets, &runs, forecast::load_records(&repo), since, Utc::now());
+        out.push(prompt_sizes(&repo)?);
+        Ok(out.join("\n\n"))
+    })();
+    Some(match result {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("dibber: {e:#}");
+            2
+        }
+    })
+}
+
+/// What each working role's fixed prompt is made of in this project, as it
+/// would be built today.
+fn prompt_sizes(repo: &Path) -> anyhow::Result<String> {
+    use crate::workflow::Role;
+    let project = crate::config::ProjectConfig::load(repo)?;
+    let roles = [Role::Refiner, Role::Coder, Role::Reviewer, Role::Demo];
+    let mut table: Vec<(&str, Vec<usize>)> = vec![];
+    for role in roles {
+        for (part, chars) in crate::roles::prompt_breakdown(role, repo, &project)? {
+            match table.iter_mut().find(|(p, _)| *p == part) {
+                Some((_, v)) => v.push(chars),
+                None => table.push((part, vec![chars])),
+            }
+        }
+    }
+    let head: Vec<&str> = roles.iter().map(|r| r.as_str()).collect();
+    let mut out = vec![
+        "## What each role's fixed prompt is made of".to_string(),
+        String::new(),
+        "Characters, as built today. Divide by about 4 for tokens. All of it is sent with every turn.".into(),
+        String::new(),
+        format!("| Part | {} |", head.join(" | ")),
+        format!("|---|{}", "---|".repeat(roles.len())),
+    ];
+    for (part, v) in &table {
+        out.push(format!("| {part} | {} |", v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" | ")));
+    }
+    let totals: Vec<String> =
+        (0..roles.len()).map(|i| table.iter().map(|(_, v)| v[i]).sum::<usize>().to_string()).collect();
+    out.push(format!("| total | {} |", totals.join(" | ")));
+    Ok(out.join("\n"))
 }
 
 fn retros_dir(repo: &Path) -> std::path::PathBuf {
@@ -167,8 +237,9 @@ fn started_at(file_name: &str) -> Option<DateTime<Utc>> {
 /// Read one transcript (`{"at":..., "event": {...}}` per line).
 pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
     let at = started_at(file_name)?;
-    // `<stamp>-<role>.jsonl`, or `<stamp>-<role>.2.jsonl` for a second run that second.
-    let role = file_name.get(16..)?.split('.').next()?.to_string();
+    // `<stamp>-<role>.jsonl`, or `<stamp>-<role>.2.jsonl` for a second run that
+    // second. Chat replies are just `<stamp>.jsonl`.
+    let role = file_name.get(15..)?.strip_prefix('-').and_then(|r| r.split('.').next()).unwrap_or("chat").to_string();
     let mut run = Run { ticket: ticket.to_string(), role, at, outcome: "unfinished".into(), ..Run::default() };
     let mut last_tool = String::new();
     for line in text.lines() {
@@ -177,8 +248,15 @@ pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
         let str_of = |k: &str| e[k].as_str().unwrap_or("").to_string();
         match e["type"].as_str().unwrap_or("") {
             "turn" => run.turns = run.turns.max(e["n"].as_u64().unwrap_or(0) as u32),
+            "started" => {
+                run.system_prompt_chars = str_of("system_prompt").len() as u64;
+                run.input_chars = str_of("input").len() as u64;
+            }
             "usage" => {
                 let prompt = e["prompt_tokens"].as_u64().unwrap_or(0);
+                if run.first_prompt_tokens == 0 {
+                    run.first_prompt_tokens = prompt;
+                }
                 run.tokens_in += prompt;
                 run.tokens_out += e["completion_tokens"].as_u64().unwrap_or(0);
                 run.tokens_cached += e["cached_tokens"].as_u64().unwrap_or(0);
@@ -214,7 +292,8 @@ pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
     Some(run)
 }
 
-/// The whole report, from data already loaded (pure, for tests).
+/// The whole report, from data already loaded (pure, for tests), cut to
+/// leave the retro agent room to work.
 pub fn build(
     log: &[Transition],
     tickets: &[Ticket],
@@ -223,6 +302,18 @@ pub fn build(
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> String {
+    truncate(&sections(log, tickets, runs, records, since, now).join("\n\n"), MAX_REPORT)
+}
+
+/// The report's sections, in order.
+fn sections(
+    log: &[Transition],
+    tickets: &[Ticket],
+    runs: &[Run],
+    records: Vec<Record>,
+    since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Vec<String> {
     let by_id: BTreeMap<&str, &Ticket> = tickets.iter().map(|t| (t.id(), t)).collect();
     let in_period = |at: DateTime<Utc>| since.is_none_or(|s| at >= s);
     let recent: Vec<&Transition> = log.iter().filter(|t| in_period(t.at)).collect();
@@ -243,7 +334,7 @@ pub fn build(
     parts.push(context_sources(runs));
     parts.push(harness(runs, &recent, &by_id));
     parts.extend(forecasts(records, &hist, &in_period));
-    truncate(&parts.join("\n\n"), MAX_REPORT)
+    parts
 }
 
 pub(crate) fn median(mut v: Vec<f64>) -> f64 {
@@ -528,6 +619,23 @@ fn context_sources(runs: &[Run]) -> String {
     for r in runs.iter().filter(|r| r.peak_prompt_tokens > 0) {
         roles.entry(r.role.as_str()).or_default().push(r.peak_prompt_tokens as f64);
     }
+    let mut firsts: BTreeMap<&str, Vec<&Run>> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.first_prompt_tokens > 0) {
+        firsts.entry(r.role.as_str()).or_default().push(r);
+    }
+    if !firsts.is_empty() {
+        out.push("The first turn's prompt, sent again with every turn after it:".into());
+        for (role, rs) in &firsts {
+            let chars = |f: fn(&Run) -> u64| median(rs.iter().map(|r| f(r) as f64).collect());
+            out.push(format!(
+                "- {role}: {} tokens median. The system prompt is {} characters and the ticket input {}.",
+                k(median(rs.iter().map(|r| r.first_prompt_tokens as f64).collect())),
+                k(chars(|r| r.system_prompt_chars)),
+                k(chars(|r| r.input_chars)),
+            ));
+        }
+        out.push(String::new());
+    }
     if !roles.is_empty() {
         let peaks: Vec<String> = roles
             .into_iter()
@@ -776,7 +884,7 @@ mod tests {
     #[test]
     fn transcripts_become_runs() {
         let lines = [
-            r#"{"at":"x","event":{"type":"started","system_prompt":"","input":""}}"#,
+            r#"{"at":"x","event":{"type":"started","system_prompt":"abcd","input":"ef"}}"#,
             r#"{"at":"x","event":{"type":"turn","n":1}}"#,
             r#"{"at":"x","event":{"type":"usage","prompt_tokens":100,"completion_tokens":7}}"#,
             r#"{"at":"x","event":{"type":"tool_call","name":"run_command","arguments":"{}"}}"#,
@@ -789,6 +897,7 @@ mod tests {
         let run = parse_run("T-001", "20261204-101500-coder.jsonl", &lines.join("\n")).unwrap();
         assert_eq!((run.role.as_str(), run.turns, run.outcome.as_str()), ("coder", 2, "failed"));
         assert!(run.out_of_turns);
+        assert_eq!((run.system_prompt_chars, run.input_chars), (4, 2));
         assert_eq!(
             (run.tool_errors, run.tool_timeouts),
             (1, 1),
@@ -796,7 +905,7 @@ mod tests {
         );
         assert_eq!(run.harness["checks_broken"], 1);
         assert_eq!((run.tokens_in, run.tokens_out), (100, 7));
-        assert_eq!(run.peak_prompt_tokens, 100);
+        assert_eq!((run.peak_prompt_tokens, run.first_prompt_tokens), (100, 100));
         let shown = "error: run_command didn't finish within 630s".len() as u64;
         assert_eq!(run.context_by_tool["run_command"], shown);
         assert!(run.context_by_tool.contains_key("submit_for_review"));
@@ -804,6 +913,7 @@ mod tests {
         let second = parse_run("T-001", "20261204-101500-chat-coder.2.jsonl", "").unwrap();
         assert_eq!((second.role.as_str(), second.outcome.as_str()), ("chat-coder", "unfinished"));
         assert!(parse_run("T-001", "notes.txt", "").is_none());
+        assert_eq!(parse_run("_chat", "20261210-192939.jsonl", "").unwrap().role, "chat");
     }
 
     #[test]
@@ -884,6 +994,7 @@ mod tests {
 
         let report = context_sources(&[run]);
         assert!(report.contains("coder 30k median, 30k max"), "{report}");
+        assert!(report.contains("- coder: 1k tokens median."), "{report}");
         let rows: Vec<&str> =
             report.lines().filter(|l| l.starts_with("| read_file") || l.starts_with("| run_command")).collect();
         assert_eq!(rows, ["| read_file | 75% | 2k | 1 |", "| run_command | 25% | 0k | 1 |"], "{report}");
