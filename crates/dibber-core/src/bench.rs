@@ -5,8 +5,10 @@
 //! fixture directory or a git URL + commit), files the request, lets Dibber
 //! run it to done with every gate on `never`, then runs the case's checks
 //! (shell commands that must exit 0) on the merged base. The numbers come
-//! from `.dibber/metrics.jsonl` (bounces, escalations, tokens) and the event
-//! stream (turns); minutes are wall clock.
+//! from `.dibber/metrics.jsonl` (bounces, escalations, tokens), the event
+//! stream (turns) and the run transcripts (failed edits, peak context, which
+//! tool filled it); minutes are wall clock. `--repeat` runs each case several
+//! times and `compare` then goes by each case's median.
 //!
 //! `Provider::Scripted` replays a canned run built from the case's
 //! `scripted_files`, so CI exercises the whole harness with no model.
@@ -34,6 +36,7 @@ use crate::git;
 use crate::llm::{ChatResponse, Delta, Msg, Provider as ModelProvider, ScriptedProvider as S, ToolSpec, Usage};
 use crate::metrics::{self, Transition};
 use crate::orchestrator::{OrchestratorConfig, spawn};
+use crate::retro::{self, median};
 use crate::ticket::{Kind, Status, Ticket};
 use crate::workflow::{HumanAction, Role};
 
@@ -217,6 +220,20 @@ pub struct CaseResult {
     /// `edit_file` calls that failed (no match, stale anchor...).
     #[serde(default)]
     pub edit_errors: u32,
+    /// Which repeat of the case this is (1 for the first, `--repeat`).
+    #[serde(default)]
+    pub rep: u32,
+    /// The largest prompt of any one agent turn: how full the context got.
+    #[serde(default)]
+    pub peak_prompt_tokens: u64,
+    /// The tool whose output took the most context, with its share,
+    /// e.g. `read_file 62%`.
+    #[serde(default)]
+    pub top_tool: String,
+    /// The median first-turn prompt of the case's agent runs: the fixed
+    /// prompt every turn carries.
+    #[serde(default)]
+    pub first_prompt_tokens: u64,
 }
 
 /// What `.dibber/metrics.jsonl` says about one run.
@@ -273,6 +290,8 @@ pub struct Options {
     pub edit_mode: Option<EditMode>,
     /// Override the project's `compaction` (`--compaction`).
     pub compaction: Option<Compaction>,
+    /// Runs of each case (`--repeat`); one run of a real model is noisy.
+    pub repeat: u32,
 }
 
 impl Default for Options {
@@ -283,6 +302,7 @@ impl Default for Options {
             max_minutes: 30,
             edit_mode: None,
             compaction: None,
+            repeat: 1,
         }
     }
 }
@@ -768,7 +788,7 @@ fn run_case_inner(suite: &Suite, case: &Case, opts: &Options, r: &mut CaseResult
     r.tokens_in = a.tokens_in + extra.prompt_tokens;
     r.tokens_out = a.tokens_out + extra.completion_tokens;
     r.tokens_cached = a.tokens_cached + extra.cached_tokens;
-    r.edit_errors = edit_errors(&repo.join(DIBBER_DIR).join("runs"));
+    read_transcripts(&repo.join(DIBBER_DIR).join("runs"), r);
     if r.model.is_empty() {
         r.model = a.model.unwrap_or_default();
     }
@@ -790,21 +810,29 @@ fn run_case_inner(suite: &Suite, case: &Case, opts: &Options, r: &mut CaseResult
 /// Run the whole suite and write the results; returns the JSONL path.
 pub fn run_suite(suite: &Suite, opts: &Options) -> Result<(PathBuf, Vec<CaseResult>)> {
     let mut results = vec![];
+    let reps = opts.repeat.max(1);
     for case in &suite.cases {
-        eprintln!("bench: {} ...", case.name);
-        let r = run_case(suite, case, opts);
-        eprintln!(
-            "bench: {} -> {}",
-            case.name,
-            if r.skipped {
-                "skipped"
-            } else if r.pass {
-                "pass"
-            } else {
-                "FAIL"
+        for rep in 1..=reps {
+            let label = if reps > 1 { format!("{} ({rep} of {reps})", case.name) } else { case.name.clone() };
+            eprintln!("bench: {label} ...");
+            let mut r = run_case(suite, case, opts);
+            r.rep = rep;
+            eprintln!(
+                "bench: {label} -> {}",
+                if r.skipped {
+                    "skipped"
+                } else if r.pass {
+                    "pass"
+                } else {
+                    "FAIL"
+                }
+            );
+            let skipped = r.skipped;
+            results.push(r);
+            if skipped {
+                break; // a missing tool won't appear on the next try
             }
-        );
-        results.push(r);
+        }
     }
     std::fs::create_dir_all(&opts.out)?;
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
@@ -819,11 +847,13 @@ pub fn run_suite(suite: &Suite, opts: &Options) -> Result<(PathBuf, Vec<CaseResu
 // Reports
 // ---------------------------------------------------------------------------
 
-/// A short text summary of a set of results.
+/// A short text summary of a set of results: one row per run, then the
+/// headline numbers, then each case's median when cases ran more than once.
 pub fn summary(rs: &[CaseResult]) -> String {
+    let repeated = rs.iter().any(|r| r.rep > 1);
     let mut s = String::from(
-        "| case | pass | demo | bounces | turns | tokens in | tokens out | cached | minutes | escalations | notes |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|\n",
+        "| case | pass | demo | bounces | turns | tokens in | tokens out | cached | peak context | top tool | minutes | escalations | notes |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for r in rs {
         let pass = if r.skipped {
@@ -856,9 +886,10 @@ pub fn summary(rs: &[CaseResult]) -> String {
         if r.answer_len > 0 {
             notes.push(format!("answer {} chars, {} sources", r.answer_len, r.sources));
         }
+        let case = if repeated { format!("{} #{}", r.case, r.rep) } else { r.case.clone() };
         s += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} |\n",
-            r.case,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} |\n",
+            case,
             pass,
             demo,
             r.bounces,
@@ -866,47 +897,112 @@ pub fn summary(rs: &[CaseResult]) -> String {
             r.tokens_in,
             r.tokens_out,
             r.tokens_cached,
+            r.peak_prompt_tokens,
+            r.top_tool,
             r.minutes,
             r.escalations,
             notes.join("; ")
         );
     }
-    let ran: Vec<_> = rs.iter().filter(|r| !r.skipped).collect();
-    let passed = ran.iter().filter(|r| r.pass).count();
-    s + &format!("\nPass rate: {passed}/{}\n", ran.len())
-}
-
-/// Failed `edit_file` calls in every run transcript under `runs`.
-fn edit_errors(runs: &Path) -> u32 {
-    let mut n = 0;
-    let files = jsonl_files(runs);
-    for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
-        for line in text.lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            let is = |k: &str, want: &str| v.get(k).and_then(|x| x.as_str()) == Some(want);
-            let failed = v.get("output").and_then(|x| x.as_str()).is_some_and(|o| o.starts_with("error:"));
-            if is("type", "tool_output") && is("name", "edit_file") && failed {
-                n += 1;
-            }
+    let k = kpis(rs);
+    s += &format!(
+        "\nPass rate: {}/{}\nTokens per passed run: {}\nMinutes per passed run: {}\nPrompt cache hits: {:.0}%\n",
+        k.passed,
+        k.ran,
+        k.tokens_per_pass.map_or("none passed".into(), |t| format!("{t:.0}")),
+        k.minutes_per_pass.map_or("none passed".into(), |m| format!("{m:.1}")),
+        k.cache_hit_pct,
+    );
+    if repeated {
+        s += "\nMedian per case, with the range across runs:\n\n\
+              | case | passed | turns | tokens in | first prompt | peak context | minutes |\n|---|---|---|---|---|---|---|\n";
+        for (case, runs) in by_case(rs) {
+            let spread = |f: fn(&CaseResult) -> f64| {
+                let v: Vec<f64> = runs.iter().map(|r| f(r)).collect();
+                let (lo, hi) = (v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(0.0, f64::max));
+                format!("{} ({}-{})", trim(median(v)), trim(lo), trim(hi))
+            };
+            s += &format!(
+                "| {case} | {}/{} | {} | {} | {} | {} | {} |\n",
+                runs.iter().filter(|r| r.pass).count(),
+                runs.len(),
+                spread(|r| r.turns.into()),
+                spread(|r| r.tokens_in as f64),
+                spread(|r| r.first_prompt_tokens as f64),
+                spread(|r| r.peak_prompt_tokens as f64),
+                spread(|r| r.minutes),
+            );
         }
     }
-    n
+    s
 }
 
-/// Every `.jsonl` file under `dir`, at any depth.
-fn jsonl_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = vec![];
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            out.extend(jsonl_files(&p));
-        } else if p.extension().is_some_and(|x| x == "jsonl") {
-            out.push(p);
+/// A number without a pointless `.0`.
+fn trim(x: f64) -> String {
+    if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x:.1}") }
+}
+
+/// The headline numbers of a set of results. Cost per passed run charges
+/// failed runs to the passes, so a change that saves tokens by failing more
+/// doesn't look like a win.
+#[derive(Debug, PartialEq)]
+pub struct Kpis {
+    pub ran: usize,
+    pub passed: usize,
+    pub tokens_per_pass: Option<f64>,
+    pub minutes_per_pass: Option<f64>,
+    pub cache_hit_pct: f64,
+}
+
+pub fn kpis(rs: &[CaseResult]) -> Kpis {
+    let ran: Vec<&CaseResult> = rs.iter().filter(|r| !r.skipped).collect();
+    let passed = ran.iter().filter(|r| r.pass).count();
+    let tokens: u64 = ran.iter().map(|r| r.tokens_in + r.tokens_out).sum();
+    let minutes: f64 = ran.iter().map(|r| r.minutes).sum();
+    let tokens_in: u64 = ran.iter().map(|r| r.tokens_in).sum();
+    let cached: u64 = ran.iter().map(|r| r.tokens_cached).sum();
+    let per_pass = |x: f64| (passed > 0).then(|| x / passed as f64);
+    Kpis {
+        ran: ran.len(),
+        passed,
+        tokens_per_pass: per_pass(tokens as f64),
+        minutes_per_pass: per_pass(minutes),
+        cache_hit_pct: if tokens_in == 0 { 0.0 } else { cached as f64 * 100.0 / tokens_in as f64 },
+    }
+}
+
+/// The runs that weren't skipped, grouped by case, in the order cases first appear.
+fn by_case(rs: &[CaseResult]) -> Vec<(String, Vec<&CaseResult>)> {
+    let mut out: Vec<(String, Vec<&CaseResult>)> = vec![];
+    for r in rs.iter().filter(|r| !r.skipped) {
+        match out.iter_mut().find(|(c, _)| *c == r.case) {
+            Some((_, v)) => v.push(r),
+            None => out.push((r.case.clone(), vec![r])),
         }
     }
     out
+}
+
+/// What the run transcripts under `runs` say: failed edits, the fullest
+/// context of any turn, and the tool whose output took the most room.
+fn read_transcripts(runs: &Path, r: &mut CaseResult) {
+    let mut by_tool: BTreeMap<String, u64> = BTreeMap::new();
+    let mut firsts = vec![];
+    for run in retro::load_runs(runs, None) {
+        if run.first_prompt_tokens > 0 {
+            firsts.push(run.first_prompt_tokens as f64);
+        }
+        r.edit_errors += run.edit_errors;
+        r.peak_prompt_tokens = r.peak_prompt_tokens.max(run.peak_prompt_tokens);
+        for (tool, chars) in run.context_by_tool {
+            *by_tool.entry(tool).or_default() += chars;
+        }
+    }
+    r.first_prompt_tokens = median(firsts) as u64;
+    let total: u64 = by_tool.values().sum();
+    if let Some((tool, chars)) = by_tool.iter().max_by_key(|(_, c)| **c).filter(|_| total > 0) {
+        r.top_tool = format!("{tool} {:.0}%", *chars as f64 * 100.0 / total as f64);
+    }
 }
 
 /// Read results saved by an earlier run.
@@ -932,40 +1028,78 @@ impl MetricDelta {
     }
 }
 
-fn metrics_of(r: &CaseResult) -> [(&'static str, f64); 10] {
+const METRICS: [&str; 12] = [
+    "pass",
+    "demo",
+    "bounces",
+    "turns",
+    "tokens_in",
+    "tokens_out",
+    "tokens_cached",
+    "peak_prompt_tokens",
+    "first_prompt_tokens",
+    "minutes",
+    "escalations",
+    "edit_errors",
+];
+
+fn metrics_of(r: &CaseResult) -> [f64; 12] {
     [
-        ("pass", f64::from(u8::from(r.pass))),
-        ("demo", f64::from(u8::from(r.demo == Some(true)))),
-        ("bounces", r.bounces.into()),
-        ("turns", r.turns.into()),
-        ("tokens_in", r.tokens_in as f64),
-        ("tokens_out", r.tokens_out as f64),
-        ("tokens_cached", r.tokens_cached as f64),
-        ("minutes", r.minutes),
-        ("escalations", r.escalations.into()),
-        ("edit_errors", r.edit_errors.into()),
+        f64::from(u8::from(r.pass)),
+        f64::from(u8::from(r.demo == Some(true))),
+        r.bounces.into(),
+        r.turns.into(),
+        r.tokens_in as f64,
+        r.tokens_out as f64,
+        r.tokens_cached as f64,
+        r.peak_prompt_tokens as f64,
+        r.first_prompt_tokens as f64,
+        r.minutes,
+        r.escalations.into(),
+        r.edit_errors.into(),
     ]
 }
 
+/// One case's metrics over its runs: the median of each, except pass and
+/// demo, which are the share of runs that passed.
+fn case_metrics(runs: &[&CaseResult]) -> [f64; 12] {
+    let all: Vec<[f64; 12]> = runs.iter().map(|r| metrics_of(r)).collect();
+    std::array::from_fn(|i| {
+        let v: Vec<f64> = all.iter().map(|m| m[i]).collect();
+        if i < 2 { v.iter().sum::<f64>() / v.len() as f64 } else { median(v) }
+    })
+}
+
 /// Per-metric changes from `a` to `b` for cases in both (changed ones only),
-/// then the totals over those cases (pass is the pass count).
+/// then the totals over those cases (pass is the pass count), then the
+/// headline numbers. A case run several times counts by its median.
 pub fn compare(a: &[CaseResult], b: &[CaseResult]) -> Vec<MetricDelta> {
     let mut out = vec![];
-    let mut totals: Vec<(&'static str, f64, f64)> = vec![];
-    for ra in a.iter().filter(|r| !r.skipped) {
-        let Some(rb) = b.iter().find(|r| r.case == ra.case && !r.skipped) else { continue };
-        for (i, ((m, x), (_, y))) in metrics_of(ra).into_iter().zip(metrics_of(rb)).enumerate() {
-            if x != y {
-                out.push(MetricDelta { case: ra.case.clone(), metric: m, a: x, b: y });
+    let mut totals = [(0.0, 0.0); 12];
+    let b_cases = by_case(b);
+    for (case, ra) in by_case(a) {
+        let Some((_, rb)) = b_cases.iter().find(|(c, _)| *c == case) else { continue };
+        let (x, y) = (case_metrics(&ra), case_metrics(rb));
+        for i in 0..METRICS.len() {
+            if x[i] != y[i] {
+                out.push(MetricDelta { case: case.clone(), metric: METRICS[i], a: x[i], b: y[i] });
             }
-            if totals.len() <= i {
-                totals.push((m, 0.0, 0.0));
-            }
-            totals[i].1 += x;
-            totals[i].2 += y;
+            totals[i].0 += x[i];
+            totals[i].1 += y[i];
         }
     }
-    out.extend(totals.into_iter().map(|(metric, a, b)| MetricDelta { case: "(all)".into(), metric, a, b }));
+    out.extend(METRICS.iter().zip(totals).map(|(metric, (a, b))| MetricDelta { case: "(all)".into(), metric, a, b }));
+    let (ka, kb) = (kpis(a), kpis(b));
+    let pass_rate = |k: &Kpis| if k.ran == 0 { 0.0 } else { k.passed as f64 * 100.0 / k.ran as f64 };
+    let none = f64::NAN; // no run passed: nothing to divide by
+    for (metric, x, y) in [
+        ("pass_rate_pct", pass_rate(&ka), pass_rate(&kb)),
+        ("tokens_per_pass", ka.tokens_per_pass.unwrap_or(none), kb.tokens_per_pass.unwrap_or(none)),
+        ("minutes_per_pass", ka.minutes_per_pass.unwrap_or(none), kb.minutes_per_pass.unwrap_or(none)),
+        ("cache_hit_pct", ka.cache_hit_pct, kb.cache_hit_pct),
+    ] {
+        out.push(MetricDelta { case: "(headline)".into(), metric, a: x, b: y });
+    }
     out
 }
 
@@ -983,7 +1117,8 @@ pub fn compare_report(a: &[CaseResult], b: &[CaseResult]) -> String {
 // ---------------------------------------------------------------------------
 
 /// `dibber --bench <suite> [--out dir] [--provider scripted|configured]
-/// [--max-minutes n] [--edit-mode replace|hashline] [--compaction summary|elide]` or `dibber --compare <a.jsonl> <b.jsonl>`.
+/// [--max-minutes n] [--repeat n] [--edit-mode replace|hashline] [--compaction summary|elide]`
+/// or `dibber --compare <a.jsonl> <b.jsonl>`.
 /// None when `args` is neither; otherwise the process exit code.
 pub fn cli(args: &[String]) -> Option<i32> {
     let has = |f: &str| args.iter().any(|a| a == f);
@@ -1007,6 +1142,12 @@ pub fn cli(args: &[String]) -> Option<i32> {
         }
         if let Some(m) = after("--max-minutes", 1) {
             opts.max_minutes = m[0].parse().context("--max-minutes")?;
+        }
+        if let Some(n) = after("--repeat", 1) {
+            opts.repeat = n[0].parse().context("--repeat")?;
+            if opts.repeat == 0 {
+                bail!("--repeat must be at least 1");
+            }
         }
         if let Some(m) = after("--edit-mode", 1) {
             opts.edit_mode = Some(match m[0].as_str() {
@@ -1045,20 +1186,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_failed_edits_in_transcripts() {
+    fn reads_failed_edits_peak_context_and_top_tool_from_transcripts() {
         let runs = std::env::temp_dir().join(format!("dibber-bench-edits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&runs);
         std::fs::create_dir_all(runs.join("T-001")).unwrap();
+        // The transcript's own format: every event wrapped as {"at", "event"}.
         let lines = [
+            json!({"type":"started","system_prompt":"s","input":"i"}),
+            json!({"type":"usage","prompt_tokens":900,"completion_tokens":5}),
             json!({"type":"tool_output","name":"edit_file","output":"error: old_text not found"}),
             json!({"type":"tool_output","name":"edit_file","output":"edited"}),
-            json!({"type":"tool_output","name":"read_file","output":"error: no such file"}),
+            json!({"type":"tool_output","name":"read_file","output":"x".repeat(200)}),
+            json!({"type":"usage","prompt_tokens":4_000,"completion_tokens":5}),
             json!({"type":"tool_output","name":"edit_file","output":"error: nothing was changed: line 3 changed"}),
         ];
-        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-        std::fs::write(runs.join("T-001").join("x-coder.jsonl"), text.join("\n")).unwrap();
-        assert_eq!(edit_errors(&runs), 2);
-        assert_eq!(edit_errors(&runs.join("missing")), 0);
+        let text: Vec<String> = lines.iter().map(|e| json!({"at": "x", "event": e}).to_string()).collect();
+        std::fs::write(runs.join("T-001").join("20261204-101500-coder.jsonl"), text.join("\n")).unwrap();
+        let mut r = CaseResult::default();
+        read_transcripts(&runs, &mut r);
+        assert_eq!((r.edit_errors, r.peak_prompt_tokens, r.first_prompt_tokens), (2, 4_000, 900));
+        assert!(r.top_tool.starts_with("read_file "), "{}", r.top_tool);
+        let mut none = CaseResult::default();
+        read_transcripts(&runs.join("missing"), &mut none);
+        assert_eq!(none, CaseResult::default());
+        let _ = std::fs::remove_dir_all(&runs);
     }
     use crate::ticket::Kind;
 
@@ -1124,6 +1275,7 @@ requires = ["definitely-not-a-program"]
             max_minutes: 2,
             edit_mode: None,
             compaction: None,
+            repeat: 1,
         };
         let (_, results) = run_suite(&suite, &opts).unwrap();
         let _ = std::fs::remove_dir_all(out);
@@ -1144,6 +1296,7 @@ requires = ["definitely-not-a-program"]
             max_minutes: 2,
             edit_mode: None,
             compaction: None,
+            repeat: 1,
         };
         let (_, results) = run_suite(&suite, &opts).unwrap();
         let _ = std::fs::remove_dir_all(out);
@@ -1226,6 +1379,7 @@ requires = ["definitely-not-a-program"]
             max_minutes: 2,
             edit_mode: None,
             compaction: None,
+            repeat: 1,
         };
         let (_, results) = run_suite(&suite, &opts).unwrap();
         let _ = std::fs::remove_dir_all(out);
@@ -1287,6 +1441,7 @@ scripted_sources = ["x.txt"]
             max_minutes: 1,
             edit_mode: None,
             compaction: None,
+            repeat: 1,
         };
         let r = run_case(&s, &s.cases[0], &opts);
         assert!(r.pass, "{r:?}");
@@ -1334,6 +1489,32 @@ scripted_sources = ["x.txt"]
     }
 
     #[test]
+    fn repeated_cases_compare_by_median_and_headline_numbers() {
+        let run = |case: &str, rep: u32, pass: bool, turns: u32, tin: u64| CaseResult {
+            rep,
+            minutes: 2.0,
+            ..res(case, pass, turns, tin)
+        };
+        let a = vec![run("x", 1, true, 10, 100), run("x", 2, false, 30, 900), run("x", 3, true, 12, 120)];
+        let b = vec![run("x", 1, true, 9, 80), run("x", 2, true, 11, 90), run("x", 3, true, 50, 100)];
+        let d = compare(&a, &b);
+        let find = |c: &str, m: &str| d.iter().find(|d| d.case == c && d.metric == m).unwrap();
+        assert_eq!((find("x", "turns").a, find("x", "turns").b), (12.0, 11.0), "medians, not sums or outliers");
+        assert_eq!(find("x", "tokens_in").change(), -30.0);
+        assert!((find("x", "pass").a - 2.0 / 3.0).abs() < 1e-9, "pass is the share of runs");
+        assert_eq!(find("(headline)", "tokens_per_pass").a, 560.0, "failed runs are charged to the passes");
+        assert_eq!(find("(headline)", "tokens_per_pass").b, 90.0);
+        assert_eq!(find("(headline)", "minutes_per_pass").a, 3.0);
+
+        let k = kpis(&[res("y", false, 1, 10)]);
+        assert_eq!((k.ran, k.passed, k.tokens_per_pass), (1, 0, None));
+        let md = summary(&a);
+        assert!(md.contains("| x #2 | NO |"), "{md}");
+        assert!(md.contains("| x | 2/3 | 12 (10-30) | 120 (100-900) | 0 (0-0) |"), "{md}");
+        assert!(md.contains("Tokens per passed run: 560"), "{md}");
+    }
+
+    #[test]
     fn missing_tool_skips_case() {
         let s = Suite::parse(SUITE).unwrap();
         let r = run_case(&s, &s.cases[1], &Options { provider: Provider::Scripted, ..Default::default() });
@@ -1351,6 +1532,7 @@ scripted_sources = ["x.txt"]
             max_minutes: 1,
             edit_mode: None,
             compaction: None,
+            repeat: 1,
         };
         let r = run_case(&s, &s.cases[0], &opts);
         assert!(r.pass, "{r:?}");
@@ -1363,9 +1545,11 @@ scripted_sources = ["x.txt"]
         assert!(!r.pass && r.note.contains("failed"), "{r:?}");
 
         s.cases.truncate(1);
-        let (path, results) = run_suite(&s, &opts).unwrap();
+        let (path, results) = run_suite(&s, &Options { repeat: 2, ..opts.clone() }).unwrap();
+        assert_eq!(results.iter().map(|r| r.rep).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(load_results(&path).unwrap(), results);
-        assert!(path.with_extension("md").exists());
+        let md = std::fs::read_to_string(path.with_extension("md")).unwrap();
+        assert!(md.contains("Median per case"), "{md}");
         let _ = std::fs::remove_dir_all(out);
     }
 }

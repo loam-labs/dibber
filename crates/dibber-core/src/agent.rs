@@ -126,7 +126,7 @@ const WRAP_UP_TURNS: u32 = 3;
 /// Assumed context window when the model config doesn't say.
 const DEFAULT_CONTEXT_TOKENS: u32 = 128_000;
 /// Rough size of a token, for budgeting without a tokenizer.
-const CHARS_PER_TOKEN: usize = 4;
+pub(crate) const CHARS_PER_TOKEN: usize = 4;
 /// The most recent tool outputs are never elided.
 const KEEP_RECENT_OUTPUTS: usize = 6;
 /// Seconds to wait before each retry when the model server is unreachable

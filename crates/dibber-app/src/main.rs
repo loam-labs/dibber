@@ -55,6 +55,10 @@ fn main() {
     if let Some(code) = dibber_core::bench::cli(&args) {
         std::process::exit(code);
     }
+    // `dibber --report <repo>`: the retro's numbers and prompt sizes, printed.
+    if let Some(code) = dibber_core::retro::cli(&args) {
+        std::process::exit(code);
+    }
     // A `dibber://` URL (toast click, OS URL handler) rides in as an argument.
     let url = std::env::args().skip(1).find(|a| DeepLink::parse(a).is_some());
     #[cfg(windows)]
