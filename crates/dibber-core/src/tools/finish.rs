@@ -42,13 +42,16 @@ impl Tool for Finish {
 }
 
 /// A goal id the model cited, upper-cased, or an error naming the valid ones.
-/// With no goals in product.md there is nothing to cite.
+/// With no goals in product.md there is nothing to cite, so an id is dropped
+/// rather than refused: models fill the field anyway, and a refusal costs a
+/// whole turn and a resent proposal.
 fn check_goal(cited: &mut Option<String>, ctx: &ToolCtx, what: &str) -> Result<()> {
     *cited = cited.as_deref().map(crate::product::normalize_id).filter(|g| !g.is_empty());
-    let Some(id) = cited else { return Ok(()) };
     if ctx.goals.is_empty() {
-        anyhow::bail!("{what}: `goal_id` {id} doesn't exist: .dibber/product.md lists no goals. Leave `goal_id` out");
+        *cited = None;
+        return Ok(());
     }
+    let Some(id) = cited else { return Ok(()) };
     if !ctx.goals.contains(id) {
         anyhow::bail!(
             "{what}: `goal_id` {id} is not a goal in .dibber/product.md. The goals are: {}",
@@ -465,10 +468,12 @@ mod tests {
             json!({"proposals":[p],"notes":""})
         };
         let mut ctx = ToolCtx::new(".", vec![]);
-        // No product.md: nothing is required, and nothing can be cited.
+        // No product.md: nothing is required, and a cited id is dropped, not refused.
         assert!(propose_tickets().run(idea(json!({})), &ctx).is_ok());
-        let e = format!("{:#}", propose_tickets().run(idea(json!({"goal_id":"G1"})), &ctx).err().unwrap());
-        assert!(e.contains("lists no goals"), "{e}");
+        match finish_with(propose_tickets(), idea(json!({"goal_id":"G1"})), &ctx) {
+            Outcome::ProposeTickets { proposals, .. } => assert_eq!(proposals[0].goal_id, None),
+            o => panic!("{o:?}"),
+        }
 
         ctx.goals = vec!["G1".into(), "G2".into()];
         ctx.goal_required = true;
