@@ -64,13 +64,111 @@ pub struct Run {
     pub commands_stopped: u32,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// Of `tokens_in`, the ones the server took from its prompt cache.
+    pub tokens_cached: u64,
+    /// The largest prompt of any one turn: how full the context got.
+    pub peak_prompt_tokens: u64,
+    /// Tool name -> characters of its output the model was shown.
+    pub context_by_tool: BTreeMap<String, u64>,
+    /// `edit_file` calls that failed (no match, stale anchor...).
+    pub edit_errors: u32,
+    /// The first turn's prompt: what the run costs before it has done anything.
+    pub first_prompt_tokens: u64,
+    /// Of that first prompt, characters of system prompt and of ticket input.
+    pub system_prompt_chars: u64,
+    pub input_chars: u64,
 }
+
+/// Tool outputs logged in a transcript that never reach the model.
+const NOT_IN_CONTEXT: &[&str] = &["red-green"];
 
 /// The report for the retro, covering everything since `since` (None = all history).
 pub fn report(repo: &Path, tickets: &[Ticket], since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let log = metrics::load(repo).unwrap_or_default();
     let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
     build(&log, tickets, &runs, forecast::load_records(repo), since, now)
+}
+
+/// `dibber --report <repo> [--since <date> | --since-last-retro]`: the retro's numbers for a
+/// project, printed whole, plus what each role's fixed prompt is made of.
+/// For tuning prompts and the harness from real runs. None when `args` don't
+/// ask for it; otherwise the process exit code.
+pub fn cli(args: &[String]) -> Option<i32> {
+    let i = args.iter().position(|a| a == "--report")?;
+    let Some(repo) = args.get(i + 1).map(std::path::PathBuf::from) else {
+        eprintln!("usage: dibber --report <repo> [--since <date> | --since-last-retro]");
+        return Some(2);
+    };
+    let result = (|| -> anyhow::Result<String> {
+        anyhow::ensure!(repo.join(DIBBER_DIR).is_dir(), "{} has no .dibber folder", repo.display());
+        let since = match args.iter().position(|a| a == "--since") {
+            Some(i) => {
+                let text = args.get(i + 1).map(String::as_str).unwrap_or("");
+                Some(parse_since(text).ok_or_else(|| {
+                    anyhow::anyhow!("--since takes a date like 2026-12-14 or a time like 2026-12-14T09:30:00Z")
+                })?)
+            }
+            None if args.iter().any(|a| a == "--since-last-retro") => last_retro(&repo),
+            None => None,
+        };
+        let tickets: Vec<Ticket> = crate::board::Board::load(&repo)?.all().cloned().collect();
+        let log = metrics::load(&repo).unwrap_or_default();
+        let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
+        let mut out = sections(&log, &tickets, &runs, forecast::load_records(&repo), since, Utc::now());
+        out.push(prompt_sizes(&repo)?);
+        Ok(out.join("\n\n"))
+    })();
+    Some(match result {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("dibber: {e:#}");
+            2
+        }
+    })
+}
+
+/// `2026-12-14` (midnight UTC) or a full RFC 3339 time.
+fn parse_since(text: &str) -> Option<DateTime<Utc>> {
+    if let Ok(t) = DateTime::parse_from_rfc3339(text) {
+        return Some(t.with_timezone(&Utc));
+    }
+    Some(chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?.and_utc())
+}
+
+/// What each working role's fixed prompt is made of in this project, as it
+/// would be built today.
+fn prompt_sizes(repo: &Path) -> anyhow::Result<String> {
+    use crate::workflow::Role;
+    let project = crate::config::ProjectConfig::load(repo)?;
+    let roles = [Role::Refiner, Role::Coder, Role::Reviewer, Role::Demo];
+    let mut table: Vec<(&str, Vec<usize>)> = vec![];
+    for role in roles {
+        for (part, chars) in crate::roles::prompt_breakdown(role, repo, &project)? {
+            match table.iter_mut().find(|(p, _)| *p == part) {
+                Some((_, v)) => v.push(chars),
+                None => table.push((part, vec![chars])),
+            }
+        }
+    }
+    let head: Vec<&str> = roles.iter().map(|r| r.as_str()).collect();
+    let mut out = vec![
+        "## What each role's fixed prompt is made of".to_string(),
+        String::new(),
+        "Characters, as built today. Divide by about 4 for tokens. All of it is sent with every turn.".into(),
+        String::new(),
+        format!("| Part | {} |", head.join(" | ")),
+        format!("|---|{}", "---|".repeat(roles.len())),
+    ];
+    for (part, v) in &table {
+        out.push(format!("| {part} | {} |", v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" | ")));
+    }
+    let totals: Vec<String> =
+        (0..roles.len()).map(|i| table.iter().map(|(_, v)| v[i]).sum::<usize>().to_string()).collect();
+    out.push(format!("| total | {} |", totals.join(" | ")));
+    Ok(out.join("\n"))
 }
 
 fn retros_dir(repo: &Path) -> std::path::PathBuf {
@@ -156,8 +254,9 @@ fn started_at(file_name: &str) -> Option<DateTime<Utc>> {
 /// Read one transcript (`{"at":..., "event": {...}}` per line).
 pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
     let at = started_at(file_name)?;
-    // `<stamp>-<role>.jsonl`, or `<stamp>-<role>.2.jsonl` for a second run that second.
-    let role = file_name.get(16..)?.split('.').next()?.to_string();
+    // `<stamp>-<role>.jsonl`, or `<stamp>-<role>.2.jsonl` for a second run that
+    // second. Chat replies are just `<stamp>.jsonl`.
+    let role = file_name.get(15..)?.strip_prefix('-').and_then(|r| r.split('.').next()).unwrap_or("chat").to_string();
     let mut run = Run { ticket: ticket.to_string(), role, at, outcome: "unfinished".into(), ..Run::default() };
     let mut last_tool = String::new();
     for line in text.lines() {
@@ -166,19 +265,34 @@ pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
         let str_of = |k: &str| e[k].as_str().unwrap_or("").to_string();
         match e["type"].as_str().unwrap_or("") {
             "turn" => run.turns = run.turns.max(e["n"].as_u64().unwrap_or(0) as u32),
+            "started" => {
+                run.system_prompt_chars = str_of("system_prompt").len() as u64;
+                run.input_chars = str_of("input").len() as u64;
+            }
             "usage" => {
-                run.tokens_in += e["prompt_tokens"].as_u64().unwrap_or(0);
+                let prompt = e["prompt_tokens"].as_u64().unwrap_or(0);
+                if run.first_prompt_tokens == 0 {
+                    run.first_prompt_tokens = prompt;
+                }
+                run.tokens_in += prompt;
                 run.tokens_out += e["completion_tokens"].as_u64().unwrap_or(0);
+                run.tokens_cached += e["cached_tokens"].as_u64().unwrap_or(0);
+                run.peak_prompt_tokens = run.peak_prompt_tokens.max(prompt);
             }
             "harness" => *run.harness.entry(str_of("kind")).or_default() += 1,
             "tool_call" => last_tool = str_of("name"),
             "tool_output" => {
                 let out = str_of("output");
+                let name = str_of("name");
+                if !NOT_IN_CONTEXT.contains(&name.as_str()) {
+                    *run.context_by_tool.entry(name.clone()).or_default() += out.len() as u64;
+                }
                 run.check_ins += u32::from(out.starts_with("still running after "));
                 run.commands_stopped +=
                     u32::from(out.starts_with("stopped after ") || out.starts_with("timed out after "));
                 // Check runs and refused submits are counted elsewhere.
                 let counted = matches!(str_of("name").as_str(), "check" | "submit_for_review") || last_tool == "check";
+                run.edit_errors += u32::from(name == "edit_file" && out.starts_with("error:"));
                 if out.starts_with("error:") && !counted {
                     run.tool_errors += 1;
                     run.tool_timeouts += u32::from(out.contains("didn't finish within"));
@@ -195,7 +309,8 @@ pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
     Some(run)
 }
 
-/// The whole report, from data already loaded (pure, for tests).
+/// The whole report, from data already loaded (pure, for tests), cut to
+/// leave the retro agent room to work.
 pub fn build(
     log: &[Transition],
     tickets: &[Ticket],
@@ -204,13 +319,25 @@ pub fn build(
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> String {
+    truncate(&sections(log, tickets, runs, records, since, now).join("\n\n"), MAX_REPORT)
+}
+
+/// The report's sections, in order.
+fn sections(
+    log: &[Transition],
+    tickets: &[Ticket],
+    runs: &[Run],
+    records: Vec<Record>,
+    since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Vec<String> {
     let by_id: BTreeMap<&str, &Ticket> = tickets.iter().map(|t| (t.id(), t)).collect();
     let in_period = |at: DateTime<Utc>| since.is_none_or(|s| at >= s);
     let recent: Vec<&Transition> = log.iter().filter(|t| in_period(t.at)).collect();
     let hist = metrics::histories(log, now);
     let period = match since {
         Some(s) => format!(
-            "Period: since the last retro, {} ({} ago).",
+            "Period: from {}, {} ago.",
             s.format("%Y-%m-%d %H:%M UTC"),
             human_duration((now - s).num_seconds() as f64)
         ),
@@ -221,12 +348,13 @@ pub fn build(
     parts.push(escalations(&recent, &by_id));
     parts.push(runs_table(runs));
     parts.push(input_tokens(&recent));
+    parts.push(context_sources(runs));
     parts.push(harness(runs, &recent, &by_id));
     parts.extend(forecasts(records, &hist, &in_period));
-    truncate(&parts.join("\n\n"), MAX_REPORT)
+    parts
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
+pub(crate) fn median(mut v: Vec<f64>) -> f64 {
     if v.is_empty() {
         return 0.0;
     }
@@ -493,6 +621,74 @@ No token counts in this period."
     )
 }
 
+/// What filled the agents' context: peak prompt size per role, and which
+/// tools' output took the most room. The first place to look when runs get
+/// expensive or hit the window.
+fn context_sources(runs: &[Run]) -> String {
+    const TOP: usize = 8;
+    let total: u64 = runs.iter().flat_map(|r| r.context_by_tool.values()).sum();
+    if total == 0 {
+        return "## Where context went\n\nNo tool output in this period.".into();
+    }
+    let k = |n: f64| format!("{:.0}k", n / 1000.0);
+    let mut out = vec!["## Where context went".to_string(), String::new()];
+    let mut roles: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.peak_prompt_tokens > 0) {
+        roles.entry(r.role.as_str()).or_default().push(r.peak_prompt_tokens as f64);
+    }
+    let mut firsts: BTreeMap<&str, Vec<&Run>> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.first_prompt_tokens > 0) {
+        firsts.entry(r.role.as_str()).or_default().push(r);
+    }
+    if !firsts.is_empty() {
+        out.push("The first turn's prompt, sent again with every turn after it:".into());
+        for (role, rs) in &firsts {
+            let chars = |f: fn(&Run) -> u64| median(rs.iter().map(|r| f(r) as f64).collect());
+            out.push(format!(
+                "- {role}: {} tokens median. The system prompt is {} characters and the ticket input {}.",
+                k(median(rs.iter().map(|r| r.first_prompt_tokens as f64).collect())),
+                k(chars(|r| r.system_prompt_chars)),
+                k(chars(|r| r.input_chars)),
+            ));
+        }
+        out.push(String::new());
+    }
+    if !roles.is_empty() {
+        let peaks: Vec<String> = roles
+            .into_iter()
+            .map(|(role, v)| {
+                let max = v.iter().copied().fold(0.0, f64::max);
+                format!("{role} {} median, {} max", k(median(v)), k(max))
+            })
+            .collect();
+        out.push(format!("Largest prompt in a run, in tokens: {}.", peaks.join("; ")));
+        out.push(String::new());
+    }
+    let mut tools: BTreeMap<&str, (u64, u32)> = BTreeMap::new();
+    for r in runs {
+        for (name, chars) in &r.context_by_tool {
+            let e = tools.entry(name.as_str()).or_default();
+            e.0 += chars;
+            e.1 += 1;
+        }
+    }
+    let mut tools: Vec<(&str, (u64, u32))> = tools.into_iter().collect();
+    tools.sort_by_key(|(_, (chars, _))| std::cmp::Reverse(*chars));
+    out.push("| Tool | Share of tool output | About tokens | Runs |".into());
+    out.push("|---|---|---|---|".into());
+    for (name, (chars, n)) in tools.iter().take(TOP) {
+        out.push(format!(
+            "| {name} | {:.0}% | {} | {n} |",
+            *chars as f64 * 100.0 / total as f64,
+            k(*chars as f64 / crate::agent::CHARS_PER_TOKEN as f64)
+        ));
+    }
+    if tools.len() > TOP {
+        out.push(format!("| {} other tools | | | |", tools.len() - TOP));
+    }
+    out.join("\n")
+}
+
 /// For each way the loop steps in: how often it fired, and how the runs it
 /// fired in ended. A component that never fires, or fires and the run fails
 /// anyway, is a candidate to change or remove.
@@ -705,7 +901,7 @@ mod tests {
     #[test]
     fn transcripts_become_runs() {
         let lines = [
-            r#"{"at":"x","event":{"type":"started","system_prompt":"","input":""}}"#,
+            r#"{"at":"x","event":{"type":"started","system_prompt":"abcd","input":"ef"}}"#,
             r#"{"at":"x","event":{"type":"turn","n":1}}"#,
             r#"{"at":"x","event":{"type":"usage","prompt_tokens":100,"completion_tokens":7}}"#,
             r#"{"at":"x","event":{"type":"tool_call","name":"run_command","arguments":"{}"}}"#,
@@ -718,6 +914,7 @@ mod tests {
         let run = parse_run("T-001", "20261204-101500-coder.jsonl", &lines.join("\n")).unwrap();
         assert_eq!((run.role.as_str(), run.turns, run.outcome.as_str()), ("coder", 2, "failed"));
         assert!(run.out_of_turns);
+        assert_eq!((run.system_prompt_chars, run.input_chars), (4, 2));
         assert_eq!(
             (run.tool_errors, run.tool_timeouts),
             (1, 1),
@@ -725,10 +922,15 @@ mod tests {
         );
         assert_eq!(run.harness["checks_broken"], 1);
         assert_eq!((run.tokens_in, run.tokens_out), (100, 7));
+        assert_eq!((run.peak_prompt_tokens, run.first_prompt_tokens), (100, 100));
+        let shown = "error: run_command didn't finish within 630s".len() as u64;
+        assert_eq!(run.context_by_tool["run_command"], shown);
+        assert!(run.context_by_tool.contains_key("submit_for_review"));
         assert_eq!(run.at, Utc.with_ymd_and_hms(2026, 12, 4, 10, 15, 0).unwrap());
         let second = parse_run("T-001", "20261204-101500-chat-coder.2.jsonl", "").unwrap();
         assert_eq!((second.role.as_str(), second.outcome.as_str()), ("chat-coder", "unfinished"));
         assert!(parse_run("T-001", "notes.txt", "").is_none());
+        assert_eq!(parse_run("_chat", "20261210-192939.jsonl", "").unwrap().role, "chat");
     }
 
     #[test]
@@ -782,6 +984,49 @@ mod tests {
                 && later.contains("None in this period"),
             "{later}"
         );
+    }
+
+    #[test]
+    fn since_takes_a_date_or_a_time() {
+        assert_eq!(parse_since("2026-12-14"), Some(Utc.with_ymd_and_hms(2026, 12, 14, 0, 0, 0).unwrap()));
+        assert_eq!(
+            parse_since("2026-12-14T09:30:00+01:00"),
+            Some(Utc.with_ymd_and_hms(2026, 12, 14, 8, 30, 0).unwrap())
+        );
+        assert_eq!(parse_since("yesterday"), None);
+        assert_eq!(parse_since(""), None);
+    }
+
+    #[test]
+    fn context_sources_rank_tools_by_their_share_of_output() {
+        let usage = |p: u64, c: u64| {
+            format!(
+                r#"{{"at":"x","event":{{"type":"usage","prompt_tokens":{p},"completion_tokens":1,"cached_tokens":{c}}}}}"#
+            )
+        };
+        let out = |name: &str, n: usize| {
+            format!(r#"{{"at":"x","event":{{"type":"tool_output","name":"{name}","output":"{}"}}}}"#, "a".repeat(n))
+        };
+        let text = [
+            usage(1_000, 0),
+            out("read_file", 6_000),
+            usage(30_000, 900),
+            out("run_command", 2_000),
+            out("red-green", 50_000),
+            usage(20_000, 20_000),
+        ]
+        .join("\n");
+        let run = parse_run("T-001", "20261204-101500-coder.jsonl", &text).unwrap();
+        assert_eq!((run.tokens_in, run.tokens_cached, run.peak_prompt_tokens), (51_000, 20_900, 30_000));
+        assert!(!run.context_by_tool.contains_key("red-green"), "the proof is never shown to the model");
+
+        let report = context_sources(&[run]);
+        assert!(report.contains("coder 30k median, 30k max"), "{report}");
+        assert!(report.contains("- coder: 1k tokens median."), "{report}");
+        let rows: Vec<&str> =
+            report.lines().filter(|l| l.starts_with("| read_file") || l.starts_with("| run_command")).collect();
+        assert_eq!(rows, ["| read_file | 75% | 2k | 1 |", "| run_command | 25% | 0k | 1 |"], "{report}");
+        assert!(context_sources(&[]).contains("No tool output"));
     }
 
     #[test]
