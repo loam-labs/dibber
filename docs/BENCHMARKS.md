@@ -7,6 +7,7 @@ can be A/B'd before it is kept.
 dibber --bench smoke                       # models from ~/.dibber/config.toml
 dibber --bench bench/smoke.toml --provider scripted   # canned run, no model
 dibber --bench smoke --out bench/results --max-minutes 20
+dibber --bench smoke --repeat 3            # each case 3 times, compared by median
 dibber --compare bench/results/a.jsonl bench/results/b.jsonl
 dibber --bench smoke --edit-mode hashline      # A/B the coder's edit tool
 dibber --bench smoke --compaction elide        # A/B how long runs make room
@@ -96,13 +97,35 @@ One JSONL line and one markdown table per run, in `--out` (default
 continues through acceptance and the demo must pass every scenario; blank
 when none ran). Onboard cases add `checks_proposed`, `checks_passed`,
 `preview_proposed`; ask cases `answer_len`, `sources`; refine cases `options`.
-Every case records `edit_mode` and `edit_errors` (failed `edit_file` calls,
-counted from the run transcripts). Bounces, escalations and tokens come from
+Every case records `edit_mode` and `edit_errors` (failed `edit_file` calls).
+From the run transcripts, it also records `peak_prompt_tokens`, the largest
+prompt of any one turn, which shows how full the context got, and `top_tool`,
+the tool whose output took the most context and its share. `rep` says which
+repeat of the case a line is. Bounces, escalations and tokens come from
 `.dibber/metrics.jsonl`; turns from the event stream.
 
+The summary ends with the headline numbers: pass rate, tokens per passed run,
+minutes per passed run, and the share of input tokens served from the prompt
+cache. Cost per passed run charges failed runs to the passes, so a change that
+saves tokens by failing more doesn't look like a win. With `--repeat`, a table
+of each case's median and range follows.
+
 `--compare` prints per-metric changes (a to b) for cases in both files, then
-totals. Run the same suite on the same model before and after a change; one
-run is noisy with real models, so repeat it.
+totals, then the headline numbers. A case run several times counts by its
+median, and pass by the share of runs that passed.
+
+## Keeping a change
+
+Change one thing at a time: a prompt, a skill or one harness component. Run
+the same suite on the same model before and after, with `--repeat 3` or more,
+since one run of a real model is noisy. Keep the change only if the pass rate
+is no worse and tokens per passed run drop. The smoke fixtures are a few lines
+long, so context numbers barely move there; check context changes on a real
+project too.
+
+The retro report has the same view for everyday work: a "Where context went"
+section with each role's largest prompt and which tools' output filled the
+context.
 
 ## Edit modes: replace vs hashline (first run)
 
@@ -118,7 +141,8 @@ run is noisy with real models, so repeat it.
 | failed edits | 0 | 0 |
 
 Too small to decide on: the fixtures are a few lines long, one run each is
-noisy (add-file went the other way), and neither mode missed an edit. The
+noisy (add-file went the other way). The failed-edit counts are not reliable:
+until the bench read transcripts the way they are written, it counted none. The
 default stays `replace` until runs on bigger files, more than one language and
 a second model family show a clear win.
 

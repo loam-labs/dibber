@@ -64,7 +64,18 @@ pub struct Run {
     pub commands_stopped: u32,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// Of `tokens_in`, the ones the server took from its prompt cache.
+    pub tokens_cached: u64,
+    /// The largest prompt of any one turn: how full the context got.
+    pub peak_prompt_tokens: u64,
+    /// Tool name -> characters of its output the model was shown.
+    pub context_by_tool: BTreeMap<String, u64>,
+    /// `edit_file` calls that failed (no match, stale anchor...).
+    pub edit_errors: u32,
 }
+
+/// Tool outputs logged in a transcript that never reach the model.
+const NOT_IN_CONTEXT: &[&str] = &["red-green"];
 
 /// The report for the retro, covering everything since `since` (None = all history).
 pub fn report(repo: &Path, tickets: &[Ticket], since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
@@ -167,18 +178,26 @@ pub fn parse_run(ticket: &str, file_name: &str, text: &str) -> Option<Run> {
         match e["type"].as_str().unwrap_or("") {
             "turn" => run.turns = run.turns.max(e["n"].as_u64().unwrap_or(0) as u32),
             "usage" => {
-                run.tokens_in += e["prompt_tokens"].as_u64().unwrap_or(0);
+                let prompt = e["prompt_tokens"].as_u64().unwrap_or(0);
+                run.tokens_in += prompt;
                 run.tokens_out += e["completion_tokens"].as_u64().unwrap_or(0);
+                run.tokens_cached += e["cached_tokens"].as_u64().unwrap_or(0);
+                run.peak_prompt_tokens = run.peak_prompt_tokens.max(prompt);
             }
             "harness" => *run.harness.entry(str_of("kind")).or_default() += 1,
             "tool_call" => last_tool = str_of("name"),
             "tool_output" => {
                 let out = str_of("output");
+                let name = str_of("name");
+                if !NOT_IN_CONTEXT.contains(&name.as_str()) {
+                    *run.context_by_tool.entry(name.clone()).or_default() += out.len() as u64;
+                }
                 run.check_ins += u32::from(out.starts_with("still running after "));
                 run.commands_stopped +=
                     u32::from(out.starts_with("stopped after ") || out.starts_with("timed out after "));
                 // Check runs and refused submits are counted elsewhere.
                 let counted = matches!(str_of("name").as_str(), "check" | "submit_for_review") || last_tool == "check";
+                run.edit_errors += u32::from(name == "edit_file" && out.starts_with("error:"));
                 if out.starts_with("error:") && !counted {
                     run.tool_errors += 1;
                     run.tool_timeouts += u32::from(out.contains("didn't finish within"));
@@ -221,12 +240,13 @@ pub fn build(
     parts.push(escalations(&recent, &by_id));
     parts.push(runs_table(runs));
     parts.push(input_tokens(&recent));
+    parts.push(context_sources(runs));
     parts.push(harness(runs, &recent, &by_id));
     parts.extend(forecasts(records, &hist, &in_period));
     truncate(&parts.join("\n\n"), MAX_REPORT)
 }
 
-fn median(mut v: Vec<f64>) -> f64 {
+pub(crate) fn median(mut v: Vec<f64>) -> f64 {
     if v.is_empty() {
         return 0.0;
     }
@@ -493,6 +513,57 @@ No token counts in this period."
     )
 }
 
+/// What filled the agents' context: peak prompt size per role, and which
+/// tools' output took the most room. The first place to look when runs get
+/// expensive or hit the window.
+fn context_sources(runs: &[Run]) -> String {
+    const TOP: usize = 8;
+    let total: u64 = runs.iter().flat_map(|r| r.context_by_tool.values()).sum();
+    if total == 0 {
+        return "## Where context went\n\nNo tool output in this period.".into();
+    }
+    let k = |n: f64| format!("{:.0}k", n / 1000.0);
+    let mut out = vec!["## Where context went".to_string(), String::new()];
+    let mut roles: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.peak_prompt_tokens > 0) {
+        roles.entry(r.role.as_str()).or_default().push(r.peak_prompt_tokens as f64);
+    }
+    if !roles.is_empty() {
+        let peaks: Vec<String> = roles
+            .into_iter()
+            .map(|(role, v)| {
+                let max = v.iter().copied().fold(0.0, f64::max);
+                format!("{role} {} median, {} max", k(median(v)), k(max))
+            })
+            .collect();
+        out.push(format!("Largest prompt in a run, in tokens: {}.", peaks.join("; ")));
+        out.push(String::new());
+    }
+    let mut tools: BTreeMap<&str, (u64, u32)> = BTreeMap::new();
+    for r in runs {
+        for (name, chars) in &r.context_by_tool {
+            let e = tools.entry(name.as_str()).or_default();
+            e.0 += chars;
+            e.1 += 1;
+        }
+    }
+    let mut tools: Vec<(&str, (u64, u32))> = tools.into_iter().collect();
+    tools.sort_by_key(|(_, (chars, _))| std::cmp::Reverse(*chars));
+    out.push("| Tool | Share of tool output | About tokens | Runs |".into());
+    out.push("|---|---|---|---|".into());
+    for (name, (chars, n)) in tools.iter().take(TOP) {
+        out.push(format!(
+            "| {name} | {:.0}% | {} | {n} |",
+            *chars as f64 * 100.0 / total as f64,
+            k(*chars as f64 / crate::agent::CHARS_PER_TOKEN as f64)
+        ));
+    }
+    if tools.len() > TOP {
+        out.push(format!("| {} other tools | | | |", tools.len() - TOP));
+    }
+    out.join("\n")
+}
+
 /// For each way the loop steps in: how often it fired, and how the runs it
 /// fired in ended. A component that never fires, or fires and the run fails
 /// anyway, is a candidate to change or remove.
@@ -725,6 +796,10 @@ mod tests {
         );
         assert_eq!(run.harness["checks_broken"], 1);
         assert_eq!((run.tokens_in, run.tokens_out), (100, 7));
+        assert_eq!(run.peak_prompt_tokens, 100);
+        let shown = "error: run_command didn't finish within 630s".len() as u64;
+        assert_eq!(run.context_by_tool["run_command"], shown);
+        assert!(run.context_by_tool.contains_key("submit_for_review"));
         assert_eq!(run.at, Utc.with_ymd_and_hms(2026, 12, 4, 10, 15, 0).unwrap());
         let second = parse_run("T-001", "20261204-101500-chat-coder.2.jsonl", "").unwrap();
         assert_eq!((second.role.as_str(), second.outcome.as_str()), ("chat-coder", "unfinished"));
@@ -782,6 +857,37 @@ mod tests {
                 && later.contains("None in this period"),
             "{later}"
         );
+    }
+
+    #[test]
+    fn context_sources_rank_tools_by_their_share_of_output() {
+        let usage = |p: u64, c: u64| {
+            format!(
+                r#"{{"at":"x","event":{{"type":"usage","prompt_tokens":{p},"completion_tokens":1,"cached_tokens":{c}}}}}"#
+            )
+        };
+        let out = |name: &str, n: usize| {
+            format!(r#"{{"at":"x","event":{{"type":"tool_output","name":"{name}","output":"{}"}}}}"#, "a".repeat(n))
+        };
+        let text = [
+            usage(1_000, 0),
+            out("read_file", 6_000),
+            usage(30_000, 900),
+            out("run_command", 2_000),
+            out("red-green", 50_000),
+            usage(20_000, 20_000),
+        ]
+        .join("\n");
+        let run = parse_run("T-001", "20261204-101500-coder.jsonl", &text).unwrap();
+        assert_eq!((run.tokens_in, run.tokens_cached, run.peak_prompt_tokens), (51_000, 20_900, 30_000));
+        assert!(!run.context_by_tool.contains_key("red-green"), "the proof is never shown to the model");
+
+        let report = context_sources(&[run]);
+        assert!(report.contains("coder 30k median, 30k max"), "{report}");
+        let rows: Vec<&str> =
+            report.lines().filter(|l| l.starts_with("| read_file") || l.starts_with("| run_command")).collect();
+        assert_eq!(rows, ["| read_file | 75% | 2k | 1 |", "| run_command | 25% | 0k | 1 |"], "{report}");
+        assert!(context_sources(&[]).contains("No tool output"));
     }
 
     #[test]
