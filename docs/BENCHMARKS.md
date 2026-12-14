@@ -131,8 +131,9 @@ role, input tokens and cache hits, and "Where context went", which has each
 role's first-turn prompt, its largest prompt and the tools whose output filled
 the context. It ends with what each role's fixed prompt is made of today:
 shared rules, role prompt, skill index, project instructions and tool
-definitions, all of which go with every turn. Add `--since-last-retro` to see
-only what happened since the last retro.
+definitions, all of which go with every turn. Add `--since 2026-12-14` to see
+only what happened from that date on, which is how you check a change against
+real work, or `--since-last-retro` for what happened since the last retro.
 
 Use it to pick what to change, then the bench to check that the change helped.
 

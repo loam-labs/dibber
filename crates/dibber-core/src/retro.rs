@@ -89,19 +89,28 @@ pub fn report(repo: &Path, tickets: &[Ticket], since: Option<DateTime<Utc>>, now
     build(&log, tickets, &runs, forecast::load_records(repo), since, now)
 }
 
-/// `dibber --report <repo> [--since-last-retro]`: the retro's numbers for a
+/// `dibber --report <repo> [--since <date> | --since-last-retro]`: the retro's numbers for a
 /// project, printed whole, plus what each role's fixed prompt is made of.
 /// For tuning prompts and the harness from real runs. None when `args` don't
 /// ask for it; otherwise the process exit code.
 pub fn cli(args: &[String]) -> Option<i32> {
     let i = args.iter().position(|a| a == "--report")?;
     let Some(repo) = args.get(i + 1).map(std::path::PathBuf::from) else {
-        eprintln!("usage: dibber --report <repo> [--since-last-retro]");
+        eprintln!("usage: dibber --report <repo> [--since <date> | --since-last-retro]");
         return Some(2);
     };
     let result = (|| -> anyhow::Result<String> {
         anyhow::ensure!(repo.join(DIBBER_DIR).is_dir(), "{} has no .dibber folder", repo.display());
-        let since = if args.iter().any(|a| a == "--since-last-retro") { last_retro(&repo) } else { None };
+        let since = match args.iter().position(|a| a == "--since") {
+            Some(i) => {
+                let text = args.get(i + 1).map(String::as_str).unwrap_or("");
+                Some(parse_since(text).ok_or_else(|| {
+                    anyhow::anyhow!("--since takes a date like 2026-12-14 or a time like 2026-12-14T09:30:00Z")
+                })?)
+            }
+            None if args.iter().any(|a| a == "--since-last-retro") => last_retro(&repo),
+            None => None,
+        };
         let tickets: Vec<Ticket> = crate::board::Board::load(&repo)?.all().cloned().collect();
         let log = metrics::load(&repo).unwrap_or_default();
         let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
@@ -119,6 +128,14 @@ pub fn cli(args: &[String]) -> Option<i32> {
             2
         }
     })
+}
+
+/// `2026-12-14` (midnight UTC) or a full RFC 3339 time.
+fn parse_since(text: &str) -> Option<DateTime<Utc>> {
+    if let Ok(t) = DateTime::parse_from_rfc3339(text) {
+        return Some(t.with_timezone(&Utc));
+    }
+    Some(chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?.and_utc())
 }
 
 /// What each working role's fixed prompt is made of in this project, as it
@@ -320,7 +337,7 @@ fn sections(
     let hist = metrics::histories(log, now);
     let period = match since {
         Some(s) => format!(
-            "Period: since the last retro, {} ({} ago).",
+            "Period: from {}, {} ago.",
             s.format("%Y-%m-%d %H:%M UTC"),
             human_duration((now - s).num_seconds() as f64)
         ),
@@ -967,6 +984,17 @@ mod tests {
                 && later.contains("None in this period"),
             "{later}"
         );
+    }
+
+    #[test]
+    fn since_takes_a_date_or_a_time() {
+        assert_eq!(parse_since("2026-12-14"), Some(Utc.with_ymd_and_hms(2026, 12, 14, 0, 0, 0).unwrap()));
+        assert_eq!(
+            parse_since("2026-12-14T09:30:00+01:00"),
+            Some(Utc.with_ymd_and_hms(2026, 12, 14, 8, 30, 0).unwrap())
+        );
+        assert_eq!(parse_since("yesterday"), None);
+        assert_eq!(parse_since(""), None);
     }
 
     #[test]
