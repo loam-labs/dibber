@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Set the workspace version in Cargo.toml and Cargo.lock.
 #
-#   bash script/stamp-version.sh 0.1.0-rc.3
+#   bash script/stamp-version.sh 0.1.1
 #
-# The release workflow uses it to build a candidate under its own number, and
-# to start the next version after a release. It only edits the two files; the
-# caller decides whether to commit them.
+# Starts the next version after a release (docs/RELEASING.md). Candidates
+# don't use it: they keep this version and carry their number as build
+# metadata. It only edits the two files; the caller decides whether to commit
+# them.
 set -euo pipefail
 
 version="${1:?usage: stamp-version.sh <version>}"

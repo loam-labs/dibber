@@ -38,9 +38,21 @@ finishes, only the newest commit gets a candidate.
    `bash script/stamp-version.sh 0.1.1`, or a bigger step if you plan one.
    Until it merges, merges to `main` build no candidates.
 
-Promoting builds the same commit again with the final version number, because
-the number is part of the binary. It publishes `v0.1.0` as the latest release
-and deletes the candidates for that version.
+Promoting builds nothing. The release is the candidate's files, unchanged,
+so what people download is exactly what you tested. The workflow checks each
+file's checksum and build attestation, renames `dibber-0.1.0-rc.3-*` to
+`dibber-0.1.0-*`, signs a new checksum list and publishes `v0.1.0` as the
+latest release. It deletes the candidates for that version.
+
+This works because a candidate is a numbered build of the version, not a
+different version, the way Mozilla numbers its release candidates. The binary,
+its folders, the dmg volume and Info.plist all say `0.1.0`. The candidate
+number and commit are compiled in separately, and Settings shows them under
+the version as "Build 3, commit abc1234." The updater uses them to order
+candidates, and never offers a release built from its own commit.
+
+Candidates built before this change have their rc number compiled in, and the
+workflow refuses to promote them. Merge anything to `main` to get a new one.
 
 If the candidate is bad, fix it with a normal pull request. The merge builds
 `rc.4`; promote that one.
