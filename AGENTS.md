@@ -18,6 +18,7 @@ Read `docs/ROADMAP.md` first for the vision, principles and direction.
 - API keys only via env vars named in config; never write secrets to files.
 - Don't point Dibber at its own repo, and don't commit unless asked.
 - User-facing copy is plain sentences, with no parenthetical asides.
+- Pull requests follow `.github/pull_request_template.md`: Why, What, Testing.
 
 ## Plan Mode
 

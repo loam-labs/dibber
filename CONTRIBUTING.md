@@ -103,7 +103,9 @@ The module reading order is in the header comment of
 ## Pull requests
 
 - Keep a PR to one change. Add or update tests.
-- Fill in the PR template.
+- Fill in the PR template: why the change is needed, what changed, and how you
+  tested it. Delete a section that has nothing to say. CI checks formatting,
+  lints and tests, so the checklist only covers what it can't.
 - CI must be green before a PR is merged. On a PR, CI runs the checks listed
   above on Linux, Windows and macOS. Run the checks locally before you push,
   so CI isn't where you find out.
