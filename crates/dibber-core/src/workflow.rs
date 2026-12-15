@@ -842,8 +842,14 @@ pub fn escalate(t: &mut Ticket, resume: Status, mut e: Escalation) -> Result<()>
     move_to(t, Status::NeedsHuman)
 }
 
+/// What a request closed with an empty spec says.
+pub const NOTHING_TO_BUILD: &str = "Closed as done: the spec found nothing left to build.";
+
 fn render_proposal(p: &SpecProposal) -> Result<String> {
     let mut md = String::new();
+    if p.tickets.is_empty() {
+        md.push_str("No tickets: nothing is left to build. Approving closes this request as done.\n");
+    }
     for (i, d) in p.tickets.iter().enumerate() {
         let deps = if d.depends_on.is_empty() {
             String::new()
@@ -894,6 +900,13 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
         (SpecReview, HumanAction::ApproveSpec) => {
             let drafts = parse_proposal(t)?;
             move_to(t, FannedOut)?;
+            // No tickets means nothing left to build. With no children, nothing
+            // would ever finish and close the request: close it now.
+            if drafts.is_empty() {
+                t.append_section(sections::SUMMARY, NOTHING_TO_BUILD);
+                move_to(t, Done)?;
+                return Ok(Effect::None);
+            }
             return Ok(Effect::CreateTickets(drafts));
         }
         (SpecReview, HumanAction::RejectSpec { comment }) => {
@@ -1759,6 +1772,24 @@ mod tests {
         assert_eq!(retry_merge(&mut t, "handled now", &rules).unwrap(), Effect::StartMerge);
         assert_eq!((t.meta.status, t.meta.escalation.is_none()), (Status::Merging, true));
         assert!(retry_merge(&mut ticket(Status::Todo), "", &rules).is_err());
+    }
+
+    #[test]
+    fn an_approved_spec_with_no_tickets_closes_the_request() {
+        let rules = Rules::default();
+        let mut r = Ticket::new("R-001", "Rename the config", Kind::Request, Status::Intake);
+        start_claim(&mut r).unwrap();
+        let spec = SpecProposal {
+            user_story: "As a maintainer...".into(),
+            scenarios: "Scenario: already shipped".into(),
+            tickets: vec![],
+            assumptions: vec![],
+        };
+        apply_outcome(&mut r, Outcome::ProposeSpec(spec), &rules).unwrap();
+        assert!(r.section(sections::PROPOSED_TICKETS).unwrap().contains("nothing is left to build"));
+        let fx = apply_human(&mut r, HumanAction::ApproveSpec, &rules).unwrap();
+        assert_eq!((r.meta.status, fx), (Status::Done, Effect::None));
+        assert!(r.section(sections::SUMMARY).unwrap().contains(NOTHING_TO_BUILD));
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! Local merges and your checkout: they merge around your edits, wait (not
-//! escalate) when an edit is in the way, and go ahead by themselves.
+//! Self-healing: local merges merge around your edits, wait (not escalate)
+//! when an edit is in the way, and go ahead by themselves; a restart puts
+//! tickets older versions left stuck back on their way.
 
 use super::*;
 
@@ -83,5 +84,24 @@ fn a_restart_puts_old_checkout_escalations_back_in_line() {
     );
     let t = w.wait("T-001", Status::Done);
     assert!(t.section(sections::ESCALATIONS).unwrap().contains("Resolved by Dibber"));
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_restart_closes_a_request_whose_spec_had_no_tickets() {
+    let mut w = World::restarted(
+        "empty-spec",
+        S::new(vec![]),
+        |_| {},
+        |repo| {
+            // How older versions left it: approved with no tickets, waiting forever for none.
+            let mut board = Board::load(repo).unwrap();
+            let mut r = Ticket::new("T-009", "Already shipped", Kind::Request, Status::FannedOut);
+            r.set_section(sections::ACCEPTANCE, "Scenario: it already works\n  GIVEN x\n  WHEN y\n  THEN z");
+            board.save(r).unwrap();
+            git::commit_path(repo, DIBBER_DIR, "stuck request").unwrap();
+        },
+    );
+    w.wait("T-009", Status::Done);
     w.handle.send(Command::Shutdown);
 }

@@ -34,6 +34,14 @@ impl Orchestrator {
             self.sync_trunk();
         }
         self.requeue_checkout_escalations();
+        // A request whose tickets all finished while Dibber was closed, or
+        // whose approved spec had none: nothing else would ever close it.
+        let fanned: Vec<String> = self.board.with_status(Status::FannedOut).map(|t| t.id().to_string()).collect();
+        for id in fanned {
+            if let Err(e) = self.close_if_finished(&id) {
+                self.emit(Event::Error(format!("{id}: {e:#}")));
+            }
+        }
         let merging: Vec<String> = self.board.with_status(Status::Merging).map(|t| t.id().to_string()).collect();
         for id in merging {
             self.merge(&id);
@@ -190,10 +198,17 @@ impl Orchestrator {
     /// dismissed) or no scenarios to walk, there is nothing to demo: done.
     pub(super) fn close_parent_if_finished(&mut self, child: &Ticket) -> Result<()> {
         let Some(pid) = child.meta.parent.clone() else { return Ok(()) };
+        self.close_if_finished(&pid)
+    }
+
+    /// Close the fanned-out request `pid` if none of its tickets is open
+    /// (or it has none at all): to acceptance when something was built and
+    /// there are scenarios to walk, else done.
+    pub(super) fn close_if_finished(&mut self, pid: &str) -> Result<()> {
         let kids: Vec<Status> =
-            self.board.all().filter(|t| t.meta.parent.as_deref() == Some(&pid)).map(|t| t.meta.status).collect();
+            self.board.all().filter(|t| t.meta.parent.as_deref() == Some(pid)).map(|t| t.meta.status).collect();
         let all_finished = kids.iter().all(|s| matches!(s, Status::Done | Status::Dismissed));
-        if let Some(mut p) = self.board.get(&pid).cloned()
+        if let Some(mut p) = self.board.get(pid).cloned()
             && all_finished
             && p.meta.status == Status::FannedOut
         {
