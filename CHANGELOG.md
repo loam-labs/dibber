@@ -7,6 +7,12 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ## [Unreleased]
 
+### Changed
+
+- A release is now the exact files of the release candidate you tested,
+  renamed, not a rebuild. Dibber shows the version you downloaded, with its
+  build number and commit under it in Settings > Updates.
+
 ## [0.0.1] - 2026-12-13
 
 First public release. Early software: the whole loop works end to end, but it

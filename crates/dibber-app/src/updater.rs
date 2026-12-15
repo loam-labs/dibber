@@ -239,6 +239,7 @@ fn fake_release() -> Release {
             .into(),
         url: format!("https://github.com/{}/releases", update::REPO),
         prerelease: false,
+        commit: None,
         assets: vec![],
     }
 }

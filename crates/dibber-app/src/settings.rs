@@ -714,7 +714,8 @@ impl SettingsView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().t_secondary().child(format!("Version {}", dibber_core::update::current())))
+                    .child(div().t_secondary().child(format!("Version {}", dibber_core::update::version())))
+                    .child(div().t_tertiary().text_color(t.muted_foreground).child(dibber_core::update::build_line()))
                     .child(div().t_tertiary().text_color(t.muted_foreground).child(last)),
             )
             .child(body)

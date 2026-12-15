@@ -7,6 +7,11 @@
 # run. Windows: a zip. macOS: an .app bundle in a dmg (ad-hoc signed only; real
 # signing comes after 1.0). Linux: a tar.gz and an AppImage.
 #
+# <version> names the files, so a candidate's are dibber-0.1.0-rc.3-*.
+# Nothing inside them carries the candidate suffix: folders, the dmg volume
+# and Info.plist say 0.1.0. Promoting a candidate only renames its files, so
+# the final release shows the version people downloaded.
+#
 # Each target also gets the file the in-app updater swaps in (names must match
 # `Platform::asset_name` in crates/dibber-core/src/update.rs): the bare .exe,
 # the bare Linux binary, the AppImage, or Dibber.app as .app.tar.gz.
@@ -19,18 +24,21 @@ assets="$root/crates/dibber-app/assets"
 bin_dir="${CARGO_TARGET_DIR:-$root/target}/$target/release"
 dist="$root/dist"
 name="dibber-$version-$target"
+# What people see once a file is open: the version without the candidate.
+shown="${version%%-*}"
+inner="dibber-$shown-$target"
 stage="$(mktemp -d)"
 mkdir -p "$dist"
 
 case "$target" in
   *windows*)
-    mkdir -p "$stage/$name"
-    cp "$bin_dir/dibber.exe" "$root/README.md" "$root/LICENSE" "$stage/$name/"
+    mkdir -p "$stage/$inner"
+    cp "$bin_dir/dibber.exe" "$root/README.md" "$root/LICENSE" "$stage/$inner/"
     if command -v 7z > /dev/null; then
-      (cd "$stage" && 7z a -tzip "$dist/$name.zip" "$name" > /dev/null)
+      (cd "$stage" && 7z a -tzip "$dist/$name.zip" "$inner" > /dev/null)
     else
       # Windows' own bsdtar writes zips (Git Bash's tar is GNU tar, which can't).
-      (cd "$stage" && /c/Windows/System32/tar.exe -a -cf "$(cygpath -w "$dist/$name.zip")" "$name")
+      (cd "$stage" && /c/Windows/System32/tar.exe -a -cf "$(cygpath -w "$dist/$name.zip")" "$inner")
     fi
     cp "$bin_dir/dibber.exe" "$dist/$name.exe"
     ;;
@@ -40,22 +48,21 @@ case "$target" in
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin_dir/dibber" "$app/Contents/MacOS/dibber"
     cp "$assets/icon/dibber.icns" "$app/Contents/Resources/dibber.icns"
-    # macOS wants numbers only here: 0.1.0-rc.1 becomes 0.1.0.
-    sed "s/@VERSION@/${version%%-*}/g" "$assets/macos/Info.plist" > "$app/Contents/Info.plist"
+    sed "s/@VERSION@/$shown/g" "$assets/macos/Info.plist" > "$app/Contents/Info.plist"
     # Ad-hoc signature: Apple Silicon refuses to run unsigned binaries at all.
     codesign --force --deep --sign - "$app"
     tar -C "$stage" -czf "$dist/$name.app.tar.gz" Dibber.app
     ln -s /Applications "$stage/Applications"
-    hdiutil create -volname "Dibber $version" -srcfolder "$stage" -ov -format UDZO "$dist/$name.dmg" > /dev/null
+    hdiutil create -volname "Dibber $shown" -srcfolder "$stage" -ov -format UDZO "$dist/$name.dmg" > /dev/null
     ;;
 
   *linux*)
     desktop="$assets/linux/dev.loamlabs.dibber.desktop"
     # tar.gz: the binary, desktop file and icons, for a manual install.
-    mkdir -p "$stage/$name/icons"
-    cp "$bin_dir/dibber" "$root/README.md" "$root/LICENSE" "$desktop" "$stage/$name/"
-    cp "$assets/icon/png/"*.png "$stage/$name/icons/"
-    tar -C "$stage" -czf "$dist/$name.tar.gz" "$name"
+    mkdir -p "$stage/$inner/icons"
+    cp "$bin_dir/dibber" "$root/README.md" "$root/LICENSE" "$desktop" "$stage/$inner/"
+    cp "$assets/icon/png/"*.png "$stage/$inner/icons/"
+    tar -C "$stage" -czf "$dist/$name.tar.gz" "$inner"
     cp "$bin_dir/dibber" "$dist/$name"
 
     # AppImage.
