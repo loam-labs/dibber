@@ -9,6 +9,11 @@
 //! - **Trust:** every release has `SHA256SUMS.txt` signed with minisign. The
 //!   public key is compiled in. An asset is used only if the signature is
 //!   good and its sha256 matches.
+//! - **Identity:** a release candidate is a numbered build of the final
+//!   version, as Mozilla numbers its candidates. The binary says `0.1.0`;
+//!   the release workflow compiles in the build number and commit. Promoting
+//!   a candidate republishes its files unchanged as `v0.1.0`, so the build
+//!   people download is the build that was tested.
 //! - **Swap:** the running binary (Windows, Linux), the AppImage, or the
 //!   macOS app bundle is replaced; the app then restarts itself.
 //!
@@ -41,9 +46,50 @@ pub const SUMS_SIG: &str = "SHA256SUMS.txt.minisig";
 const MAX_ASSET: u64 = 400 * 1024 * 1024;
 const MAX_SMALL: u64 = 1024 * 1024;
 
-/// The version this binary is.
-pub fn current() -> Version {
+/// The candidate number of this build, from the release workflow. None for
+/// a build made anywhere else.
+pub fn build() -> Option<&'static str> {
+    option_env!("DIBBER_BUILD").filter(|b| !b.is_empty())
+}
+
+/// The commit this build was made from, from the release workflow.
+pub fn commit() -> Option<&'static str> {
+    option_env!("DIBBER_COMMIT").filter(|c| !c.is_empty())
+}
+
+/// The version this binary is, as people see it: never a candidate number.
+pub fn version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is semver")
+}
+
+/// Where this build sits among releases, for choosing an update: candidate 3
+/// of 0.1.0 sits at `0.1.0-rc.3`, a build from elsewhere at its version.
+pub fn current() -> Version {
+    identity(version(), build())
+}
+
+fn identity(mut version: Version, build: Option<&str>) -> Version {
+    let n = build.and_then(|b| b.parse::<u64>().ok());
+    if let Some(n) = n.filter(|_| version.pre.is_empty()) {
+        version.pre = semver::Prerelease::new(&format!("rc.{n}")).expect("rc.N is a valid pre-release");
+    }
+    version
+}
+
+/// The line under the version in Settings: "Build 3, commit abc1234." or
+/// "Development build."
+pub fn build_line() -> String {
+    describe_build(build(), commit())
+}
+
+fn describe_build(build: Option<&str>, commit: Option<&str>) -> String {
+    let short = commit.map(|c| &c[..c.len().min(7)]);
+    match (build, short) {
+        (Some(b), Some(c)) => format!("Build {b}, commit {c}."),
+        (Some(b), None) => format!("Build {b}."),
+        (None, Some(c)) => format!("Commit {c}."),
+        (None, None) => "Development build.".into(),
+    }
 }
 
 /// One release on GitHub.
@@ -56,6 +102,9 @@ pub struct Release {
     /// The release page, for "Release notes".
     pub url: String,
     pub prerelease: bool,
+    /// The full commit sha it was built from, when GitHub reports one: 40 hex
+    /// digits, or 64 in a SHA-256 repository like this one.
+    pub commit: Option<String>,
     pub assets: Vec<Asset>,
 }
 
@@ -96,6 +145,13 @@ pub fn parse_releases(json: &Value) -> Vec<Release> {
                 notes: r.get("body").and_then(Value::as_str).unwrap_or("").replace("\r\n", "\n"),
                 url: r.get("html_url").and_then(Value::as_str).unwrap_or("").to_string(),
                 prerelease: r.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
+                // The release workflow sets target_commitish to the sha; a
+                // release made by hand may name a branch instead.
+                commit: r
+                    .get("target_commitish")
+                    .and_then(Value::as_str)
+                    .filter(|c| matches!(c.len(), 40 | 64) && c.chars().all(|ch| ch.is_ascii_hexdigit()))
+                    .map(str::to_ascii_lowercase),
                 assets,
             })
         })
@@ -103,11 +159,13 @@ pub fn parse_releases(json: &Value) -> Vec<Release> {
 }
 
 /// The newest release above `current`. Pre-releases count only when asked
-/// for (or when the release's version itself says so and you opted in).
-pub fn pick(releases: Vec<Release>, current: &Version, include_pre: bool) -> Option<Release> {
+/// for (or when the release's version itself says so and you opted in). A
+/// release built from `commit` is skipped: it's this build, promoted.
+pub fn pick(releases: Vec<Release>, current: &Version, commit: Option<&str>, include_pre: bool) -> Option<Release> {
     releases
         .into_iter()
         .filter(|r| &r.version > current)
+        .filter(|r| commit.is_none_or(|c| r.commit.as_deref() != Some(&c.to_ascii_lowercase())))
         .filter(|r| include_pre || (!r.prerelease && r.version.pre.is_empty()))
         .max_by(|a, b| a.version.cmp(&b.version))
 }
@@ -156,7 +214,7 @@ pub fn check(token: Option<&str>, include_pre: bool) -> Result<Option<Release>> 
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=100");
     let body = read_capped(get(&http, &url, token, "application/vnd.github+json")?, 4 * MAX_SMALL)?;
     let json: Value = serde_json::from_slice(&body).context("GitHub's answer isn't JSON")?;
-    Ok(pick(parse_releases(&json), &current(), include_pre))
+    Ok(pick(parse_releases(&json), &current(), commit(), include_pre))
 }
 
 // ---------------------------------------------------------------------------
@@ -488,41 +546,87 @@ mod tests {
             notes: String::new(),
             url: String::new(),
             prerelease: pre,
+            commit: None,
             assets: vec![],
         }
+    }
+
+    fn built(v: &str, pre: bool, commit: &str) -> Release {
+        Release { commit: Some(commit.repeat(64)), ..rel(v, pre) }
     }
 
     #[test]
     fn pick_newest_above_current() {
         let cur = Version::parse("1.0.0").unwrap();
         let all = vec![rel("0.9.0", false), rel("1.0.2", false), rel("1.0.1", false), rel("1.1.0-rc.1", true)];
-        assert_eq!(pick(all.clone(), &cur, false).unwrap().tag, "v1.0.2");
-        assert_eq!(pick(all, &cur, true).unwrap().tag, "v1.1.0-rc.1");
-        assert_eq!(pick(vec![rel("1.0.0", false)], &cur, true), None);
+        assert_eq!(pick(all.clone(), &cur, None, false).unwrap().tag, "v1.0.2");
+        assert_eq!(pick(all, &cur, None, true).unwrap().tag, "v1.1.0-rc.1");
+        assert_eq!(pick(vec![rel("1.0.0", false)], &cur, None, true), None);
     }
 
     #[test]
     fn prerelease_by_flag_or_version() {
         let cur = Version::parse("1.0.0-rc.1").unwrap();
         // rc.2 isn't offered unless you opt in; the final 1.0.0 is.
-        assert_eq!(pick(vec![rel("1.0.0-rc.2", false)], &cur, false), None);
-        assert_eq!(pick(vec![rel("1.0.0-rc.2", true)], &cur, true).unwrap().tag, "v1.0.0-rc.2");
-        assert_eq!(pick(vec![rel("1.0.0", false), rel("1.0.0-rc.2", true)], &cur, false).unwrap().tag, "v1.0.0");
-        assert_eq!(pick(vec![rel("1.0.1", true)], &Version::parse("1.0.0").unwrap(), false), None);
+        assert_eq!(pick(vec![rel("1.0.0-rc.2", false)], &cur, None, false), None);
+        assert_eq!(pick(vec![rel("1.0.0-rc.2", true)], &cur, None, true).unwrap().tag, "v1.0.0-rc.2");
+        assert_eq!(pick(vec![rel("1.0.0", false), rel("1.0.0-rc.2", true)], &cur, None, false).unwrap().tag, "v1.0.0");
+        assert_eq!(pick(vec![rel("1.0.1", true)], &Version::parse("1.0.0").unwrap(), None, false), None);
+    }
+
+    /// Candidates go rc.2, rc.3, final, and a promoted build is never offered
+    /// the bytes it already is.
+    #[test]
+    fn promoted_build_is_not_offered_to_itself() {
+        let v = Version::parse("0.1.0").unwrap();
+        let (rc2, rc3) = (identity(v.clone(), Some("2")), identity(v.clone(), Some("3")));
+        assert_eq!(rc3.to_string(), "0.1.0-rc.3");
+        // The final 0.1.0 is candidate 3's files, republished.
+        let releases = || vec![built("0.1.0-rc.3", true, "c"), built("0.1.0", false, "c")];
+        // Candidate 3 already is 0.1.0.
+        assert_eq!(pick(releases(), &rc3, Some(&"c".repeat(64)), true), None);
+        assert_eq!(pick(releases(), &rc3, Some(&"C".repeat(64)), false), None);
+        // Candidate 2 gets it, on either channel.
+        assert_eq!(pick(releases(), &rc2, Some(&"b".repeat(64)), false).unwrap().tag, "v0.1.0");
+        assert_eq!(pick(releases(), &rc2, Some(&"b".repeat(64)), true).unwrap().tag, "v0.1.0");
+        assert_eq!(
+            pick(vec![built("0.1.0-rc.3", true, "c")], &rc2, Some(&"b".repeat(64)), true).unwrap().tag,
+            "v0.1.0-rc.3"
+        );
+        // The next version is offered to the promoted build.
+        assert_eq!(pick(vec![built("0.1.1", false, "d")], &rc3, Some(&"c".repeat(64)), false).unwrap().tag, "v0.1.1");
+        // A build from anywhere else has no build number or commit, as before.
+        assert_eq!(identity(v.clone(), None), v);
+        assert_eq!(pick(releases(), &v, None, true), None);
+        // A version that already has a pre-release keeps it.
+        assert_eq!(identity(Version::parse("0.1.0-alpha").unwrap(), Some("3")).to_string(), "0.1.0-alpha");
+    }
+
+    #[test]
+    fn build_line_says_where_a_build_came_from() {
+        let sha = "abc1234def5678abc1234def5678abc1234def56";
+        assert_eq!(describe_build(Some("3"), Some(sha)), "Build 3, commit abc1234.");
+        assert_eq!(describe_build(None, None), "Development build.");
     }
 
     #[test]
     fn parses_api_json() {
         let j = json!([
             {"tag_name": "v1.0.1", "draft": false, "prerelease": false, "body": "### Fixed\r\n\r\n- A bug",
+             "target_commitish": "ABC1234DEF5678ABC1234DEF5678ABC1234DEF56",
              "html_url": "https://github.com/x/y/releases/tag/v1.0.1",
              "assets": [{"name": "SHA256SUMS.txt", "url": "https://api.github.com/a/1", "size": 10}]},
             {"tag_name": "v2.0.0", "draft": true},
+            {"tag_name": "v0.9.0", "draft": false, "target_commitish": "main"},
+            {"tag_name": "v0.8.0", "draft": false, "target_commitish": "766432b02fc00889de417745abfc80f9f461f61e626764e21631f6a08681a483"},
             {"tag_name": "nightly", "draft": false}
         ]);
         let r = parse_releases(&j);
-        assert_eq!(r.len(), 1);
+        assert_eq!(r.len(), 3);
         assert_eq!(r[0].version, Version::parse("1.0.1").unwrap());
+        assert_eq!(r[0].commit.as_deref(), Some("abc1234def5678abc1234def5678abc1234def56"));
+        assert_eq!(r[1].commit, None, "a branch name is not a commit");
+        assert_eq!(r[2].commit.as_deref().map(str::len), Some(64), "a SHA-256 commit");
         assert_eq!(r[0].notes, "### Fixed\n\n- A bug");
         assert_eq!(r[0].assets[0].api_url, "https://api.github.com/a/1");
     }

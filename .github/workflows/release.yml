@@ -3,10 +3,13 @@
 # - Release candidate: every green CI run on main builds Dibber for Windows,
 #   macOS (arm64 and x64) and Linux, and publishes a pre-release tagged
 #   v<version>-rc.<n>. The in-app updater offers it to people who turned on
-#   pre-releases in Settings.
+#   pre-releases in Settings. The binary itself says <version>: the candidate
+#   number and commit are compiled in as DIBBER_BUILD and DIBBER_COMMIT.
 # - Full release: Actions > Release > Run workflow, with the candidate's tag in
-#   "promote". The same commit is rebuilt with the final version number and
-#   published as v<version>. Everyone gets it, and the candidates are removed.
+#   "promote". Nothing is rebuilt. The candidate's files are checked against
+#   their attestations, renamed to v<version> and published unchanged, so the
+#   release is the build that was tested. Everyone gets it, and the candidates
+#   are removed.
 # - Dry run: run the workflow with "promote" empty to build and smoke test any
 #   ref without publishing.
 #
@@ -62,6 +65,7 @@ jobs:
       version: ${{ steps.p.outputs.version }}
       tag: ${{ steps.p.outputs.tag }}
       sha: ${{ steps.p.outputs.sha }}
+      build: ${{ steps.p.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -88,7 +92,8 @@ jobs:
             git rev-parse -q --verify "refs/tags/v$base" > /dev/null \
               && skip "v$base is already released. Bump the version in Cargo.toml to start the next one."
             last=$(git tag -l "v$base-rc.*" | sed 's/.*-rc\.//' | sort -n | tail -1)
-            version="$base-rc.$(( ${last:-0} + 1 ))"
+            build=$(( ${last:-0} + 1 ))
+            version="$base-rc.$build"
           elif [ -n "$PROMOTE" ]; then
             mode=final
             [[ "$PROMOTE" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-rc\.[0-9]+$ ]] || die "promote takes a candidate tag like v0.1.0-rc.2, got '$PROMOTE'."
@@ -108,12 +113,14 @@ jobs:
             echo "version=$version"
             echo "tag=v$version"
             echo "sha=$sha"
+            echo "build=${build:-}"
           } >> "$GITHUB_OUTPUT"
           echo "::notice::$mode: $version from ${sha:0:7}"
 
+  # Candidates and dry runs only. A full release reuses the candidate's files.
   build:
     needs: plan
-    if: needs.plan.outputs.mode != 'skip'
+    if: needs.plan.outputs.mode == 'rc' || needs.plan.outputs.mode == 'dry'
     strategy:
       fail-fast: false
       matrix:
@@ -128,6 +135,9 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.plan.outputs.version }}
+      # Read by crates/dibber-core/src/update.rs; empty on a dry run.
+      DIBBER_BUILD: ${{ needs.plan.outputs.build }}
+      DIBBER_COMMIT: ${{ needs.plan.outputs.sha }}
     defaults:
       run:
         shell: bash
@@ -143,10 +153,6 @@ jobs:
       - name: Linux system packages (gpui)
         if: runner.os == 'Linux'
         run: bash script/linux-deps.sh
-      - name: Stamp the candidate version
-        if: needs.plan.outputs.mode == 'rc'
-        shell: bash
-        run: bash script/stamp-version.sh "$VERSION"
       - run: cargo build --release --locked -p dibber-app --target "$TARGET"
       - name: Smoke test
         # The x64 Mac build is cross-compiled on an arm64 runner and can't run.
@@ -154,7 +160,8 @@ jobs:
         shell: bash
         run: |
           bin="./target/$TARGET/release/dibber"
-          "$bin" --version | grep -Fx "dibber $VERSION"
+          # The version people see never carries the candidate number.
+          "$bin" --version | grep -Fx "dibber ${VERSION%%-*}"
           "$bin" --smoke
       - name: Package
         shell: bash
@@ -166,7 +173,11 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: needs.plan.outputs.mode == 'rc' || needs.plan.outputs.mode == 'final'
+    # A full release skips build, so this can't rely on the default success().
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && (
+        (needs.plan.outputs.mode == 'rc' && needs.build.result == 'success') ||
+        needs.plan.outputs.mode == 'final')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -179,6 +190,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
       SHA: ${{ needs.plan.outputs.sha }}
+      PROMOTE: ${{ inputs.promote }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -186,10 +198,36 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.plan.outputs.mode == 'rc'
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Take the candidate's files
+        if: needs.plan.outputs.mode == 'final'
+        run: |
+          die() { echo "::error::$*" >&2; exit 1; }
+          rc="${PROMOTE#v}"
+          mkdir -p candidate dist
+          gh release download "$PROMOTE" -R "$GITHUB_REPOSITORY" -D candidate
+          (cd candidate && sha256sum --strict -c SHA256SUMS.txt)
+          for f in candidate/*; do
+            n="${f#candidate/}"
+            case "$n" in SHA256SUMS.txt*) continue ;; esac
+            [[ "$n" == "dibber-$rc-"* ]] || die "$PROMOTE has a file this workflow didn't make: $n"
+            # Proves the file came from this workflow in this repo.
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" > /dev/null
+            mv "$f" "dist/dibber-$VERSION-${n#"dibber-$rc-"}"
+          done
+          # Candidates made before build once and promote compiled their rc
+          # number into the binary, and would show it after promotion.
+          linux="dist/dibber-$VERSION-x86_64-unknown-linux-gnu"
+          [ -f "$linux" ] || die "$PROMOTE has no Linux binary."
+          if grep -aqF -- "$rc" "$linux"; then
+            die "$PROMOTE has its candidate number compiled in. Promote a candidate built since build once and promote."
+          fi
+          ls -l dist
       - name: Rust toolchain
         run: rustup toolchain install
       - name: Checksums and notes
