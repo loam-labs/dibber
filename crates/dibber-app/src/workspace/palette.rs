@@ -26,11 +26,14 @@ pub(super) enum Cmd {
     Resume,
     Pause,
     StopNow,
+    /// Run the app, or open it when it already runs.
+    RunApp,
+    StopApp,
     Shortcuts,
 }
 
 /// The chords, shown in the palette and on the Ctrl+/ sheet.
-pub(super) const KEYS: [(&str, &str); 11] = [
+pub(super) const KEYS: [(&str, &str); 12] = [
     ("Ctrl K", "Command palette"),
     ("Ctrl /", "Keyboard shortcuts"),
     ("Ctrl 1", "Inbox"),
@@ -38,6 +41,7 @@ pub(super) const KEYS: [(&str, &str); 11] = [
     ("Ctrl N", "New request"),
     ("Ctrl J", "Ask about the project"),
     ("Ctrl B", "Board"),
+    ("Ctrl R", "Run the app, or open it when it runs"),
     ("Ctrl Shift D", "Review the open ticket's changes"),
     ("Ctrl Shift F", "Forecast"),
     ("Ctrl ,", "Settings"),
@@ -104,6 +108,18 @@ impl Workspace {
             rows.push((Cmd::Board, "Go to Board".into(), Some("Ctrl B"), vec![]));
             rows.push((Cmd::Forecast, "Go to Forecast".into(), Some("Ctrl Shift F"), vec!["eta".into()]));
             rows.push((Cmd::Ceremonies, "Go to Ceremonies".into(), None, vec!["retro".into(), "dreamer".into()]));
+            let words = || vec!["play".into(), "start".into(), "preview".into(), "server".into(), "try".into()];
+            match &s.app.state {
+                AppState::Running { .. } => {
+                    rows.push((Cmd::RunApp, "Open the app".into(), Some("Ctrl R"), words()));
+                    rows.push((Cmd::StopApp, "Stop the app".into(), None, vec!["server".into()]));
+                }
+                AppState::Starting { .. } => {
+                    rows.push((Cmd::StopApp, "Stop the app while it starts".into(), None, vec!["server".into()]))
+                }
+                _ if s.app.runnable => rows.push((Cmd::RunApp, "Run the app".into(), Some("Ctrl R"), words())),
+                _ => {}
+            }
             match s.run_state() {
                 RunState::Paused => rows.push((Cmd::Resume, "Resume agents".into(), None, vec!["run".into()])),
                 RunState::Running => {
@@ -200,6 +216,23 @@ impl Workspace {
                     s.send(Command::StopNow);
                 }
             }
+            Cmd::RunApp => {
+                if on_project(self)
+                    && let Some(s) = self.session()
+                {
+                    match &s.app.state {
+                        AppState::Running { url, .. } => cx.open_url(url),
+                        AppState::Starting { .. } => {}
+                        _ if s.app.runnable => s.send(Command::RunApp { ticket: None }),
+                        _ => {}
+                    }
+                }
+            }
+            Cmd::StopApp => {
+                if let Some(s) = self.session() {
+                    s.send(Command::StopApp);
+                }
+            }
             Cmd::Shortcuts => self.show_shortcuts = true,
         }
         cx.notify();
@@ -254,6 +287,7 @@ impl Workspace {
             ("n", false) => Cmd::NewRequest,
             ("j", false) => Cmd::Ask,
             ("b", false) => Cmd::Board,
+            ("r", false) => Cmd::RunApp,
             (",", false) => Cmd::Settings,
             ("d", true) => Cmd::ReviewChanges,
             ("f", true) => Cmd::Forecast,

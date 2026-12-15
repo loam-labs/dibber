@@ -86,10 +86,10 @@ If it keeps failing, close everything that uses the folder and run
 `git worktree remove --force <path>` in your repo, then
 `git worktree prune`.
 
-## The Run button is missing
+## The Run button is greyed out
 
-**▶ Run** shows only when `[preview]` in `.dibber/project.toml` has a `start`
-command. Approve the setup card, or add it yourself:
+**▶ Run app** works only when `[preview]` in `.dibber/project.toml` has a
+`start` command. Approve the setup card, or add it yourself:
 
 ```toml
 [preview]
