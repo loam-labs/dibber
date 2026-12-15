@@ -25,6 +25,11 @@
 # dependency writes there can reach a signed release. Every build is cold.
 # GitHub enforces cache-mode itself, whatever a step or a build script tries.
 # Checkouts keep no token in .git/config for later steps to find.
+#
+# Every job checks out the commit that started the run, never a commit
+# computed along the way, and code runs only from that commit. A candidate is
+# built from the main commit whose CI passed; a dry run from the ref you pick;
+# a full release builds nothing.
 name: Release
 
 on:
@@ -86,7 +91,8 @@ jobs:
           if [ "$EVENT" = workflow_run ]; then
             mode=rc
             sha="$HEAD_SHA"
-            [ "$sha" = "$(git rev-parse origin/main)" ] || skip "main has moved on; a newer run builds the candidate."
+            [ "$sha" = "$(git rev-parse origin/main)" ] && [ "$sha" = "$GITHUB_SHA" ] \
+              || skip "main has moved on; a newer run builds the candidate."
             git tag --points-at "$sha" | grep -q -- '-rc\.' && skip "This commit already has a release candidate."
             base=$(crate_at "$sha")
             git rev-parse -q --verify "refs/tags/v$base" > /dev/null \
@@ -144,8 +150,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Build only the commit plan chose
+        run: |
+          [ "$(git rev-parse HEAD)" = "$DIBBER_COMMIT" ] \
+            || { echo "::error::checked out $(git rev-parse HEAD), plan chose $DIBBER_COMMIT" >&2; exit 1; }
       - name: Rust toolchain
         run: |
           rustup toolchain install
@@ -193,9 +202,10 @@ jobs:
       PROMOTE: ${{ inputs.promote }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # main, for CHANGELOG.md and dibber-sign. A candidate is main's head; a
+      # full release runs from main, where the candidate's notes now live.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.plan.outputs.mode == 'rc'
