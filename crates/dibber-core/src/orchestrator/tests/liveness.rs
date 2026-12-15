@@ -31,8 +31,15 @@ fn stop_now_requeues_and_stays_paused_across_restart() {
         onboard: false,
     };
     let (handle, events, thread) = spawn(cfg(&repo)).unwrap();
-    let mut w =
-        World { repo: repo.clone(), handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo: repo.clone(),
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     w.handle.send(Command::NewRequest { title: "x".into(), text: "y".into() });
     w.wait("R-001", Status::Refining);
     w.handle.send(Command::StopNow);
@@ -46,8 +53,15 @@ fn stop_now_requeues_and_stays_paused_across_restart() {
     let paused = events.iter().find_map(|e| if let Event::Paused(p) = e { Some(p) } else { None });
     assert_eq!(paused, Some(true));
     handle.send(Command::SetPaused(false));
-    let mut w =
-        World { repo: repo.clone(), handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo: repo.clone(),
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     w.wait("R-001", Status::Refining); // resumes where it left off
     assert!(!paused_marker(&repo).exists());
     w.handle.send(Command::Shutdown);
@@ -85,7 +99,15 @@ fn stalled_run_is_stopped_and_handed_to_the_human() {
         onboard: false,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
-    let mut w = World { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo,
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     w.handle.send(Command::NewRequest { title: "x".into(), text: "y".into() });
     let t = w.wait("R-001", Status::NeedsHuman);
     let e = t.meta.escalation.expect("escalated");

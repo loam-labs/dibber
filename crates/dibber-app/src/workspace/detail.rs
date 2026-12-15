@@ -240,9 +240,19 @@ impl Workspace {
                         );
                 }
                 Status::SpecReview => {
+                    // An empty proposal closes the request: say so on the button.
+                    let nothing = workflow::parse_proposal(t).is_ok_and(|d| d.is_empty());
+                    let (hint, label) = if nothing {
+                        (
+                            "The refiner found nothing left to build. Approving closes this request.",
+                            "Approve → close as done",
+                        )
+                    } else {
+                        ("Review the spec and proposed tickets below.", "Approve spec → create tickets")
+                    };
                     actions = actions
-                        .child(div().text_color(c.needs_you).child("Review the spec and proposed tickets below."))
-                        .child(Button::new("approve-spec").primary().label("Approve spec → create tickets").on_click(
+                        .child(div().text_color(c.needs_you).child(hint))
+                        .child(Button::new("approve-spec").primary().label(label).on_click(
                             cx.listener(|this, _, window, cx| this.act(HumanAction::ApproveSpec, window, cx)),
                         ))
                         .child(Textarea::new(&self.reply))

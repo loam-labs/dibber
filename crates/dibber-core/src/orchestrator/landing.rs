@@ -99,12 +99,16 @@ impl Orchestrator {
             self.trunk_verifying = Some(id.clone());
             t.meta.checks_owed = Some(TRUNK.to_string());
         }
+        if let Ok(MergeStep::Blocked(why)) = step {
+            return self.hold_merge(&id, why);
+        }
+        self.unblock_merge(&id);
         let res = match step {
             Ok(MergeStep::Merged(note)) => workflow::apply_merge_result(&mut t, Ok(note), &self.rules),
             Ok(MergeStep::Conflict(text) | MergeStep::CiFailed(text)) => {
                 workflow::apply_merge_result(&mut t, Err(text), &self.rules)
             }
-            Ok(MergeStep::Waiting | MergeStep::Closed(_)) => Ok(()),
+            Ok(MergeStep::Waiting | MergeStep::Closed(_) | MergeStep::Blocked(_)) => Ok(()),
             Err(problem) => workflow::escalate(
                 &mut t,
                 Status::MergeReview,
@@ -138,7 +142,19 @@ impl Orchestrator {
         let repo = self.cfg.repo.clone();
         let base = self.cfg.project.base_branch.clone();
         let branch = t.meta.branch.clone().context("ticket has no branch")?;
-        self.check_main_checkout()?;
+        let state = git::prepare_checkout(&repo, &base, &branch, &format!("{DIBBER_DIR}/"))?;
+        if !state.cleaned.is_empty() {
+            self.emit(Event::Info(format!(
+                "{}: your checkout already held exactly what {} changes in {}, so Dibber reset {} and merged.",
+                t.id(),
+                t.id(),
+                state.cleaned.join(", "),
+                if state.cleaned.len() == 1 { "it" } else { "them" }
+            )));
+        }
+        if !state.blockers.is_empty() {
+            return Ok(MergeStep::Blocked(state.blockers.join("; ")));
+        }
         // Make sure ticket history is committed before merging code.
         self.commit_board(&format!("dibber: {} before merge", t.id()));
         let msg = format!("Merge {}: {}", t.id(), t.meta.title);
@@ -147,8 +163,89 @@ impl Orchestrator {
                 self.cleanup_worktree(t.id(), &branch);
                 MergeStep::Merged(format!("{sha} into {base}"))
             }
+            // Git saw local files in the way that the check above didn't: still the checkout, not the code.
+            Err(text) if git::refused_for_local_files(&text) => {
+                MergeStep::Blocked(format!("git won't merge over files in your checkout: {}", text.trim()))
+            }
             Err(conflict) => MergeStep::Conflict(conflict),
         })
+    }
+
+    /// A local merge waits for your checkout. It stays in `merging`, the
+    /// banner says what's in the way, and Dibber looks again every
+    /// `BLOCKED_RETRY`: it merges by itself once you commit or undo the edits.
+    pub(super) fn hold_merge(&mut self, id: &str, why: String) {
+        if self.blocked.get(id) != Some(&why) {
+            self.emit(Event::Info(format!("{id} waits to merge: {why}.")));
+            self.blocked.insert(id.to_string(), why);
+        }
+        self.next_blocked_retry = Some(Instant::now() + BLOCKED_RETRY);
+        self.sync_blocked();
+    }
+
+    /// This ticket's merge got past your checkout, one way or another.
+    pub(super) fn unblock_merge(&mut self, id: &str) {
+        if self.blocked.remove(id).is_some() {
+            self.sync_blocked();
+        }
+    }
+
+    /// Tell the app what merges wait for, when that changes.
+    pub(super) fn sync_blocked(&mut self) {
+        if self.blocked.is_empty() {
+            self.next_blocked_retry = None;
+        }
+        let now = blocked_banner(&self.blocked);
+        if now != self.blocked_banner {
+            if now.is_none() && self.blocked_banner.is_some() {
+                self.emit(Event::Info("Your checkout is clear: merges go ahead.".into()));
+            }
+            self.blocked_banner = now.clone();
+            self.emit(Event::MergesWait(now));
+        }
+    }
+
+    /// Merges that waited for your checkout look again.
+    pub(super) fn retry_blocked_merges(&mut self) {
+        self.next_blocked_retry = None;
+        let ids: Vec<String> = self.blocked.keys().cloned().collect();
+        for id in ids {
+            let merging = self.board.get(&id).is_some_and(|t| t.meta.status == Status::Merging);
+            if !merging {
+                self.unblock_merge(&id);
+            } else if !self.checking.contains(&id) {
+                self.merge(&id);
+            }
+        }
+        // Some waited elsewhere this time (the trunk, their checks): keep looking.
+        if !self.blocked.is_empty() && self.next_blocked_retry.is_none() {
+            self.next_blocked_retry = Some(Instant::now() + BLOCKED_RETRY);
+        }
+    }
+
+    /// Before merges waited for your checkout by themselves, a dirty checkout
+    /// sent every merging ticket to Needs human, and answering only went
+    /// round again. Put those back in line: they merge, or wait, by themselves now.
+    pub(super) fn requeue_checkout_escalations(&mut self) {
+        let stuck: Vec<Ticket> = self
+            .board
+            .with_status(Status::NeedsHuman)
+            .filter(|t| t.meta.resume_status == Some(Status::MergeReview))
+            .filter(|t| t.meta.escalation.as_ref().is_some_and(|e| e.summary.starts_with(OLD_CHECKOUT_ESCALATION)))
+            .cloned()
+            .collect();
+        for mut t in stuck {
+            let note = "Dibber now waits for your checkout by itself, so this needs nothing from you.";
+            match workflow::retry_merge(&mut t, note, &self.rules) {
+                Ok(_) => {
+                    let id = t.id().to_string();
+                    if let Err(e) = self.save(t, Some(Status::NeedsHuman), "dibber", None) {
+                        self.emit(Event::Error(format!("{id}: {e:#}")));
+                    }
+                }
+                Err(e) => self.emit(Event::Error(format!("{e:#}"))),
+            }
+        }
     }
 
     /// After a merge: remove the ticket's worktree and branch. The merge has
@@ -340,4 +437,24 @@ impl Orchestrator {
             self.emit(Event::Error(format!("Couldn't merge {remote}/{base} into your local {base}: {conflict}")));
         }
     }
+}
+
+/// How older versions of Dibber escalated a merge that a dirty checkout stopped.
+const OLD_CHECKOUT_ESCALATION: &str = "Merging didn't happen: your main checkout";
+
+/// The banner for merges waiting on your checkout: what is in the way, and which tickets wait.
+fn blocked_banner(blocked: &BTreeMap<String, String>) -> Option<String> {
+    if blocked.is_empty() {
+        return None;
+    }
+    let mut why: Vec<&str> = blocked.values().flat_map(|w| w.split("; ")).collect();
+    why.sort();
+    why.dedup();
+    let ids: Vec<&str> = blocked.keys().map(String::as_str).collect();
+    Some(format!(
+        "{} wait{} to merge because of your checkout: {}. Commit or undo that and the merge goes ahead by itself.",
+        ids.join(", "),
+        if ids.len() == 1 { "s" } else { "" },
+        why.join("; ")
+    ))
 }

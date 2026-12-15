@@ -8,6 +8,7 @@
 //! git's own locks cover the shared object store. `export_tree` only reads
 //! the repo (workers use it for "before" screenshots).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -436,6 +437,111 @@ pub fn dirty_files(repo: &Path, except: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Committed files that differ in `dir` now (untracked files don't count),
+/// ignoring paths under `except`.
+pub fn modified_tracked(dir: &Path, except: &str) -> Result<Vec<String>> {
+    let status = git(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
+    let mut out = vec![];
+    let mut entries = status.split('\0').filter(|e| e.len() > 3);
+    while let Some(e) = entries.next() {
+        if matches!(e.as_bytes()[0], b'R' | b'C') {
+            entries.next();
+        }
+        if !e[3..].starts_with(except) {
+            out.push(e[3..].to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// What a merge into the checkout at `repo` would run into: the checkout's
+/// own state, not the code.
+#[derive(Debug, Default, PartialEq)]
+pub struct CheckoutState {
+    /// Local edits that already match what the merge brings in. They were put
+    /// back to the committed copy, which loses nothing: the merge writes the
+    /// same content again.
+    pub cleaned: Vec<String>,
+    /// Local edits the merge would overwrite, staged changes (git won't merge
+    /// over those), or the checkout being on another branch.
+    pub blockers: Vec<String>,
+}
+
+/// Get the checkout at `repo` ready to merge `branch` into, without losing
+/// anything in it. Edits to files the branch doesn't change stay where they
+/// are: git merges around them. An edit to a file the branch changes is
+/// harmless when the file already holds exactly what the merge will write
+/// (the base hasn't touched it since the branch forked, and the edit equals
+/// the branch's copy): it is put back and the merge writes it again. Any
+/// other edit there, and anything staged, blocks. Paths under `except` are
+/// Dibber's own and committed before merging, so they are left alone.
+pub fn prepare_checkout(repo: &Path, base: &str, branch: &str, except: &str) -> Result<CheckoutState> {
+    let mut state = CheckoutState::default();
+    let current = current_branch(repo)?;
+    if current != base {
+        state.blockers.push(format!("your checkout is on '{current}', not '{base}'"));
+        return Ok(state);
+    }
+    let status = git(repo, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let mut entries = status.split('\0').filter(|e| e.len() > 3);
+    let mut dirty: Vec<(char, String)> = vec![];
+    while let Some(e) = entries.next() {
+        let staged = e.as_bytes()[0] as char;
+        let path = e[3..].to_string();
+        if matches!(staged, 'R' | 'C') {
+            entries.next(); // the path it was renamed or copied from
+        }
+        if !path.starts_with(except) {
+            dirty.push((staged, path));
+        }
+    }
+    if dirty.is_empty() {
+        return Ok(state);
+    }
+    let touched: HashSet<String> = changed_files(repo, "HEAD", branch)?.into_iter().collect();
+    let fork = git(repo, &["merge-base", "HEAD", branch])?.trim().to_string();
+    let blob = |rev: &str, path: &str| -> Option<String> {
+        let (ok, out, _) = git_raw(repo, &["rev-parse", "--verify", "--quiet", &format!("{rev}:{path}")]).ok()?;
+        ok.then(|| out.trim().to_string())
+    };
+    for (staged, path) in dirty {
+        if !matches!(staged, ' ' | '?') {
+            state.blockers.push(format!("{path} is staged"));
+            continue;
+        }
+        if !touched.contains(&path) {
+            continue;
+        }
+        let file = repo.join(&path);
+        let have =
+            if file.is_file() { Some(git(repo, &["hash-object", "--", &path])?.trim().to_string()) } else { None };
+        let lossless = blob("HEAD", &path) == blob(&fork, &path) && have == blob(branch, &path);
+        if !lossless {
+            state.blockers.push(format!("{path} has edits the merge would overwrite"));
+        } else if staged == '?' {
+            std::fs::remove_file(&file).with_context(|| format!("removing {path}"))?;
+            state.cleaned.push(path);
+        } else {
+            git(repo, &["checkout", "HEAD", "--", &path])?;
+            state.cleaned.push(path);
+        }
+    }
+    Ok(state)
+}
+
+/// Did git refuse to merge because of the checkout's local files (rather than
+/// a conflict in the code)?
+pub fn refused_for_local_files(git_output: &str) -> bool {
+    [
+        "would be overwritten by merge",
+        "Your local changes to the following files",
+        "untracked working tree files would be",
+        "commit your changes or stash them",
+    ]
+    .iter()
+    .any(|m| git_output.contains(m))
+}
+
 /// Files with unresolved conflicts in `dir`.
 fn unmerged(dir: &Path) -> Vec<String> {
     git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_string).collect()
@@ -618,6 +724,100 @@ pub mod testutil {
 mod tests {
     use super::testutil::temp_repo;
     use super::*;
+
+    /// A repo whose `feature` branch changes `lock.json` and adds `new.txt`,
+    /// with `main` checked out again.
+    fn repo_with_feature(name: &str) -> PathBuf {
+        let repo = temp_repo(name);
+        std::fs::write(repo.join("lock.json"), "{}\n").unwrap();
+        std::fs::write(repo.join("app.js"), "app\n").unwrap();
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "base"]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+        std::fs::write(repo.join("lock.json"), "{\"install\": true}\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "feature"]).unwrap();
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        repo
+    }
+
+    #[test]
+    fn edits_the_merge_does_not_touch_stay_and_do_not_block() {
+        let repo = repo_with_feature("prep-untouched");
+        std::fs::write(repo.join("app.js"), "my edit\n").unwrap();
+        let s = prepare_checkout(&repo, "main", "feature", ".dibber/").unwrap();
+        assert_eq!(s, CheckoutState::default());
+        assert!(merge_no_ff(&repo, "feature", "merge").unwrap().is_ok());
+        assert_eq!(std::fs::read_to_string(repo.join("app.js")).unwrap(), "my edit\n", "your edit survives");
+    }
+
+    #[test]
+    fn an_edit_identical_to_the_branch_is_put_back_and_merged() {
+        let repo = repo_with_feature("prep-identical");
+        // What a stray `npm install` does: the same change the fix branch commits.
+        std::fs::write(repo.join("lock.json"), "{\"install\": true}\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        let s = prepare_checkout(&repo, "main", "feature", ".dibber/").unwrap();
+        assert!(s.blockers.is_empty(), "{s:?}");
+        assert_eq!(s.cleaned.len(), 2, "{s:?}");
+        assert!(merge_no_ff(&repo, "feature", "merge").unwrap().is_ok());
+        assert_eq!(std::fs::read_to_string(repo.join("lock.json")).unwrap(), "{\"install\": true}\n");
+        assert!(dirty_files(&repo, ".dibber/").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_edit_the_merge_would_overwrite_blocks() {
+        let repo = repo_with_feature("prep-differs");
+        std::fs::write(repo.join("lock.json"), "{\"mine\": 1}\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "mine\n").unwrap();
+        let s = prepare_checkout(&repo, "main", "feature", ".dibber/").unwrap();
+        assert!(s.cleaned.is_empty());
+        assert_eq!(s.blockers.len(), 2, "{s:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("lock.json")).unwrap(), "{\"mine\": 1}\n", "nothing lost");
+    }
+
+    #[test]
+    fn identical_edit_still_blocks_when_the_base_changed_the_file_since() {
+        let repo = repo_with_feature("prep-base-moved");
+        std::fs::write(repo.join("lock.json"), "{\"base\": 2}\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "base moves"]).unwrap();
+        // Equal to the branch's copy, but the merge result is a 3-way mix: not lossless.
+        std::fs::write(repo.join("lock.json"), "{\"install\": true}\n").unwrap();
+        let s = prepare_checkout(&repo, "main", "feature", ".dibber/").unwrap();
+        assert_eq!(s.blockers.len(), 1, "{s:?}");
+    }
+
+    #[test]
+    fn staged_changes_and_another_branch_block() {
+        let repo = repo_with_feature("prep-staged");
+        std::fs::write(repo.join("app.js"), "staged\n").unwrap();
+        git(&repo, &["add", "app.js"]).unwrap();
+        let s = prepare_checkout(&repo, "main", "feature", ".dibber/").unwrap();
+        assert_eq!(s.blockers, ["app.js is staged"]);
+        git(&repo, &["reset", "-q"]).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "elsewhere"]).unwrap();
+        let s = prepare_checkout(&repo, "main", "feature", ".dibber/").unwrap();
+        assert!(s.blockers[0].contains("on 'elsewhere'"), "{s:?}");
+    }
+
+    #[test]
+    fn modified_tracked_ignores_untracked_and_excluded() {
+        let repo = repo_with_feature("modified-tracked");
+        std::fs::write(repo.join("lock.json"), "{\"drift\": 1}\n").unwrap();
+        std::fs::write(repo.join("build.out"), "x\n").unwrap();
+        std::fs::create_dir_all(repo.join(".dibber")).unwrap();
+        assert_eq!(modified_tracked(&repo, ".dibber/").unwrap(), ["lock.json"]);
+    }
+
+    #[test]
+    fn git_refusing_for_local_files_is_recognised() {
+        let repo = repo_with_feature("prep-refused");
+        std::fs::write(repo.join("lock.json"), "{\"mine\": 1}\n").unwrap();
+        let Err(text) = merge_no_ff(&repo, "feature", "merge").unwrap() else { panic!("merged over an edit") };
+        assert!(refused_for_local_files(&text), "{text}");
+        assert!(!refused_for_local_files("CONFLICT (content): Merge conflict in a.txt"));
+    }
 
     #[test]
     fn lists_ticket_ids_on_another_ref() {

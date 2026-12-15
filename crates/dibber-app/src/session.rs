@@ -84,6 +84,8 @@ pub struct Session {
     pub not_isolated: Option<String>,
     /// Set while the base branch's checks fail: merges wait for the fix ticket.
     pub trunk_red: Option<TrunkRed>,
+    /// Set while local merges wait for edits in your checkout: what's in the way.
+    pub merges_wait: Option<String>,
     /// ETAs, time splits and forecast-vs-actual, from the orchestrator.
     pub forecast: Option<Forecast>,
     /// Background agents of this project and how their last runs went.
@@ -133,6 +135,7 @@ impl Session {
             model_down: None,
             not_isolated: None,
             trunk_red: None,
+            merges_wait: None,
             forecast: None,
             ceremonies: vec![],
             priority,
@@ -200,6 +203,7 @@ impl Session {
             no_model,
             model_down,
             not_isolated: self.not_isolated.is_some(),
+            merges_wait: self.merges_wait.is_some(),
             snoozed,
         };
         health::health(self.tickets.values(), state)
@@ -288,6 +292,7 @@ impl Session {
             Event::ModelServer(d) => self.model_down = d,
             Event::Isolation(why) => self.not_isolated = why,
             Event::Trunk(t) => self.trunk_red = t,
+            Event::MergesWait(why) => self.merges_wait = why,
             Event::App(a) => {
                 if let AppState::Running { url, .. } = &a.state
                     && !matches!(self.app.state, AppState::Running { .. })

@@ -830,15 +830,26 @@ fn render_feedback(round: u32, feedback: &[Feedback]) -> (String, Vec<String>) {
 }
 
 /// Put a ticket in Needs Human. `resume` is where "carry on" sends it back.
-pub fn escalate(t: &mut Ticket, resume: Status, e: Escalation) -> Result<()> {
+/// The same problem raised again on this ticket is counted (`repeats`), so
+/// nobody, human or agent, mistakes a loop for a new question.
+pub fn escalate(t: &mut Ticket, resume: Status, mut e: Escalation) -> Result<()> {
+    let who = e.raised_by.map(|r| r.as_str()).unwrap_or("dibber");
+    let seen = format!("**Raised by {who}**: {}", e.summary.trim());
+    e.repeats = t.section(sections::ESCALATIONS).map_or(0, |s| s.matches(&seen).count() as u32);
     t.append_section(sections::ESCALATIONS, &e.to_markdown());
     t.meta.escalation = Some(e);
     t.meta.resume_status = Some(resume);
     move_to(t, Status::NeedsHuman)
 }
 
+/// What a request closed with an empty spec says.
+pub const NOTHING_TO_BUILD: &str = "Closed as done: the spec found nothing left to build.";
+
 fn render_proposal(p: &SpecProposal) -> Result<String> {
     let mut md = String::new();
+    if p.tickets.is_empty() {
+        md.push_str("No tickets: nothing is left to build. Approving closes this request as done.\n");
+    }
     for (i, d) in p.tickets.iter().enumerate() {
         let deps = if d.depends_on.is_empty() {
             String::new()
@@ -889,6 +900,13 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
         (SpecReview, HumanAction::ApproveSpec) => {
             let drafts = parse_proposal(t)?;
             move_to(t, FannedOut)?;
+            // No tickets means nothing left to build. With no children, nothing
+            // would ever finish and close the request: close it now.
+            if drafts.is_empty() {
+                t.append_section(sections::SUMMARY, NOTHING_TO_BUILD);
+                move_to(t, Done)?;
+                return Ok(Effect::None);
+            }
             return Ok(Effect::CreateTickets(drafts));
         }
         (SpecReview, HumanAction::RejectSpec { comment }) => {
@@ -1096,6 +1114,17 @@ fn resolve_escalation(
     move_to(t, to)
 }
 
+/// Dibber closes an escalation of its own about a failed merge, because it now
+/// handles the cause itself, and the merge goes ahead: it was approved before
+/// it failed, so the approval stands.
+pub fn retry_merge(t: &mut Ticket, note: &str, rules: &Rules) -> Result<Effect> {
+    if t.meta.status != Status::NeedsHuman || t.meta.resume_status != Some(Status::MergeReview) {
+        bail!("{}: no failed merge to retry", t.id());
+    }
+    resolve_escalation(t, None, "Dibber", "Merging again", note, rules)?;
+    apply_human(t, HumanAction::ApproveMerge, rules)
+}
+
 /// Who answers in an escalation's chat: the agent that raised it, else the
 /// role that would pick the ticket up again.
 pub fn chat_role(t: &Ticket) -> Role {
@@ -1119,6 +1148,21 @@ pub fn apply_chat(t: &mut Ticket, role: Role, outcome: Outcome, rules: &Rules) -
     match outcome {
         Outcome::Reply { message } => {
             t.append_section(sections::ESCALATIONS, &format!("**{who}:** {}", message.trim()));
+            t.touch();
+        }
+        // A problem Dibber itself raised, back again: an agent's answer can't
+        // change its cause, so sending it on would only go round again.
+        Outcome::Resolve { decision, .. }
+            if t.meta.escalation.as_ref().is_some_and(|e| e.raised_by.is_none() && e.repeats > 0) =>
+        {
+            t.append_section(
+                sections::ESCALATIONS,
+                &format!(
+                    "**{who}:** {}\n\nI didn't send it on: the same problem came back after the last answer, \
+                     so it would only fail the same way again.",
+                    decision.trim()
+                ),
+            );
             t.touch();
         }
         Outcome::Resolve { choice, decision } => {
@@ -1527,6 +1571,7 @@ mod tests {
             options: vec![Choice::new("A", "", None), Choice::new("not A", "", None)],
             assumptions: vec![],
             raised_by: Some(Role::Coder),
+            repeats: 0,
         };
         apply_outcome(&mut t, Outcome::Escalate(e), &Rules::default()).unwrap();
         assert_eq!(t.meta.status, Status::NeedsHuman);
@@ -1655,6 +1700,7 @@ mod tests {
             options: vec![Choice::new("Keep", "", None), Choice::new("Park it", "", Some(Status::Backlog))],
             assumptions: vec![],
             raised_by: Some(Role::Coder),
+            repeats: 0,
         };
         apply_outcome(&mut t, Outcome::Escalate(e), &rules).unwrap();
         assert_eq!(chat_role(&t), Role::Coder);
@@ -1684,6 +1730,66 @@ mod tests {
         start_claim(&mut r).unwrap();
         apply_outcome(&mut r, Outcome::Failed { error: "boom".into() }, &rules).unwrap();
         assert_eq!(chat_role(&r), Role::Refiner);
+    }
+
+    #[test]
+    fn the_same_problem_raised_again_is_counted_and_not_retried_by_an_agent() {
+        let rules = Rules::default();
+        let failed = || {
+            Escalation::system(
+                "Merging didn't happen: git is broken",
+                "Fix it, then approve again?",
+                vec![Choice::new("Back to merge review", "", None)],
+            )
+        };
+        let mut t = ticket(Status::Merging);
+        escalate(&mut t, Status::MergeReview, failed()).unwrap();
+        assert_eq!(t.meta.escalation.as_ref().unwrap().repeats, 0, "the first time is just a problem");
+        // An agent may answer a first-time problem.
+        let retry = || Outcome::Resolve { choice: Some(0), decision: "Try again.".into() };
+        apply_chat(&mut t, Role::Coder, retry(), &rules).unwrap();
+        assert_eq!(t.meta.status, Status::MergeReview);
+
+        apply_human(&mut t, HumanAction::ApproveMerge, &rules).unwrap();
+        escalate(&mut t, Status::MergeReview, failed()).unwrap();
+        assert_eq!(t.meta.escalation.as_ref().unwrap().repeats, 1);
+        assert!(t.section(sections::ESCALATIONS).unwrap().contains("same problem again**, 2 times now"));
+        // Back again: an agent's retry would only go round, so it stays with you.
+        apply_chat(&mut t, Role::Coder, retry(), &rules).unwrap();
+        assert_eq!(t.meta.status, Status::NeedsHuman);
+        assert!(t.section(sections::ESCALATIONS).unwrap().contains("I didn't send it on"));
+        // You still decide.
+        apply_human(&mut t, HumanAction::ResolveEscalation { choice: Some(0), note: String::new() }, &rules).unwrap();
+        assert_eq!(t.meta.status, Status::MergeReview);
+    }
+
+    #[test]
+    fn dibber_retries_its_own_failed_merge_with_the_approval_standing() {
+        let rules = Rules::default();
+        let mut t = ticket(Status::Merging);
+        let e = Escalation::system("Merging didn't happen: x", "Retry?", vec![]);
+        escalate(&mut t, Status::MergeReview, e).unwrap();
+        assert_eq!(retry_merge(&mut t, "handled now", &rules).unwrap(), Effect::StartMerge);
+        assert_eq!((t.meta.status, t.meta.escalation.is_none()), (Status::Merging, true));
+        assert!(retry_merge(&mut ticket(Status::Todo), "", &rules).is_err());
+    }
+
+    #[test]
+    fn an_approved_spec_with_no_tickets_closes_the_request() {
+        let rules = Rules::default();
+        let mut r = Ticket::new("R-001", "Rename the config", Kind::Request, Status::Intake);
+        start_claim(&mut r).unwrap();
+        let spec = SpecProposal {
+            user_story: "As a maintainer...".into(),
+            scenarios: "Scenario: already shipped".into(),
+            tickets: vec![],
+            assumptions: vec![],
+        };
+        apply_outcome(&mut r, Outcome::ProposeSpec(spec), &rules).unwrap();
+        assert!(r.section(sections::PROPOSED_TICKETS).unwrap().contains("nothing is left to build"));
+        let fx = apply_human(&mut r, HumanAction::ApproveSpec, &rules).unwrap();
+        assert_eq!((r.meta.status, fx), (Status::Done, Effect::None));
+        assert!(r.section(sections::SUMMARY).unwrap().contains(NOTHING_TO_BUILD));
     }
 
     #[test]

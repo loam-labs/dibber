@@ -179,6 +179,10 @@ pub enum Event {
     /// The base branch's checks are red (`Some`) or fine again (`None`); sent on change.
     /// While red, tickets in merging wait (except the fix).
     Trunk(Option<TrunkRed>),
+    /// Local merges wait for your checkout (`Some`: what's in the way and
+    /// which tickets wait) or nothing does any more (`None`); sent on change.
+    /// They go ahead by themselves once the checkout is clear.
+    MergesWait(Option<String>),
     /// The Run button's app; sent at startup, after a reload, and as it changes.
     App(AppStatus),
     /// The project chat's answer (or why there is none) to the last `Ask`.

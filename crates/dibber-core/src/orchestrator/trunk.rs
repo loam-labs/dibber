@@ -76,7 +76,7 @@ impl Orchestrator {
             }
         };
         self.trunk_running = true;
-        let mut ctx = self.tool_ctx(wt, Some(TRUNK));
+        let mut ctx = self.tool_ctx(wt.clone(), Some(TRUNK));
         // The project's setup (e.g. `npm ci`) first: without dependencies the
         // checks would fail on a perfectly good base.
         let setup = self.cfg.project.preview.setup.trim().to_string();
@@ -84,10 +84,18 @@ impl Orchestrator {
             (!setup.is_empty()).then_some(setup).into_iter().chain(self.cfg.project.checks.iter().cloned()).collect();
         let (tx, after_id) = (self.tx.clone(), after.to_string());
         let spawned = std::thread::Builder::new().name("dibber-trunk-checks".into()).spawn(move || {
-            let (passed, report) = match ctx.start_services() {
+            let (mut passed, mut report) = match ctx.start_services() {
                 Ok(_) => crate::agent::run_project_checks(&checks, &ctx),
                 Err(e) => (false, format!("The checks need the project's services, which didn't start: {e:#}")),
             };
+            // Green, but a fresh checkout doesn't stay as committed (a lockfile
+            // that doesn't match its manifest, a generated file out of date):
+            // every install would leave the same edit behind, so it's a red trunk too.
+            let drift = git::modified_tracked(&wt, &format!("{DIBBER_DIR}/")).unwrap_or_default();
+            if passed && !drift.is_empty() {
+                passed = false;
+                report = drift_report(&drift);
+            }
             let _ = tx.send(Input::TrunkChecked { after: after_id, commit, passed, report });
         });
         if let Err(e) = spawned {
@@ -217,4 +225,16 @@ impl Orchestrator {
         }
         Ok(())
     }
+}
+
+/// What the trunk-fix ticket is told when the checks pass but a fresh
+/// checkout doesn't stay as committed.
+fn drift_report(files: &[String]) -> String {
+    format!(
+        "The checks pass, but running the project's setup and checks on a fresh checkout changes files that \
+         are committed: {}. Every install leaves the same edit behind, in every checkout. Commit the version the \
+         setup produces, for example a lockfile regenerated to match its manifest, so a fresh checkout stays clean. \
+         Don't add the files to .gitignore.",
+        files.join(", ")
+    )
 }

@@ -23,6 +23,14 @@ pub struct Escalation {
     /// Who raised it. None = the orchestrator itself (max rounds, crash, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised_by: Option<Role>,
+    /// How many times this ticket raised the same problem before. More than
+    /// zero means answering the same way again only repeats it: a loop.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repeats: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// One option offered for an escalation, with its tradeoff.
@@ -39,14 +47,28 @@ pub struct Choice {
 impl Escalation {
     /// Escalation raised by the system rather than an agent.
     pub fn system(summary: impl Into<String>, decision: impl Into<String>, options: Vec<Choice>) -> Self {
-        Self { summary: summary.into(), decision: decision.into(), options, assumptions: vec![], raised_by: None }
+        Self {
+            summary: summary.into(),
+            decision: decision.into(),
+            options,
+            assumptions: vec![],
+            raised_by: None,
+            repeats: 0,
+        }
     }
 
     /// Human-readable block for the ticket's `## Escalations` log.
     pub fn to_markdown(&self) -> String {
         let who = self.raised_by.map(|r| r.as_str()).unwrap_or("dibber");
-        let mut out =
-            format!("**Raised by {who}**: {}\n\n**Decision needed**: {}\n", self.summary.trim(), self.decision.trim());
+        let mut out = format!("**Raised by {who}**: {}\n\n", self.summary.trim());
+        if self.repeats > 0 {
+            out.push_str(&format!(
+                "**This is the same problem again**, {} times now. Answering the same way will only repeat it: \
+                 the cause has to change first.\n\n",
+                self.repeats + 1
+            ));
+        }
+        out.push_str(&format!("**Decision needed**: {}\n", self.decision.trim()));
         for (i, c) in self.options.iter().enumerate() {
             let rec = if i == 0 { " (recommended)" } else { "" };
             out.push_str(&format!("- {}{rec}: {}\n", c.label, c.tradeoff));

@@ -1053,6 +1053,9 @@ impl Render for Workspace {
                     if let Some(banner) = self.render_trunk_red(s, c) {
                         main = main.child(banner);
                     }
+                    if let Some(banner) = self.render_merges_wait(s, c) {
+                        main = main.child(banner);
+                    }
                     if let Some(banner) = self.render_not_isolated(s, c) {
                         main = main.child(banner);
                     }

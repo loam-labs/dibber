@@ -53,7 +53,16 @@ impl Orchestrator {
         let provider = (self.cfg.providers)(&pick)?;
         let model = provider.model_name();
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut ctx = self.tool_ctx(repo.clone(), None);
+        // A ceremony that runs commands gets a checkout of the base of its own:
+        // commands install and build things, and your checkout is yours.
+        let root = if c.allow_commands {
+            let wt = self.cfg.worktrees_dir.join(format!("_ceremony-{name}"));
+            git::detached_worktree(&repo, &wt, &self.base_ref()).context("couldn't check out the base branch")?;
+            wt
+        } else {
+            repo.clone()
+        };
+        let mut ctx = self.tool_ctx(root, None);
         ctx.cancel = cancel.clone();
         // The dreamer's ideas must serve a goal (the retro's and docs gardener's needn't).
         ctx.goal_required = name == "dreamer";
@@ -187,7 +196,6 @@ impl Orchestrator {
         self.emit(Event::RunFinished { ticket: key.to_string(), role, outcome: outcome_name(&outcome) });
         self.emit(Event::Info(format!("Ceremony {name}: {}", first_line(&result))));
         self.record_ceremony(&name, result);
-        self.retry_deferred_merges();
         Ok(())
     }
 
