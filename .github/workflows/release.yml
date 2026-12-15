@@ -17,6 +17,11 @@
 # `gh attestation verify <file> -R loam-labs/dibber` checks.
 # Builds are unsigned (ad-hoc on macOS); docs/GETTING_STARTED.md explains the
 # Gatekeeper and SmartScreen warnings.
+#
+# Releases neither read nor write the Actions cache, so nothing a branch or a
+# dependency writes there can reach a signed release. Every build is cold.
+# GitHub enforces cache-mode itself, whatever a step or a build script tries.
+# Checkouts keep no token in .git/config for later steps to find.
 name: Release
 
 on:
@@ -33,6 +38,8 @@ on:
 
 permissions:
   contents: read
+
+cache-mode: none
 
 # One release job at a time. A queued run waits instead of being cancelled, so
 # a half-published release is never cut off.
@@ -59,6 +66,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: p
         name: Decide what to build
         env:
@@ -117,36 +125,40 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
       - name: Rust toolchain
         run: |
           rustup toolchain install
-          rustup target add ${{ matrix.target }}
+          rustup target add "$TARGET"
       - name: Linux system packages (gpui)
         if: runner.os == 'Linux'
         run: bash script/linux-deps.sh
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: ${{ matrix.target }}
       - name: Stamp the candidate version
         if: needs.plan.outputs.mode == 'rc'
         shell: bash
-        run: bash script/stamp-version.sh ${{ needs.plan.outputs.version }}
-      - run: cargo build --release --locked -p dibber-app --target ${{ matrix.target }}
+        run: bash script/stamp-version.sh "$VERSION"
+      - run: cargo build --release --locked -p dibber-app --target "$TARGET"
       - name: Smoke test
         # The x64 Mac build is cross-compiled on an arm64 runner and can't run.
         if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
-          bin=./target/${{ matrix.target }}/release/dibber
-          "$bin" --version | grep -Fx "dibber ${{ needs.plan.outputs.version }}"
+          bin="./target/$TARGET/release/dibber"
+          "$bin" --version | grep -Fx "dibber $VERSION"
           "$bin" --smoke
       - name: Package
         shell: bash
-        run: bash script/package.sh ${{ matrix.target }} ${{ needs.plan.outputs.version }}
+        run: bash script/package.sh "$TARGET" "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-${{ matrix.target }}
@@ -172,6 +184,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: dist-*
