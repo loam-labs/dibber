@@ -609,7 +609,9 @@ impl Workspace {
     }
 
     /// Run / Stop · Open for the app: the base branch in the header, or with
-    /// `ticket` that ticket's branch (in its panel). One app runs at a time.
+    /// `ticket` that ticket's branch (in its panel). One app runs at a time,
+    /// and the header shows it whichever branch it is, so a running app is
+    /// never out of sight.
     pub(super) fn render_run_controls(&self, s: &Session, ticket: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let key = ticket.unwrap_or("main");
         let send = |c: Command| {
@@ -623,9 +625,9 @@ impl Workspace {
         // Is the running (or starting) app this one?
         let mine = |what: &str| match ticket {
             Some(id) => what.starts_with(id),
-            None => !what.ends_with("'s branch"),
+            None => true,
         };
-        let run_label = if ticket.is_some() { "▶ Run this branch" } else { "▶ Run" };
+        let run_label = if ticket.is_some() { "▶ Run this branch" } else { "▶ Run app" };
         let mut row = h_flex().flex_none().gap_1();
         row = match &s.app.state {
             AppState::Running { what, url } if mine(what) => {
@@ -634,8 +636,8 @@ impl Workspace {
                     Button::new(SharedString::from(format!("app-open-{key}")))
                         .small()
                         .primary()
-                        .label("Open")
-                        .tooltip(format!("Open {url} ({what}) in your browser"))
+                        .label(if ticket.is_some() { "Open" } else { "Open app" })
+                        .tooltip(format!("Open {what} in your browser at {url}"))
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
                 .child(
@@ -655,6 +657,17 @@ impl Workspace {
             ),
             // Another branch's app is up: one at a time.
             AppState::Starting { .. } | AppState::Running { .. } => row,
+            // Shown anyway, so you know where Run will be and why it waits.
+            _ if !s.app.runnable && ticket.is_none() => row.child(
+                Button::new(SharedString::from(format!("app-run-{key}")))
+                    .small()
+                    .label(run_label)
+                    .disabled(true)
+                    .tooltip(
+                        "Dibber can't start this app yet. Once there is code to run, the setup run finds out how \
+                         to start it, and this button works.",
+                    ),
+            ),
             _ if !s.app.runnable => row,
             _ => row.child(
                 Button::new(SharedString::from(format!("app-run-{key}")))
@@ -663,7 +676,8 @@ impl Workspace {
                     .tooltip(if ticket.is_some() {
                         "Try this ticket's branch yourself, with its own services, before it merges"
                     } else {
-                        "Start the app on the base branch (with its services) and open it in your browser"
+                        "Start the app from the base branch in a separate copy, so your own files stay as they \
+                         are, then open it in your browser. Ctrl+R"
                     })
                     .on_click(send(Command::RunApp { ticket: ticket.map(str::to_string) })),
             ),

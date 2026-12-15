@@ -303,12 +303,15 @@ commands run on your machine instead. The project then shows **not isolated**
 and a banner says why, and it clears once Docker works. A new project's first
 ticket adds a devcontainer.json for you.
 
-**The Run button.** If `[preview]` has a `start` command (or the setup run
-filled it in), the header shows **▶ Run**. It starts your app on the base
-branch, with its services, and opens it in your browser. **Open** opens it
-again, **■ Stop** stops it and the services it started. A ticket's panel has
-**▶ Run this branch** to try that ticket's work before it merges. One app runs
-at a time. Without `[preview]` there is no button.
+**The Run button.** The project header always shows **▶ Run app**, next to
+**Ask**. It works once `[preview]` has a `start` command, which the setup run
+fills in. Until then it is greyed out, and hovering says why. It starts your
+app from the base branch in a separate copy, with its services, so your own
+files stay as they are, then opens it in your browser. While it runs, the
+header shows **Open app** and **■ Stop**, whichever branch is running.
+**Ctrl+R**, or "Run the app" in the Ctrl+K palette, does the same. A ticket's
+panel has **▶ Run this branch** to try that ticket's work before it merges.
+One app runs at a time.
 
 ## 7. Your first request
 

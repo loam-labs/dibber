@@ -576,6 +576,7 @@ impl Workspace {
                     .child(tab(View::Ceremonies, "Ceremonies", "Retro, dreamer and docs gardener")),
             )
             .child(run)
+            .child(self.render_run_controls(s, None, cx))
             .child({
                 let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ask about the project (Ctrl+J)");
                 let b = if self.show_ask { b.selected(true) } else { b };
