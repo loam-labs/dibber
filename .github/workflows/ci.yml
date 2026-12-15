@@ -107,8 +107,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p dibber-core --locked web_live -- --ignored
 
-  # The single required check. Skipped jobs (docs-only changes) count as
-  # passing; a failed or cancelled one does not.
+  # The single required check. Only success and skipped (docs-only changes)
+  # count as passing. Anything else fails it, including results GitHub adds
+  # later, such as "abandoned" for a job no runner ever picked up.
   ci:
     if: always()
     needs: [changes, check, deny]
@@ -120,4 +121,9 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
-          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "::error::a gate ended as $r; re-run it" >&2; exit 1 ;;
+            esac
+          done
