@@ -440,6 +440,26 @@ impl Workspace {
         )
     }
 
+    /// Local merges wait for edits in your checkout. Amber: it waits on you,
+    /// but there's nothing to click. The merge goes ahead by itself once the
+    /// edits are committed or undone.
+    pub(super) fn render_merges_wait(&self, s: &Session, c: Colors) -> Option<AnyElement> {
+        let why = s.merges_wait.clone()?;
+        Some(
+            v_flex()
+                .mx_4()
+                .mt_2()
+                .p_3()
+                .gap_2()
+                .rounded_md()
+                .border_1()
+                .border_color(c.needs_you)
+                .child(div().t_tertiary().text_color(c.needs_you).child("MERGES WAIT FOR YOUR CHECKOUT"))
+                .child(div().child(why))
+                .into_any_element(),
+        )
+    }
+
     /// The project header: its name and one status line on the left; what
     /// you can do on the right, most used first. The repo path and setup
     /// details live in tooltips and the setup line, not here.

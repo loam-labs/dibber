@@ -217,7 +217,7 @@ pub fn propose_spec() -> Finish {
     },"required":["title","user_story","goal","bdd","size"]});
     Finish {
         name: "propose_spec",
-        description: "Submit the finished spec and its split into independent tickets for the product manager's approval. Ends this run.",
+        description: "Submit the finished spec and its split into independent tickets for the product manager's approval. When nothing is left to build (it already shipped, or the ask is already true), submit an empty tickets list and say why in the scenarios: approving it closes the request as done. Ends this run.",
         parameters: json!({"type":"object","properties":{
             "user_story":{"type":"string"},
             "scenarios":{"type":"string","description":"All scenarios for the request. Markdown, one scenario per block: a 'Scenario: <name>' line, then GIVEN, WHEN, THEN (and AND) each on its own line"},

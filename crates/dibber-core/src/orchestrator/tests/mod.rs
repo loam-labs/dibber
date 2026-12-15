@@ -28,6 +28,8 @@ struct World {
     board: HashMap<String, Ticket>,
     log: Arc<Mutex<Vec<String>>>,
     ceremonies: Vec<CeremonyInfo>,
+    /// The last `MergesWait` banner.
+    merges_wait: Option<String>,
 }
 
 impl World {
@@ -84,7 +86,7 @@ impl World {
             onboard,
         };
         let (handle, events, _) = spawn(cfg).unwrap();
-        Self { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] }
+        Self { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![], merges_wait: None }
     }
 
     /// Pump events until `id` reaches `status` (or panic after a timeout).
@@ -121,6 +123,7 @@ impl World {
                     self.board.insert(t.id().to_string(), *t);
                 }
                 Ok(Event::Ceremonies(c)) => self.ceremonies = c,
+                Ok(Event::MergesWait(w)) => self.merges_wait = w,
                 Ok(Event::Error(e)) => panic!("orchestrator error: {e}"),
                 Ok(_) => {}
                 Err(_) => panic!("timed out waiting for {what}; history: {:?}", self.log.lock().unwrap()),
@@ -137,6 +140,7 @@ mod ceremony;
 mod chat;
 mod flow;
 mod liveness;
+mod main_hold;
 mod model_down;
 mod parallel;
 mod pr;

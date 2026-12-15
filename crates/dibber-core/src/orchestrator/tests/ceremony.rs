@@ -178,7 +178,15 @@ fn dreamer_takes_up_leads_and_marks_them_on_their_ticket() {
         onboard: false,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
-    let mut w = World { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo,
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     w.handle.send(Command::RunCeremony { name: "dreamer".into() });
     w.wait_ceremony("dreamer", |c| c.last.is_some());
 
@@ -219,7 +227,15 @@ fn idle_board_runs_enabled_ceremonies_by_itself() {
         onboard: false,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
-    let mut w = World { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo,
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     let t = w.wait("T-001", Status::Backlog);
     assert_eq!(t.meta.kind, Kind::Proposal);
     w.wait_ceremony("dreamer", |c| c.last.is_some());

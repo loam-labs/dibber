@@ -257,7 +257,6 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
             ceremony_runs,
             updated: HashSet::new(),
             checking: HashSet::new(),
-            deferred_merges: vec![],
             command_times: Arc::new(CommandTimes::default()),
             app: None,
             app_state: AppState::Stopped,
@@ -271,6 +270,9 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
             trunk_banner: None,
             trunk_retry: false,
             held: HashSet::new(),
+            blocked: BTreeMap::new(),
+            next_blocked_retry: None,
+            blocked_banner: None,
             ci_reported: HashMap::new(),
             onboarding_busy: false,
             setup_fp: None,
@@ -442,8 +444,6 @@ struct Orchestrator {
     updated: HashSet<String>,
     /// Merging tickets whose checks run on a helper thread right now.
     checking: HashSet<String>,
-    /// Local merges waiting for a ceremony that runs commands in the main checkout.
-    deferred_merges: Vec<String>,
     /// How long commands usually take here; re-read when a run ends.
     command_times: Arc<CommandTimes>,
     /// The Run button's app: set this to stop it (its thread owns the server).
@@ -470,6 +470,12 @@ struct Orchestrator {
     trunk_retry: bool,
     /// Merging tickets already told they wait for the trunk.
     held: HashSet<String>,
+    /// Local merges waiting for your checkout, and why (`MergeStep::Blocked`).
+    /// Tried again every `BLOCKED_RETRY` until the way is clear.
+    blocked: BTreeMap<String, String>,
+    next_blocked_retry: Option<Instant>,
+    /// What the app was last told about them.
+    blocked_banner: Option<String>,
     /// PR mode: the failed checks (their links) last sent to the coder, per
     /// ticket, so the same failure isn't sent twice.
     ci_reported: HashMap<String, String>,
@@ -531,11 +537,15 @@ const SETUP_FP_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// The `dibber.ticket` label of the services the Run button starts for the base branch.
 const APP_OWNER: &str = "run";
+/// Folder (under the worktrees dir) where the Run button runs the base branch.
+const RUN_TREE: &str = "_run";
 
 /// How often to look at clock-triggered ceremonies (daily, weekly, interval).
 const CLOCK_TICK: Duration = Duration::from_secs(60);
 /// How often a merged ticket's locked worktree is removed again.
 const STUCK_RETRY: Duration = Duration::from_secs(30);
+/// How often a merge waiting for your checkout looks again.
+const BLOCKED_RETRY: Duration = Duration::from_secs(10);
 /// How often leftover Docker resources (containers, networks, volumes, images) are swept
 /// besides at startup, for a machine that never restarts Dibber.
 const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -568,6 +578,10 @@ enum MergeStep {
     Waiting,
     /// The PR was closed without merging; the human decides.
     Closed(String),
+    /// Local mode: your checkout is in the way (edits the merge would
+    /// overwrite, another branch). The ticket waits in `merging` and Dibber
+    /// tries again by itself; nothing for an agent or a click to do.
+    Blocked(String),
 }
 
 impl Orchestrator {
@@ -617,8 +631,10 @@ impl Orchestrator {
 
     /// The Run button: start the app (and its services) on a thread that
     /// owns the server until `StopApp`. Without `ticket`, the base branch in
-    /// the main checkout, with services of its own (`dibber.ticket=run`);
-    /// with one, that ticket's worktree and services.
+    /// a checkout of its own (`_run`, reused so installed dependencies stay),
+    /// with services of its own (`dibber.ticket=run`): its setup installs
+    /// things, and your checkout is yours. With one, that ticket's worktree
+    /// and services.
     fn run_app(&mut self, ticket: Option<&str>) -> Result<()> {
         if self.app.is_some() {
             anyhow::bail!("the app is already running; stop it first");
@@ -637,7 +653,12 @@ impl Orchestrator {
                 }
                 (wt, id.to_string(), format!("{id}'s branch"))
             }
-            None => (self.cfg.repo.clone(), APP_OWNER.to_string(), project.base_branch.clone()),
+            None => {
+                let wt = self.cfg.worktrees_dir.join(RUN_TREE);
+                let commit = git::detached_worktree(&self.cfg.repo, &wt, &self.base_ref())
+                    .context("couldn't check out the base branch to run it")?;
+                (wt, APP_OWNER.to_string(), format!("{} at {commit}", project.base_branch))
+            }
         };
         let plan = services::Plan::new(&self.project_slug(), &owner, &project.services);
         // The branch's own dev container, if it defines one (a ticket's is reused).
@@ -787,6 +808,9 @@ impl Orchestrator {
                 self.check_setup();
             }
             self.retry_held_merges();
+            if self.next_blocked_retry.is_some_and(|t| Instant::now() >= t) {
+                self.retry_blocked_merges();
+            }
             if !self.paused {
                 self.schedule();
             }
@@ -804,10 +828,12 @@ impl Orchestrator {
             let setup_wait = self.onboard_next.filter(|t| *t > Instant::now()).map(|t| t - Instant::now());
             let git_wait = self.next_setup_check.map(|t| t.saturating_duration_since(Instant::now()));
             let stuck_wait = self.next_stuck_retry.map(|t| t.saturating_duration_since(Instant::now()));
+            let blocked_wait = self.next_blocked_retry.map(|t| t.saturating_duration_since(Instant::now()));
             let sweep_wait = Some(self.next_sweep.saturating_duration_since(Instant::now()));
             let waits = pr_wait
                 .into_iter()
                 .chain(stuck_wait)
+                .chain(blocked_wait)
                 .chain(sweep_wait)
                 .chain(clock_wait)
                 .chain(watch_wait)

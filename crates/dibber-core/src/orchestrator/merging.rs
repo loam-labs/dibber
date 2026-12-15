@@ -27,15 +27,6 @@ impl Orchestrator {
             }
             return;
         }
-        if !pr && self.commands_in_main_checkout() {
-            // A ceremony runs commands in the main checkout: merging now would
-            // change files under it (or fail on what it left). Merge after it.
-            if !self.deferred_merges.iter().any(|d| d == id) {
-                self.deferred_merges.push(id.to_string());
-                self.emit(Event::Info(format!("{id}: merging once the running ceremony finishes")));
-            }
-            return;
-        }
         if !pr && !self.updated.contains(id) {
             let update = if self.checks_owed(&t) {
                 // We stopped while the checks on this branch ran (the base is
@@ -82,26 +73,6 @@ impl Orchestrator {
             other => other,
         };
         self.apply_merge_step(t, step);
-    }
-
-    /// Is a ceremony with `run_command` (run in the main checkout) running?
-    pub(super) fn commands_in_main_checkout(&self) -> bool {
-        self.running
-            .keys()
-            .filter_map(|k| k.strip_prefix(CEREMONY))
-            .any(|name| self.ceremonies.get(name).is_some_and(|c| c.allow_commands))
-    }
-
-    /// Merges put off while a ceremony ran commands in the main checkout.
-    pub(super) fn retry_deferred_merges(&mut self) {
-        if self.commands_in_main_checkout() {
-            return;
-        }
-        for id in std::mem::take(&mut self.deferred_merges) {
-            if self.board.get(&id).is_some_and(|t| t.meta.status == Status::Merging) {
-                self.merge(&id);
-            }
-        }
     }
 
     /// Merge the base into the ticket's branch (in its worktree). Clean and

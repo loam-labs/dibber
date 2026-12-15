@@ -88,7 +88,15 @@ pub(super) fn pr_world_with(
         onboard: false,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
-    let mut w = World { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo,
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     w.wait("T-001", Status::MergeReview);
     (w, host, remote)
 }

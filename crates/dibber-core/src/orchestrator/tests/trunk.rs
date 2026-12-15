@@ -106,3 +106,23 @@ fn red_trunk_files_a_fix_and_holds_other_merges_until_it_lands() {
     assert!(w.repo.join("a.txt").exists() && !w.repo.join("bad.txt").exists());
     w.handle.send(Command::Shutdown);
 }
+
+#[test]
+fn a_base_that_changes_committed_files_on_install_is_a_red_trunk() {
+    let pass = if ProjectConfig::default().shell_prefix()[0] == "cmd" { "exit 0" } else { "true" };
+    let mut w = World::tweaked("drift", S::new(vec![]), |p| {
+        p.checks = vec![pass.into()];
+        // Like `npm install` rewriting a lockfile that doesn't match its manifest.
+        p.preview.setup = "echo drift>> README.md".into();
+    });
+    branch_in_merge_review(&w.repo, "T-001", "a.txt");
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    let fix = w.wait_until("T-002", "a trunk fix", |t| t.meta.trunk_fix);
+    let context = fix.section(sections::CONTEXT).unwrap();
+    assert!(context.contains("README.md") && context.contains("fresh checkout"), "{context}");
+    assert!(git::dirty_files(&w.repo, ".dibber/").unwrap().is_empty(), "your checkout is untouched");
+    w.handle.send(Command::Shutdown);
+}

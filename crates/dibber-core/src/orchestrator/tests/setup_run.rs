@@ -230,8 +230,15 @@ fn a_folder_with_files_gets_its_first_commit_and_work_starts() {
     let setup = events.iter().find_map(|e| if let Event::Setup(s) = e { Some(s) } else { None }).unwrap();
     assert!(setup.code_ready, "{:?}", setup.issues);
 
-    let mut w =
-        World { repo: repo.clone(), handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] };
+    let mut w = World {
+        repo: repo.clone(),
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
     let t = w.wait("T-001", Status::MergeReview);
     assert!(t.meta.escalation.is_none());
     let log = git::git(&repo, &["log", "--oneline"]).unwrap();
