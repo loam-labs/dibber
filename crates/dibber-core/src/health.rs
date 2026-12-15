@@ -66,6 +66,9 @@ pub struct State {
     pub model_down: bool,
     /// The repo has a dev container, but agent commands run on this machine.
     pub not_isolated: bool,
+    /// Local merges wait for edits in your checkout: it waits on you, though
+    /// there's nothing to click.
+    pub merges_wait: bool,
     /// Items you snoozed until office hours (`snooze.rs`): they still wait,
     /// but don't light the project up until they wake.
     pub snoozed: usize,
@@ -113,7 +116,7 @@ pub fn health<'a>(board: impl IntoIterator<Item = &'a Ticket>, state: State) -> 
         Light::Unbacked
     } else if stuck > 0 {
         Light::Stuck
-    } else if gates > 0 {
+    } else if gates > 0 || state.merges_wait {
         Light::WaitingOnYou
     } else if state.not_isolated && state.open {
         Light::NotIsolated
@@ -138,6 +141,9 @@ pub fn health<'a>(board: impl IntoIterator<Item = &'a Ticket>, state: State) -> 
     }
     if snoozed > 0 {
         parts.push(format!("{snoozed} snoozed"));
+    }
+    if state.merges_wait {
+        parts.push("merges wait for your checkout".into());
     }
     if parts.is_empty() {
         parts.push("nothing to do".into());
@@ -197,6 +203,10 @@ mod tests {
         let here = State { not_isolated: true, ..open };
         assert_eq!(health([&todo], here).light, Light::NotIsolated);
         assert_eq!(health([&merge], here).light, Light::WaitingOnYou, "what needs you comes first");
+        let todo_only = State { open: true, running: 1, merges_wait: true, ..Default::default() };
+        let h = health([&todo], todo_only);
+        assert_eq!(h.light, Light::WaitingOnYou, "a merge waiting for your checkout waits on you");
+        assert!(h.summary.ends_with("merges wait for your checkout"), "{}", h.summary);
     }
 
     #[test]

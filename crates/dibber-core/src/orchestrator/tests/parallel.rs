@@ -81,7 +81,18 @@ pub(super) fn parallel_world(
         onboard: false,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
-    (World { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![] }, routed)
+    (
+        World {
+            repo,
+            handle,
+            events,
+            board: HashMap::new(),
+            log: Arc::default(),
+            ceremonies: vec![],
+            merges_wait: None,
+        },
+        routed,
+    )
 }
 
 /// Coder writes `file`, reviewer approves.

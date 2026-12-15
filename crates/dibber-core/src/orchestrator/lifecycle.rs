@@ -33,6 +33,7 @@ impl Orchestrator {
             self.check_trunk(&fix);
             self.sync_trunk();
         }
+        self.requeue_checkout_escalations();
         let merging: Vec<String> = self.board.with_status(Status::Merging).map(|t| t.id().to_string()).collect();
         for id in merging {
             self.merge(&id);
