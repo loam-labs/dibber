@@ -615,6 +615,43 @@ pub fn unfinished_operation(dir: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// Take out the ignore rules in `dir`'s own files that hide `.dibber/` from
+/// git, and say which, as `.gitignore:22:.dibber/`. Dibber commits ticket work
+/// with `.dibber/` excluded, which git refuses once the folder is ignored, and
+/// an ignored board can't take new tickets: an agent that adds such a rule (to
+/// quiet a linter, say) breaks every commit. Rules from outside the checkout
+/// (your global excludes) aren't the agent's and stay.
+pub fn unhide_dibber(dir: &Path) -> Result<Vec<String>> {
+    let mut removed = vec![];
+    while let Some((source, line, rule)) = dibber_ignore_rule(dir) {
+        let path = dir.join(&source);
+        let text = std::fs::read_to_string(&path)?;
+        let kept: String =
+            text.split_inclusive('\n').enumerate().filter(|(i, _)| i + 1 != line).map(|(_, l)| l).collect();
+        if kept == text || removed.len() >= 10 {
+            bail!("couldn't take the rule {rule} out of {source}");
+        }
+        std::fs::write(&path, kept)?;
+        removed.push(rule);
+    }
+    Ok(removed)
+}
+
+/// The rule that hides `.dibber/`, if it is in a file of `dir`'s: (file, line, `file:line:pattern`).
+fn dibber_ignore_rule(dir: &Path) -> Option<(String, usize, String)> {
+    let probe = format!("{DIBBER_DIR}/tickets/T-0.md");
+    let (ignored, out, _) = git_raw(dir, &["check-ignore", "-v", "--no-index", &probe]).ok()?;
+    let rule = out.split('\t').next()?.trim();
+    let mut parts = rule.splitn(3, ':');
+    let (source, line, pattern) = (parts.next()?, parts.next()?.parse().ok()?, parts.next()?);
+    let in_checkout = !source.is_empty()
+        && !pattern.starts_with('!')
+        && !Path::new(source).is_absolute()
+        && !source.starts_with(".git/")
+        && dir.join(source).is_file();
+    (ignored && in_checkout).then(|| (source.to_string(), line, rule.to_string()))
+}
+
 /// `git merge --no-ff`. Ok(Ok(sha)) merged, Ok(Err(text)) conflicted (and aborted).
 /// A conflict only in `.dibber/` is settled by keeping this checkout's copy:
 /// the base branch owns those files.
@@ -1044,6 +1081,24 @@ mod tests {
         std::fs::write(wt.join("x.txt"), "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n").unwrap();
         git(&wt, &["add", "x.txt"]).unwrap();
         assert!(unfinished_operation(&wt).unwrap().unwrap().contains("x.txt"));
+
+        let _ = remove_worktree(&repo, &wt, "dibber/T-1");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// What wedged a demo project: the coder ignored `.dibber/` to quiet a
+    /// linter, and every commit of the ticket failed after that.
+    #[test]
+    fn an_ignore_rule_hiding_the_board_is_taken_out_before_the_commit() {
+        let (repo, wt) = repo_with_ticket_branch("unhide");
+        std::fs::write(wt.join(".gitignore"), "target/\r\n.dibber/\r\nout/\r\n").unwrap();
+        std::fs::write(wt.join("app.rs"), "fn main() {}\n").unwrap();
+        assert!(commit_work(&wt, "T-1: app").is_err(), "git refuses the commit while the board is ignored");
+
+        assert_eq!(unhide_dibber(&wt).unwrap(), vec![".gitignore:2:.dibber/".to_string()]);
+        assert_eq!(std::fs::read_to_string(wt.join(".gitignore")).unwrap(), "target/\r\nout/\r\n", "only that line");
+        assert!(commit_work(&wt, "T-1: app").unwrap());
+        assert!(unhide_dibber(&wt).unwrap().is_empty(), "nothing left to take out");
 
         let _ = remove_worktree(&repo, &wt, "dibber/T-1");
         let _ = std::fs::remove_dir_all(&repo);
