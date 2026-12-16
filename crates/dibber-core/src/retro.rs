@@ -86,7 +86,107 @@ const NOT_IN_CONTEXT: &[&str] = &["red-green"];
 pub fn report(repo: &Path, tickets: &[Ticket], since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let log = metrics::load(repo).unwrap_or_default();
     let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
-    build(&log, tickets, &runs, forecast::load_records(repo), since, now)
+    let churn = Churn::read(repo, since);
+    build(&log, tickets, &runs, forecast::load_records(repo), Some(&churn), since, now)
+}
+
+/// How much code the tickets added and removed, and the files that grew
+/// largest: agents add far more readily than they delete, so the retro
+/// keeps an eye on it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Churn {
+    /// Ticket id, lines added, lines removed, from its own commits
+    /// (`T-012: ...`), `.dibber/` left out. In id order.
+    pub tickets: Vec<(String, u64, u64)>,
+    /// The largest tracked files by line count, largest first.
+    pub largest: Vec<(String, usize)>,
+}
+
+/// Files the "largest files" list skips: lockfiles are generated, not written.
+fn generated(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.ends_with(".lock") || name.contains("-lock.") || name == "go.sum"
+}
+
+impl Churn {
+    /// Read from git: the ticket commits since `since`, and today's file sizes.
+    pub fn read(repo: &Path, since: Option<DateTime<Utc>>) -> Self {
+        let mut args = vec!["log".to_string(), "--no-merges".into(), "--numstat".into(), "--format=@@%s".into()];
+        if let Some(s) = since {
+            args.push(format!("--since={}", s.to_rfc3339()));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let log = crate::git::git(repo, &args).unwrap_or_default();
+        let mut largest: Vec<(String, usize)> = crate::git::git(repo, &["ls-files"])
+            .unwrap_or_default()
+            .lines()
+            .filter(|f| !f.starts_with(DIBBER_DIR) && !generated(f))
+            .filter_map(|f| {
+                let text = std::fs::read(repo.join(f)).ok()?;
+                let text = std::str::from_utf8(&text).ok()?;
+                Some((f.to_string(), text.lines().count()))
+            })
+            .collect();
+        largest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        largest.truncate(3);
+        Self { tickets: parse_numstat_log(&log), largest }
+    }
+}
+
+/// `git log --numstat --format=@@%s` -> lines added and removed per ticket.
+pub fn parse_numstat_log(log: &str) -> Vec<(String, u64, u64)> {
+    let mut per: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut ticket: Option<String> = None;
+    for line in log.lines() {
+        if let Some(subject) = line.strip_prefix("@@") {
+            ticket = subject
+                .split_once(": ")
+                .map(|(id, _)| id)
+                .filter(|id| id.split_once('-').is_some_and(|(p, n)| !p.is_empty() && n.parse::<u32>().is_ok()))
+                .map(str::to_string);
+            continue;
+        }
+        let (Some(id), mut cols) = (&ticket, line.split('\t')) else { continue };
+        let (Some(a), Some(d), Some(path)) = (cols.next(), cols.next(), cols.next()) else { continue };
+        if path.starts_with(DIBBER_DIR) {
+            continue;
+        }
+        let e = per.entry(id.clone()).or_default();
+        e.0 += a.parse::<u64>().unwrap_or(0); // "-" for a binary file
+        e.1 += d.parse::<u64>().unwrap_or(0);
+    }
+    per.into_iter().map(|(id, (a, d))| (id, a, d)).collect()
+}
+
+fn churn_section(c: &Churn) -> String {
+    let mut out = String::from("## Code churn\n\n");
+    if c.tickets.is_empty() {
+        out.push_str("No ticket commits in this period.\n");
+    } else {
+        let added: u64 = c.tickets.iter().map(|t| t.1).sum();
+        let removed: u64 = c.tickets.iter().map(|t| t.2).sum();
+        let ratio = if added == 0 { 0.0 } else { removed as f64 / added as f64 };
+        out.push_str(&format!(
+            "{} tickets added {added} lines and removed {removed}: {:.0} removed per 100 added.\n",
+            c.tickets.len(),
+            ratio * 100.0
+        ));
+        let shrank: Vec<&str> = c.tickets.iter().filter(|t| t.2 > t.1).map(|t| t.0.as_str()).collect();
+        if shrank.is_empty() {
+            out.push_str("No ticket left the code smaller. Is anything ready to go: dead code, duplication, a file that grew too big?\n");
+        } else {
+            out.push_str(&format!("Tickets that left the code smaller: {}.\n", shrank.join(", ")));
+        }
+        let mut top: Vec<&(String, u64, u64)> = c.tickets.iter().collect();
+        top.sort_by_key(|t| std::cmp::Reverse(t.1));
+        let top: Vec<String> = top.iter().take(3).map(|t| format!("{} +{} -{}", t.0, t.1, t.2)).collect();
+        out.push_str(&format!("Most added: {}.\n", top.join(", ")));
+    }
+    if !c.largest.is_empty() {
+        let files: Vec<String> = c.largest.iter().map(|(f, n)| format!("`{f}` {n} lines")).collect();
+        out.push_str(&format!("Largest files now: {}.\n", files.join(", ")));
+    }
+    out
 }
 
 /// `dibber --report <repo> [--since <date> | --since-last-retro]`: the retro's numbers for a
@@ -316,10 +416,15 @@ pub fn build(
     tickets: &[Ticket],
     runs: &[Run],
     records: Vec<Record>,
+    churn: Option<&Churn>,
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> String {
-    truncate(&sections(log, tickets, runs, records, since, now).join("\n\n"), MAX_REPORT)
+    let mut parts = sections(log, tickets, runs, records, since, now);
+    if let Some(c) = churn {
+        parts.push(churn_section(c));
+    }
+    truncate(&parts.join("\n\n"), MAX_REPORT)
 }
 
 /// The report's sections, in order.
@@ -963,7 +1068,7 @@ mod tests {
         let mut fired = Run { role: "coder".into(), outcome: "submit_for_review".into(), turns: 12, ..Run::default() };
         fired.harness.insert("budget".into(), 2);
         let runs = vec![fired, Run { role: "reviewer".into(), outcome: "approve".into(), turns: 6, ..Run::default() }];
-        let report = build(&log, &[t1, t2], &runs, vec![], None, at(100));
+        let report = build(&log, &[t1, t2], &runs, vec![], None, None, at(100));
 
         assert!(report.contains("first retro"), "{report}");
         assert!(report.contains("| S | 1 |"), "{report}");
@@ -977,7 +1082,7 @@ mod tests {
         assert!(report.contains("| coder | 1 | submit_for_review 1 | 12 |"), "{report}");
 
         // A later retro only looks at what happened since.
-        let later = build(&log, &[], &[], vec![], Some(at(95)), at(100));
+        let later = build(&log, &[], &[], vec![], None, Some(at(95)), at(100));
         assert!(
             later.contains("No tasks finished")
                 && later.contains("No reviews")
@@ -1082,5 +1187,21 @@ mod tests {
 
         hist.retain(|k, _| k == "T-010");
         assert!(calibrate(&hist, &cfg).is_empty(), "too little history");
+    }
+
+    #[test]
+    fn churn_counts_ticket_commits_and_skips_dibber_files() {
+        let log = "@@T-002: Shrink the parser\n3\t40\tsrc/parse.js\n\n\
+                   @@dibber: T-002 merging -> done\n5\t1\t.dibber/tickets/T-002.md\n\n\
+                   @@T-001: Add login\n120\t2\tsrc/login.js\n10\t0\t.dibber/x.md\n-\t-\tlogo.png\n\n\
+                   @@Merge pull request #4\n9\t9\tsrc/other.js\n";
+        let t = parse_numstat_log(log);
+        assert_eq!(t, [("T-001".to_string(), 120, 2), ("T-002".to_string(), 3, 40)]);
+        let c = Churn { tickets: t, largest: vec![("src/login.js".into(), 400)] };
+        let text = churn_section(&c);
+        assert!(text.contains("2 tickets added 123 lines and removed 42: 34 removed per 100 added."), "{text}");
+        assert!(text.contains("left the code smaller: T-002."), "{text}");
+        assert!(text.contains("`src/login.js` 400 lines"), "{text}");
+        assert!(generated("web/package-lock.json") && generated("Cargo.lock") && !generated("src/lock.rs"));
     }
 }

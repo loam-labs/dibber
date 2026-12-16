@@ -50,6 +50,9 @@ whether it is.
 - **Maintainability:** clear names, focused scope, fits the codebase's existing
   patterns. Reuse an existing helper where it clearly helps, but don't rewrite
   the coder's style into yours.
+- **Could it be smaller?** Code the change made unused but left behind, or a
+  copy of logic that already exists elsewhere, is blocking: point at both
+  places. Anything else that could be simpler is a non-blocking suggestion.
 
 ## Budget
 You have a limited number of turns, and a review is not QA. Verify by hand only

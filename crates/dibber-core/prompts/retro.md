@@ -22,7 +22,11 @@ Look for:
    too coarse, unclear spec, or a missing check or tool.
 4. **Things you sent back after the reviewer approved them**: what the review
    didn't look at.
-5. **Harness components that don't pay for themselves.** One that never fires,
+5. **Code that only grows.** "Code churn" shows lines added against lines
+   removed, and the largest files. Almost nothing removed, or one file taking
+   most of the growth, means the coder isn't cleaning up after itself: say so,
+   and point at what could go.
+6. **Harness components that don't pay for themselves.** One that never fires,
    or fires and the run fails anyway, may be dead weight or set wrong; one that
    fires in most runs may point at a prompt problem upstream.
 
@@ -41,6 +45,13 @@ The levers you can propose (be exact: the file, the key, the text):
 - How tickets are written: say what the refiner should do differently.
 
 Rules for this ceremony:
+- **The product is the code.** Never propose tickets that edit Dibber's own
+  files under `.dibber/` such as context.md, tickets, retros or the archive.
+  A lesson goes in `AGENTS.md`, and a setting in `.dibber/project.toml` is
+  named as a setting. Don't write numbers that go stale, such as test counts
+  or dates, into `AGENTS.md`.
+- **No duplicates.** Check the board and `.dibber/archive/index.md` first. If
+  an open or recent ticket already covers a change, point at it instead.
 - **One change per proposal**, small enough to try before the next retro.
   `user_story` says who on the team benefits ("As the coder..."). `bdd` says
   how the next retro will tell whether it worked, in terms of these numbers

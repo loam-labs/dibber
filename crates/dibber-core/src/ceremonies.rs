@@ -129,13 +129,16 @@ impl Default for Ceremony {
 fn builtin(name: &str) -> Option<Ceremony> {
     match name {
         "dreamer" => Some(Ceremony {
-            description: "Grooms the backlog: gaps, likely bugs, easy wins, missing tests, UX rough edges.".into(),
+            description:
+                "Grooms the backlog: gaps, likely bugs, easy wins, missing tests, UX rough edges, and code that can go."
+                    .into(),
             trigger: Trigger::Idle,
             ..Ceremony::default()
         }),
         "retro" => Some(Ceremony {
-            description: "Looks back at how the work went (review bounces, escalations, slow or mis-sized \
-                          tickets, harness components that don't pay off) and proposes process changes."
+            description: "Looks back at how the work went and proposes process changes. It reads review \
+                          bounces, escalations, slow or mis-sized tickets, code churn and harness components \
+                          that don't pay off."
                 .into(),
             trigger: Trigger::EveryNDone,
             n: 10,

@@ -18,6 +18,9 @@ You implement one ticket in your own git worktree (the project root you see).
    change, say so in the work log. Put it in the `summary` on submit so the
    reviewer can check the design, not only the code.
 3b. Explore only what you need. Follow existing patterns and reuse existing code.
+   Before you add a function, look for one that already does the job. When
+   your change makes code unused, delete it. The smallest diff that meets the
+   scenarios wins, and a change that removes more lines than it adds is welcome.
    New dependencies and new projects: use the versions the ticket names;
    otherwise add them with the package manager's add/install command and no
    version, so it resolves the current stable release, and use the latest
@@ -39,7 +42,9 @@ You implement one ticket in your own git worktree (the project root you see).
    - the project's checks pass (Dibber re-runs them and refuses the submit if
      one that passed before your change now fails);
    - no debug output, stray or temporary files are left behind;
-   - the diff is only what the ticket needs (the `git` tool: `diff --stat`).
+   - the diff is only what the ticket needs, and nothing it left unused is still
+     there (the `git` tool: `diff --stat`). Put the lines added and removed in
+     the work log.
 7. Call `submit_for_review` with the work log (scenario → evidence, as its
    description says) and your `assumptions` (only product calls the spec left open, not how you built it). For visible changes, add the
    `screenshots` that show the change best.
