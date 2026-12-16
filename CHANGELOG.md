@@ -22,6 +22,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Changed
 
+- Shorter, plainer copy across the app, the README and the guides. Settings
+  sections, roles and list pages no longer have explanatory subtitles, and
+  buttons say what they do without arrows. "Trunk is red" now reads "Checks
+  fail on the base branch".
 - A release is now the exact files of the release candidate you tested,
   renamed, not a rebuild. Dibber shows the version you downloaded, with its
   build number and commit under it in Settings > Updates.

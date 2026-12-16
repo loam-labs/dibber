@@ -205,7 +205,7 @@ impl Orchestrator {
                 if !self.warned_branch {
                     self.warned_branch = true;
                     self.emit(Event::Error(format!(
-                        "Main checkout is on '{b}', not '{}': ticket changes are saved but not committed.",
+                        "Your checkout is on '{b}', not '{}'. Ticket changes are saved but not committed.",
                         self.cfg.project.base_branch
                     )));
                 }

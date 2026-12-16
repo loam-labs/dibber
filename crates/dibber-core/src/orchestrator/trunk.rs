@@ -34,7 +34,7 @@ impl Orchestrator {
         if now.is_none() {
             self.held.clear();
             self.trunk_retry = true;
-            self.emit(Event::Info("The base branch passes its checks again; merges resume.".into()));
+            self.emit(Event::Info("The base branch passes its checks again. Merges resume.".into()));
         }
         self.trunk_banner = now.clone();
         self.emit(Event::Trunk(now));
@@ -141,7 +141,7 @@ impl Orchestrator {
         let from = t.meta.status;
         if !matches!(from, Status::Todo | Status::Backlog) || self.running.contains_key(fix) {
             self.emit(Event::Info(format!(
-                "The base branch passes its checks again ({commit}), but {fix} is already under way: merges wait until it lands or you dismiss it."
+                "The base branch passes its checks again at {commit}, but {fix} is already under way. Merges wait until it lands or you dismiss it."
             )));
             return Ok(());
         }
@@ -175,7 +175,7 @@ impl Orchestrator {
             );
         }
         let id = self.board.next_id(Kind::Task);
-        let mut t = Ticket::new(&id, format!("Trunk is red after merging {after}"), Kind::Task, Status::Todo);
+        let mut t = Ticket::new(&id, format!("Checks fail on the base branch after {after}"), Kind::Task, Status::Todo);
         t.meta.trunk_fix = true;
         t.meta.size = Some(crate::ticket::Size::S);
         // Top of To do: a manual rank beats every score, and agents take To do tickets as they are.
@@ -218,7 +218,7 @@ impl Orchestrator {
         }
         self.save(t, None, "dibber", None)?;
         self.emit(Event::Info(format!(
-            "Trunk is red after {after}: {id} is at the top of To do, and merges wait for it."
+            "Checks fail on the base branch after {after}. {id} is at the top of To do, and merges wait for it."
         )));
         if setup && let Err(e) = self.start_onboarding(onboarding::Why::Broken) {
             self.emit(Event::Info(format!("Couldn't start the setup run for the red trunk: {e:#}")));

@@ -105,7 +105,7 @@ fn after_the_walking_skeleton_a_passing_setup_applies_by_itself() {
     );
     let card = w.wait("T-002", Status::Done);
     assert!(
-        card.section(sections::SUMMARY).unwrap().contains("Applied by itself"),
+        card.section(sections::SUMMARY).unwrap().contains("Applied automatically"),
         "{:?}",
         card.section(sections::SUMMARY)
     );

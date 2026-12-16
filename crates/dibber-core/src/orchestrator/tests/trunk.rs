@@ -46,7 +46,7 @@ fn a_restart_rechecks_trunk_for_a_fix_that_merged_unverified() {
         |p| p.checks = vec![check],
         |repo| {
             let mut board = Board::load(repo).unwrap();
-            let mut fix = Ticket::new("T-001", "Trunk is red after merging T-000", Kind::Task, Status::Done);
+            let mut fix = Ticket::new("T-001", "Checks fail on the base branch after T-000", Kind::Task, Status::Done);
             fix.meta.trunk_fix = true;
             fix.meta.checks_owed = Some(TRUNK.into());
             board.save(fix).unwrap();
@@ -79,7 +79,7 @@ fn red_trunk_files_a_fix_and_holds_other_merges_until_it_lands() {
     w.human("T-001", HumanAction::ApproveMerge);
     w.wait("T-001", Status::Done);
     let fix = w.wait_until("T-003", "filed", |t| t.meta.trunk_fix);
-    assert_eq!(fix.meta.title, "Trunk is red after merging T-001");
+    assert_eq!(fix.meta.title, "Checks fail on the base branch after T-001");
     assert_eq!(fix.meta.kind, Kind::Task);
     let p = fix.meta.priority.clone().unwrap();
     assert_eq!((p.rank_override, p.class), (Some(0), Some(PriorityClass::Bug)), "first in To do, a bug");

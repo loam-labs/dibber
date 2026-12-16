@@ -162,7 +162,6 @@ impl Workspace {
                     .small()
                     .w_full()
                     .label("Open a folder…")
-                    .tooltip("A project you already have on this computer")
                     .on_click(cx.listener(|this, _, _, cx| this.pick_project_folder(cx))),
             )
             .child(div().t_tertiary().text_color(c.fg2).child("or start a new one"))
@@ -205,11 +204,8 @@ impl Workspace {
     /// steps. Hidden when everything is set up.
     pub(super) fn render_setup(&self, s: &Session, c: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
         let setup = s.setup.as_ref().filter(|x| !x.issues.is_empty())?;
-        let headline = if setup.code_ready {
-            "Finished work isn't backed up yet"
-        } else {
-            "Code work is waiting on git setup. Refining still runs."
-        };
+        let headline =
+            if setup.code_ready { "Finished work isn't backed up yet" } else { "Coding waits until git is set up" };
         let first = setup.issues.first().map(|i| i.problem.clone()).unwrap_or_default();
         let open = self.setup_open;
         let mut card = v_flex()
@@ -249,7 +245,6 @@ impl Workspace {
                     v_flex().gap(px(space::XS)).child(div().t_strong().child(issue.problem.clone())).child(steps),
                 );
             }
-            card = card.child(div().t_tertiary().text_color(c.fg3).child("Dibber checks again every minute."));
         }
         Some(card.into_any_element())
     }
@@ -320,7 +315,7 @@ impl Workspace {
             .border_1()
             .border_color(c.needs_you)
             .child(div().t_tertiary().text_color(c.needs_you).child("CHOOSE A MODEL"))
-            .child(div().child("Pick a model to get started. Agents need one that can call tools."));
+            .child(div().child("Agents need a model that can call tools."));
         // Until the first look ends, the card has the same lines as "none
         // found", so the board below doesn't jump when the answer comes.
         let looking = vec![];
@@ -333,8 +328,7 @@ impl Workspace {
             card = card
                 .child(div().t_tertiary().text_color(c.fg2).child(format!("{} at {}", server.kind, server.base_url)));
             if server.models.is_empty() {
-                card =
-                    card.child(div().text_color(c.fg2).child("It has no models yet. Download one, then look again."));
+                card = card.child(div().text_color(c.fg2).child("It has no models yet. Download one to continue."));
             }
             for (i, m) in server.models.iter().enumerate() {
                 let tools = match m.tools {
@@ -366,11 +360,9 @@ impl Workspace {
             } else {
                 format!("No model server found at {}.", tried.join(", "))
             };
-            card = card
-                .child(div().child(status))
-                .child(div().text_color(c.fg2).child(
-                    "Install Ollama, LM Studio or llama.cpp and start it, or add any OpenAI-compatible server in Settings. Dibber keeps looking.",
-            ));
+            card = card.child(div().child(status)).child(
+                div().text_color(c.fg2).child("Start Ollama, LM Studio or llama.cpp, or add a server in Settings."),
+            );
         }
         card.child(h_flex().gap_2().child(Button::new("open-settings").small().label("Open Settings").on_click(
             cx.listener(|this, _, window, cx| {
@@ -396,7 +388,6 @@ impl Workspace {
                 .border_color(c.broken)
                 .child(div().t_tertiary().text_color(c.broken).child("WAITING ON THE MODEL SERVER"))
                 .child(div().child(down.message.clone()))
-                .child(div().t_tertiary().text_color(c.fg2).child("Dibber looks again every minute."))
                 .into_any_element(),
         )
     }
@@ -414,7 +405,7 @@ impl Workspace {
                 .t_tertiary()
                 .text_color(c.fg2)
                 .truncate()
-                .child("Agents run commands on this computer for now: the dev container didn't start. Dibber retries it on every run.")
+                .child("The dev container didn't start, so agents run commands on this computer.")
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(format!("Why: {}", tail(&why, 600))).build(window, cx)
                 })
@@ -434,7 +425,7 @@ impl Workspace {
                 .rounded_md()
                 .border_1()
                 .border_color(c.broken)
-                .child(div().t_tertiary().text_color(c.broken).child("TRUNK IS RED"))
+                .child(div().t_tertiary().text_color(c.broken).child("BASE BRANCH CHECKS FAIL"))
                 .child(div().child(format!("{}: merges wait for {}.", red.title, red.fix)))
                 .into_any_element(),
         )
@@ -470,9 +461,9 @@ impl Workspace {
         let (status, color) = match s.run_state() {
             RunState::Running if working == 1 => ("1 agent working".to_string(), c.working),
             RunState::Running if working > 0 => (format!("{working} agents working"), c.working),
-            RunState::Running => ("Running, nothing to do right now".to_string(), c.fg3),
-            RunState::Draining => (format!("Pausing: {working} finishing"), c.working),
-            RunState::Paused => ("Paused: agents start nothing new".to_string(), c.fg3),
+            RunState::Running => ("Idle".to_string(), c.fg3),
+            RunState::Draining => (format!("Pausing after {working} finish"), c.working),
+            RunState::Paused => ("Paused".to_string(), c.fg3),
         };
         let send = |cmds: &'static [fn() -> Command]| {
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
@@ -489,18 +480,18 @@ impl Workspace {
                 .small()
                 .ghost()
                 .label("Pause")
-                .tooltip("Finish work in flight, start nothing new")
+                .tooltip("Let running work finish, then stop")
                 .on_click(send(&[|| Command::SetPaused(true)])),
             RunState::Draining => Button::new("stop-now")
                 .small()
                 .ghost()
                 .label("Stop now")
-                .tooltip("Don't wait: cancel running agents, requeue their tickets")
+                .tooltip("Cancel running agents and requeue their tickets")
                 .on_click(send(&[|| Command::StopNow])),
             RunState::Paused => Button::new("resume")
                 .small()
                 .label("Resume")
-                .tooltip("Reload models, settings and tickets from disk, then continue")
+                .tooltip("Reload settings and tickets, then carry on")
                 .on_click(send(&[|| Command::ReloadConfig, || Command::SetPaused(false)])),
         };
         let tab = |view: View, label: &'static str, tip: &'static str| {
@@ -572,13 +563,13 @@ impl Workspace {
                     .flex_none()
                     .gap(px(space::HAIR))
                     .child(tab(View::Board, "Board", "Ctrl+B"))
-                    .child(tab(View::Forecast, "Forecast", "When will things ship? (Ctrl+Shift+F)"))
-                    .child(tab(View::Ceremonies, "Ceremonies", "Retro, dreamer and docs gardener")),
+                    .child(tab(View::Forecast, "Forecast", "Ctrl+Shift+F"))
+                    .child(tab(View::Ceremonies, "Ceremonies", "Scheduled agents")),
             )
             .child(run)
             .child(self.render_run_controls(s, None, cx))
             .child({
-                let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ask about the project · Ctrl+J");
+                let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ctrl+J");
                 let b = if self.show_ask { b.selected(true) } else { b };
                 b.on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx)))
             })
@@ -587,7 +578,7 @@ impl Workspace {
                     .small()
                     .primary()
                     .label("New request")
-                    .tooltip("Describe what you want · Ctrl+N")
+                    .tooltip("Ctrl+N")
                     .on_click(cx.listener(|this, _, window, cx| this.run_cmd(palette::Cmd::NewRequest, window, cx))),
             )
             .into_any_element()

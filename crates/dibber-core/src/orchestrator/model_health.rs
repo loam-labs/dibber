@@ -93,7 +93,7 @@ impl Orchestrator {
                 if self.model_down.take().is_some() {
                     self.model_server = None;
                     self.emit(Event::ModelServer(None));
-                    self.emit(Event::Info("The model server is back; agents resume.".into()));
+                    self.emit(Event::Info("The model server is back. Agents resume.".into()));
                     self.run_queued();
                 }
             }

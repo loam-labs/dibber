@@ -10,11 +10,11 @@ No model is set up yet. Agents can't start without one.
 1. Start a model server: Ollama, LM Studio or llama.cpp. Dibber looks on
    `localhost:11434`, `localhost:1234` and `localhost:8080`.
 2. Make sure it has a model that can call tools. Models marked `no tools`
-   can't be picked. `tools unknown` means the server did not say, so try it.
+   can't be picked. `tools unknown` means the server didn't say, so try it.
 3. Click the model on the card. Or open **Settings**, add your server under
    **Providers** and pick a model for each role. Click **Save**.
 
-Your server may be on another port or machine. Then add it in Settings. Any
+If your server is on another port or machine, add it in Settings. Any
 OpenAI-compatible URL works.
 
 ## "Model server down" or "Waiting on the model server"
@@ -28,16 +28,16 @@ lost.
   is set in the shell that started Dibber. Dibber stores the variable's name,
   not the key. Restart Dibber after you set it.
 
-Dibber looks again every minute, and agents carry on once the server answers.
+Agents carry on once the server answers again.
 
 ## Docker is missing, or the project says "not isolated"
 
 Your repo has a `.devcontainer/devcontainer.json`, but agents' commands are
 running on your machine. The banner gives the reason. Common ones:
 
-- **Docker isn't installed.** Install it from docker.com (on Windows,
-  `winget install Docker.DockerDesktop`, then sign out and in).
-- **Docker isn't running.** Start Docker Desktop (or the Docker service).
+- **Docker isn't installed.** Install it from docker.com. On Windows, run
+  `winget install Docker.DockerDesktop`, then sign out and back in.
+- **Docker isn't running.** Start Docker Desktop or the Docker service.
 - **Dibber can't run the definition.** `features` and Docker Compose are not
   supported yet. Use `image` or `build` in `devcontainer.json`.
 
@@ -45,7 +45,7 @@ Fix it and the next run uses the container again. Docker is optional. Without
 it, everything still works, but checks run with whatever is installed on your
 machine. If you don't want containers, remove the `devcontainer.json`.
 
-Projects with `[services]` (such as a database) also need Docker for those.
+Projects with `[services]`, such as a database, also need Docker for those.
 
 ## The system warns about an unsigned app
 
@@ -55,8 +55,8 @@ downloads come from the project's GitHub Releases page. Compare your file to
 
 **macOS** says Dibber "can't be opened" or is from an unidentified developer:
 
-1. Right-click (or Control-click) Dibber in Applications and choose **Open**,
-   then **Open** again.
+1. Control-click Dibber in Applications and choose **Open**, then **Open**
+   again.
 2. Or try to open it once, then go to **System Settings > Privacy & Security**
    and click **Open Anyway**.
 3. Or run `xattr -dr com.apple.quarantine /Applications/Dibber.app` in a
@@ -76,7 +76,8 @@ dibber-app`.
 
 The change is merged and safe. Only the ticket's working folder under
 `~/.dibber/worktrees/` was left behind, usually because a program still has a
-file in it open (an editor, a terminal, a dev server, antivirus on Windows).
+file in it open. That might be an editor, a terminal, a dev server, or
+antivirus on Windows.
 
 1. Close whatever is using that folder.
 2. Restart Dibber. It tries again on start and removes leftover folders of
@@ -97,9 +98,9 @@ setup = "npm ci"
 start = "npm run dev -- --port {port}"
 ```
 
-If you use Docker, the app must listen on `$HOST` (`0.0.0.0`) as well as
-`$PORT`, or your browser can't reach it. One app runs at a time: stop the
-other one first.
+If you use Docker, the app must listen on `$HOST`, which is `0.0.0.0`, as
+well as `$PORT`, or your browser can't reach it. Only one app runs at a time,
+so stop the other one first.
 
 ## No setup card appeared
 
@@ -108,12 +109,13 @@ empty repo has nothing to set up yet. It runs again by itself when the
 project's setup files change. You can also write `checks`, `[preview]` and
 `AGENTS.md` by hand. See [Getting started](GETTING_STARTED.md#6-tell-dibber-about-the-project).
 
-## Merges wait: "trunk is red"
+## Merges wait: "Base branch checks fail"
 
-The checks fail on the base branch itself, so merges wait for a fix. Look at
-which check fails and fix it, or let the agents file the ticket for it.
+The checks fail on the base branch itself, so merges wait for a fix. Dibber
+files a ticket for it at the top of To do. Let the agents fix it, or fix the
+failing check yourself.
 
 ## Banner about backups or commits
 
-No git, no remote, unpushed changes or `gh` not logged in. The banner lists
-the steps. It clears by itself within a minute of the fix.
+No git, no remote, unpushed changes or `gh` not signed in. The banner lists
+the steps and clears by itself within a minute of the fix.

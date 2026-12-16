@@ -32,12 +32,7 @@ use crate::updater::{self, Status, Updater};
 
 /// Roles you can pick a model for. Ceremonies without their own tier (the
 /// retro included) use the dreamer's model; the docs gardener isn't built yet.
-const ROLES: &[(Role, &str)] = &[
-    (Role::Refiner, "Turns requests into specs and asks you questions"),
-    (Role::Coder, "Writes the code"),
-    (Role::Reviewer, "Reviews the coder's work"),
-    (Role::Dreamer, "Proposes ideas; also runs the retro and other ceremonies"),
-];
+const ROLES: &[Role] = &[Role::Refiner, Role::Coder, Role::Reviewer, Role::Dreamer];
 
 /// Quick-add presets: (name, base URL, API key env var).
 const PRESETS: &[(&str, &str, &str)] = &[
@@ -229,7 +224,7 @@ impl SettingsView {
             }
             let url = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:11434/v1"));
             url.update(cx, |s, cx| s.set_value(p.base_url.clone(), window, cx));
-            let key_env = cx.new(|cx| InputState::new(window, cx).placeholder("API key env var, empty for none"));
+            let key_env = cx.new(|cx| InputState::new(window, cx).placeholder("Env var that holds the API key"));
             key_env.update(cx, |s, cx| s.set_value(p.api_key_env.clone(), window, cx));
             let max_concurrent = cx.new(|cx| InputState::new(window, cx).placeholder("no limit"));
             let n = p.max_concurrent.map(|n| n.to_string()).unwrap_or_default();
@@ -353,7 +348,7 @@ impl SettingsView {
     fn build_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selects.clear();
         self._subs.clear();
-        let mut targets: Vec<Target> = ROLES.iter().map(|(r, _)| Target::Role(*r)).collect();
+        let mut targets: Vec<Target> = ROLES.iter().map(|r| Target::Role(*r)).collect();
         targets.extend(self.draft.tiers.keys().map(|t| Target::Tier(t.clone())));
         for target in targets {
             let items = SearchableVec::new(self.choices(matches!(target, Target::Role(_))));
@@ -488,7 +483,7 @@ impl SettingsView {
 
     fn remove_provider(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.draft.models.iter().find(|(_, m)| m.provider == name).map(|(n, _)| n) {
-            self.message = Some((false, format!("Model {m} uses {name}; remove that model first.")));
+            self.message = Some((false, format!("Model {m} uses {name}. Remove that model first.")));
         } else {
             self.draft.providers.remove(name);
             self.fetched.remove(name);
@@ -552,7 +547,7 @@ impl SettingsView {
                     })),
             );
         }
-        section("Theme", "Dibber follows your system's light or dark mode unless you pick one here.", &t).child(buttons)
+        section("Theme", &t).child(buttons)
     }
 
     // -- updates ------------------------------------------------------------
@@ -681,7 +676,7 @@ impl SettingsView {
                                 .small()
                                 .primary()
                                 .label("Restart to update")
-                                .tooltip("Waits for running agents to finish first")
+                                .tooltip("Waits for running agents to finish")
                                 .on_click(act(|u, cx| u.request_restart(cx))),
                         )
                         .child(notes_link(release.url.clone())),
@@ -709,7 +704,7 @@ impl SettingsView {
         let last = last_check
             .map(|at| format!("Last checked {}.", at.with_timezone(&chrono::Local).format("%b %-d, %H:%M")))
             .unwrap_or_else(|| "Not checked yet.".into());
-        section("Updates", "", &t)
+        section("Updates", &t)
             .child(
                 h_flex()
                     .gap_2()
@@ -764,8 +759,7 @@ impl SettingsView {
             Ok(()) => {
                 self.draft = g;
                 self.dirty = false;
-                self.message =
-                    Some((true, "Saved. Open projects reload now; the next agent run uses the new models.".into()));
+                self.message = Some((true, "Saved. The next agent run uses the new models.".into()));
                 for r in &mut self.providers {
                     if let Some(p) = self.draft.providers.get(&r.name) {
                         r.key_status = key_status(&p.api_key_env);
@@ -825,7 +819,7 @@ impl SettingsView {
                 let tip = match g {
                     Gate::Always => "Always wait for you",
                     Gate::Risky => "Wait for you only when something about it is risky",
-                    Gate::Never => "Never wait: the agents' approval is enough",
+                    Gate::Never => "Never wait. The agents' approval is enough",
                 };
                 buttons = buttons.child(
                     Button::new(SharedString::from(format!("{key}-{}", g.as_str())))
@@ -874,81 +868,74 @@ impl SettingsView {
         };
         let red_green = project.tdd.red_green;
         Some(
-            section(
-                "When work waits for you",
-                "\"risky\" approves specs and merges for you unless something about them is risky: bigger than \
-                 the max size, a bug or security fix, sensitive files, tests that don't test the change or were \
-                 weakened, several review rounds, an escalation, or no checks. Why something waits is written \
-                 on its ticket, grouped as damage, blast radius, complexity and reversibility.",
-                &t,
-            )
-            .child(gate_row("Spec review", "spec_review", project.autonomy.spec_review, cx))
-            .child(gate_row("Merge review", "merge_review", project.autonomy.merge_review, cx))
-            .child({
-                let current = project.autonomy.max_size;
-                let mut buttons = h_flex().gap_1();
-                for (size, name) in [(Size::XS, "XS"), (Size::S, "S"), (Size::M, "M"), (Size::L, "L")] {
-                    buttons = buttons.child(
-                        Button::new(SharedString::from(format!("max_size-{name}")))
-                            .small()
-                            .label(name)
-                            .tooltip("The biggest ticket a loosened gate may approve for you; bigger always waits")
-                            .when(size == current, |b| b.primary())
-                            .when(size != current, |b| b.ghost())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let done = format!("Max size: {name} from now on.");
-                                this.set_project_value("autonomy", "max_size", name.into(), done, cx)
-                            })),
-                    );
-                }
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(LABEL_W)).t_secondary().child("Max size"))
-                    .child(buttons)
-            })
-            .child(number_row(
-                "Trust after",
-                "trust_after",
-                project.autonomy.trust_after,
-                [0, 5, 10, 20],
-                "Approvals in a row before Dibber offers to loosen a gate (0 = never offer)",
-                cx,
-            ))
-            .child(number_row(
-                "Spot check 1 in",
-                "audit_one_in",
-                project.autonomy.audit_one_in,
-                [0, 3, 5, 10],
-                "While a gate approves for you, one item in this many still waits for you (0 = none)",
-                cx,
-            ))
-            .child(number_row(
-                "Max diff lines",
-                "max_diff_lines",
-                project.autonomy.max_diff_lines,
-                [0, 200, 400, 800],
-                "A change of more added plus removed lines than this waits for you (0 = no limit)",
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(LABEL_W)).t_secondary().child("Red-green proof"))
-                    .child(
-                        Button::new("red-green")
-                            .small()
-                            .label(if red_green { "on" } else { "off" })
-                            .when(red_green, |b| b.primary())
-                            .when(!red_green, |b| b.ghost())
-                            .tooltip("On submit, run the checks on the old code with the new tests: they should fail")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let done = format!("Red-green proof {}.", if red_green { "off" } else { "on" });
-                                this.set_project_value("tdd", "red_green", (!red_green).into(), done, cx)
-                            })),
-                    ),
-            ),
+            section("When work waits for you", &t)
+                .child(gate_row("Spec review", "spec_review", project.autonomy.spec_review, cx))
+                .child(gate_row("Merge review", "merge_review", project.autonomy.merge_review, cx))
+                .child({
+                    let current = project.autonomy.max_size;
+                    let mut buttons = h_flex().gap_1();
+                    for (size, name) in [(Size::XS, "XS"), (Size::S, "S"), (Size::M, "M"), (Size::L, "L")] {
+                        buttons = buttons.child(
+                            Button::new(SharedString::from(format!("max_size-{name}")))
+                                .small()
+                                .label(name)
+                                .tooltip("Bigger tickets always wait for you")
+                                .when(size == current, |b| b.primary())
+                                .when(size != current, |b| b.ghost())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let done = format!("Max size: {name} from now on.");
+                                    this.set_project_value("autonomy", "max_size", name.into(), done, cx)
+                                })),
+                        );
+                    }
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(LABEL_W)).t_secondary().child("Max size"))
+                        .child(buttons)
+                })
+                .child(number_row(
+                    "Trust after",
+                    "trust_after",
+                    project.autonomy.trust_after,
+                    [0, 5, 10, 20],
+                    "Approvals in a row before Dibber offers to loosen a gate. 0 never offers",
+                    cx,
+                ))
+                .child(number_row(
+                    "Spot check 1 in",
+                    "audit_one_in",
+                    project.autonomy.audit_one_in,
+                    [0, 3, 5, 10],
+                    "While a gate approves for you, one item in this many still waits for you. 0 turns this off",
+                    cx,
+                ))
+                .child(number_row(
+                    "Max diff lines",
+                    "max_diff_lines",
+                    project.autonomy.max_diff_lines,
+                    [0, 200, 400, 800],
+                    "Bigger changes wait for you. 0 means no limit",
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(LABEL_W)).t_secondary().child("Red-green proof"))
+                        .child(
+                            Button::new("red-green")
+                                .small()
+                                .label(if red_green { "on" } else { "off" })
+                                .when(red_green, |b| b.primary())
+                                .when(!red_green, |b| b.ghost())
+                                .tooltip("Check that the new tests fail on the old code")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let done = format!("Red-green proof {}.", if red_green { "off" } else { "on" });
+                                    this.set_project_value("tdd", "red_green", (!red_green).into(), done, cx)
+                                })),
+                        ),
+                ),
         )
     }
 
@@ -970,43 +957,40 @@ impl SettingsView {
         }
         let warnings = project.parallel_warnings();
         Some(
-            section(
-                "Agents",
-                "Each agent works on its own ticket in its own worktree. Merges stay one at a time; a branch \
-                 that's behind is brought up to date and re-checked before it merges.",
-                &t,
-            )
-            .child(
-                h_flex().gap(px(space::M)).items_center().child(div().t_label().child("Agents at once")).child(buttons),
-            )
-            .children(warnings.into_iter().map(|w| div().t_tertiary().text_color(t.warning).child(w)))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("settings-ceremonies")
-                            .small()
-                            .label("Ceremonies")
-                            .tooltip("Background agents that groom the backlog on a schedule")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenCeremonies))),
-                    )
-                    .child(
-                        // `.dibber/product.md` in your own editor (made from the template if missing).
-                        Button::new("settings-product-goals")
-                            .small()
-                            .label("Product goals")
-                            .tooltip(
-                                "Open .dibber/product.md (vision, users, goals, non-goals) in your editor. Agents \
-                                 read it so the work they propose serves the product. Created from a template if \
-                                 it doesn't exist.",
-                            )
-                            .on_click(move |_, _, cx| match dibber_core::product::ensure(&repo) {
-                                Ok(path) => cx.open_with_system(&path),
-                                Err(e) => eprintln!("couldn't open product.md: {e:#}"),
-                            }),
-                    ),
-            )
-            .child(self.render_ledger(cx)),
+            section("Agents", &t)
+                .child(
+                    h_flex()
+                        .gap(px(space::M))
+                        .items_center()
+                        .child(div().t_label().child("Agents at once"))
+                        .child(buttons),
+                )
+                .children(warnings.into_iter().map(|w| div().t_tertiary().text_color(t.warning).child(w)))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("settings-ceremonies")
+                                .small()
+                                .label("Ceremonies")
+                                .tooltip("Scheduled agents that tidy the backlog")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenCeremonies))),
+                        )
+                        .child(
+                            // `.dibber/product.md` in your own editor (made from the template if missing).
+                            Button::new("settings-product-goals")
+                                .small()
+                                .label("Product goals")
+                                .tooltip(
+                                    "Open .dibber/product.md in your editor. Agents read it before proposing work.",
+                                )
+                                .on_click(move |_, _, cx| match dibber_core::product::ensure(&repo) {
+                                    Ok(path) => cx.open_with_system(&path),
+                                    Err(e) => eprintln!("couldn't open product.md: {e:#}"),
+                                }),
+                        ),
+                )
+                .child(self.render_ledger(cx)),
         )
     }
 
@@ -1169,13 +1153,7 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _, window, cx| this.add_provider(i, window, cx))),
             );
         }
-        section(
-            "Providers",
-            "OpenAI-compatible servers. The key is read from the env var you name; it is never written to disk.",
-            &t,
-        )
-        .child(rows)
-        .child(presets)
+        section("Providers", &t).child(rows).child(presets)
     }
 
     fn render_roles(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1183,17 +1161,13 @@ impl SettingsView {
         let project = self.project.as_ref().map(|(_, p)| p);
         let mut rows = v_flex().gap_2();
         let mut overridden = vec![];
-        for (role, about) in ROLES {
+        for role in ROLES {
             let Some(select) = self.select_for(&Target::Role(*role)) else { continue };
             let pinned = project.and_then(|p| p.role_tier(*role)).map(str::to_string);
             let mut row = h_flex()
                 .gap_2()
-                .child(
-                    v_flex()
-                        .w(px(220.))
-                        .child(div().font_weight(FontWeight::BOLD).child(role.as_str()))
-                        .child(div().t_tertiary().text_color(t.muted_foreground).child(*about)),
-                )
+                .items_center()
+                .child(div().w(px(220.)).font_weight(FontWeight::BOLD).child(role.as_str()))
                 .child(
                     div()
                         .w(px(420.))
@@ -1203,8 +1177,8 @@ impl SettingsView {
                 overridden.push(role.as_str().to_string());
                 let model = project.and_then(|p| p.tiers.get(&tier)).or_else(|| self.draft.tiers.get(&tier));
                 let label = match model {
-                    Some(m) => format!("this project pins tier {tier} → {m}"),
-                    None => format!("this project pins tier {tier}"),
+                    Some(m) => format!("This project uses tier {tier}: {m}"),
+                    None => format!("This project uses tier {tier}"),
                 };
                 let r = role.as_str().to_string();
                 row = row.child(Tag::warning().small().child(label)).child(
@@ -1216,12 +1190,7 @@ impl SettingsView {
             }
             rows = rows.child(row);
         }
-        let mut s = section(
-            "Models per role",
-            "Pick from configured models or ones a provider listed (· new adds it). Escalated tickets use their tier instead.",
-            &t,
-        )
-        .child(rows);
+        let mut s = section("Models per role", &t).child(rows);
         if overridden.len() > 1 {
             s = s.child(
                 h_flex().child(
@@ -1247,12 +1216,7 @@ impl SettingsView {
                     .child(div().w(px(420.)).child(Select::new(&select).small().menu_max_h(px(360.)))),
             );
         }
-        section(
-            "Tiers",
-            "local is the fallback for roles with no pick; strong is where tickets go after repeated review rounds.",
-            &t,
-        )
-        .child(rows)
+        section("Tiers", &t).child(rows)
     }
 
     fn render_models(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1266,13 +1230,7 @@ impl SettingsView {
                 cx.notify();
             }));
         let mut s =
-            section(
-                "Configured models",
-                "Temperature, context window (tokens) and vision per model. Vision auto = ask the server. \
-             Set context for small local models so agents trim old tool output before it overflows.",
-                &t,
-            )
-            .child(h_flex().child(toggle).child(
+            section("Configured models", &t).child(h_flex().child(toggle).child(
                 div().t_tertiary().text_color(t.muted_foreground).child(format!("{} models", self.models.len())),
             ));
         if !self.show_models {
@@ -1347,19 +1305,16 @@ impl Page {
     }
 }
 
-/// A titled settings section: a heading, a line on what it's for, and a
-/// rule above it (after Linear's settings pages).
-pub(crate) fn section(title: &str, about: &str, t: &gpui_kit::component::Theme) -> Div {
+/// A titled settings section: a heading with a rule above it, after
+/// Linear's settings pages.
+pub(crate) fn section(title: &str, t: &gpui_kit::component::Theme) -> Div {
     v_flex()
         .gap(px(space::S))
         .pt(px(space::L))
         .pb(px(space::XL))
         .border_t_1()
         .border_color(t.border)
-        .child(div().t_heading().child(title.to_string()))
-        .when(!about.is_empty(), |d| {
-            d.child(div().pb(px(space::XS)).t_secondary().text_color(t.muted_foreground).child(about.to_string()))
-        })
+        .child(div().pb(px(space::XS)).t_heading().child(title.to_string()))
 }
 
 fn same(a: &Target, b: &Target) -> bool {

@@ -35,7 +35,7 @@ struct Target {
 
 impl Target {
     fn label(&self) -> String {
-        let side = if self.old { " (removed lines)" } else { "" };
+        let side = if self.old { " · removed lines" } else { "" };
         if self.last > self.first {
             format!("{}:{}-{}{side}", self.file, self.first, self.last)
         } else {
@@ -173,7 +173,7 @@ impl Workspace {
         let Some(r) = self.review.as_mut() else { return };
         let note = r.note.read(cx).value().trim().to_string();
         if verdict == ReviewVerdict::RequestChanges && note.is_empty() && r.drafts.is_empty() {
-            r.error = Some("Add a comment or a note saying what to change.".into());
+            r.error = Some("Add a comment or note that says what to change.".into());
             return cx.notify();
         }
         if verdict == ReviewVerdict::Comment && note.is_empty() && r.drafts.is_empty() {
@@ -244,7 +244,7 @@ impl Workspace {
             }))
             .child(div().flex_1())
             .child(tab("review-tab-overview", "Overview".into(), ReviewTab::Overview))
-            .child(tab("review-tab-files", format!("Files changed ({})", r.review.files.len()), ReviewTab::Files))
+            .child(tab("review-tab-files", format!("Files changed · {}", r.review.files.len()), ReviewTab::Files))
             .child(div().t_tertiary().child(span_pair(format!("+{added}"), c.done, format!(" −{removed}"), c.broken)));
         let body = match r.tab {
             ReviewTab::Overview => self.render_review_overview(s, t, r, c, cx),
@@ -387,8 +387,8 @@ impl Workspace {
         let (label, hue) = lane_words(plan.lane, c);
         let advice = match plan.lane {
             autonomy::Lane::Auto => "Nothing flagged. Read the summary and try the demo.",
-            autonomy::Lane::Targeted => "Look at the files below; the rest can be skimmed.",
-            autonomy::Lane::Deep => "A one-way door or risk on several fronts. Read every file.",
+            autonomy::Lane::Targeted => "Read the flagged files below and skim the rest.",
+            autonomy::Lane::Deep => "Hard to undo or risky in several ways. Read every file.",
         };
         let mut files = v_flex().gap(px(space::HAIR));
         for path in &plan.look_here {
@@ -495,7 +495,7 @@ impl Workspace {
                             .text_color(if viewed { c.fg2 } else { c.fg })
                             .when(flagged, |d| {
                                 d.tooltip(|window, cx| {
-                                    Tooltip::new("Look here: the merge's risk is in this file").build(window, cx)
+                                    Tooltip::new("The merge's risk is in this file").build(window, cx)
                                 })
                             })
                             .child(path.clone())
@@ -676,7 +676,7 @@ impl Workspace {
                         div()
                             .t_tertiary()
                             .text_color(c.fg2)
-                            .child("Hover a line and press + to comment; drag over line numbers for a range."),
+                            .child("Hover a line and press + to comment. Drag over line numbers for a range."),
                     )
                     .child(div().flex_1())
                     .child(mode),
@@ -708,7 +708,6 @@ impl Workspace {
                     .border_b_1()
                     .border_color(c.border)
                     .child(div().t_tertiary().font_weight(FontWeight::BOLD).child(path.to_string()))
-                    .child(div().t_tertiary().text_color(c.fg2).child("as on the branch, read-only"))
                     .child(div().flex_1())
                     .child(Button::new("close-code").xsmall().ghost().label("Back to the diff").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -771,7 +770,7 @@ impl Workspace {
                     .child(div().t_tertiary().text_color(c.fg2).child(pending))
                     .when(!gate, |d| {
                         d.child(div().t_tertiary().text_color(c.fg2).child(format!(
-                            "It's {}: you can comment now; approving waits until it reaches merge review.",
+                            "It's {}. You can comment now and approve once it reaches merge review.",
                             status_label(t.meta.status).to_lowercase()
                         )))
                     })

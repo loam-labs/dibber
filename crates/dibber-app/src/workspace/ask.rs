@@ -44,12 +44,7 @@ impl Workspace {
                     ),
                 );
             }
-            log = log
-                .child(div().t_secondary().text_color(c.fg2).child(
-                    "Ask anything about this project. The answer comes from its tickets, decisions, metrics, run logs \
-                     and code, with where it found it. Nothing changes unless you file what it suggests.",
-                ))
-                .child(examples);
+            log = log.child(examples);
         }
         for (i, entry) in s.chat.iter().enumerate() {
             log = log.child(
@@ -90,7 +85,7 @@ impl Workspace {
                         .child(div().t_secondary().font_weight(FontWeight::BOLD).child(req.title.clone()))
                         .child(div().t_tertiary().child(req.text.clone()))
                         .child(if filed {
-                            div().t_tertiary().text_color(c.done).child("Filed: it's in Intake.").into_any_element()
+                            div().t_tertiary().text_color(c.done).child("Filed in Intake.").into_any_element()
                         } else {
                             Button::new(SharedString::from(format!("ask-file-{i}")))
                                 .small()

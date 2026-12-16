@@ -6,20 +6,17 @@
 [![Release](https://img.shields.io/github/v/release/loam-labs/dibber?include_prereleases&sort=semver)](https://github.com/loam-labs/dibber/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The Dibber board for a sample recipe site: two agents at work, two epics in flight, and three decisions waiting on you](docs/images/board.png)
+![The Dibber board for a sample recipe site, with two agents at work, two epics in flight and three decisions waiting on you](docs/images/board.png)
 
-Drop an idea onto the board. Dibber's agents break it down into small tickets,
-write the code, run tests, review each other's diffs, and merge the work. They
-only interrupt you when a real architectural or product call needs to be made.
+Drop an idea onto the board. Dibber's agents split it into small tickets, write
+the code, run the tests, review each other's diffs and merge the work. They
+only stop to ask you when a product or architecture call comes up.
 
-It's a lightweight, local-first desktop app that connects to any
-OpenAI-compatible API, whether you're running local models on your own machine
-or calling a hosted provider. Point it at Unsloth Studio, Strata, Ollama or LM
-Studio.
+Dibber is a desktop app that talks to any OpenAI-compatible API, local or
+hosted.
 
-> **Status: early.** Dibber is not meant to be production-ready yet. Expect
-> rough edges and breaking changes. See [docs/ROADMAP.md](docs/ROADMAP.md) for
-> the vision and direction.
+> **Status: early.** Dibber isn't production-ready. Expect rough edges and
+> breaking changes. [docs/ROADMAP.md](docs/ROADMAP.md) says where it's going.
 >
 > Dibber's agents run shell commands on your machine. Read
 > [SECURITY.md](SECURITY.md) before you point it at a project.
@@ -33,14 +30,12 @@ Studio.
 not code-signed, so macOS and Windows warn you the first time you start it. See
 [how to get past that](docs/GETTING_STARTED.md#3-install-or-build-dibber).
 
-Dibber can update itself. Updates are signed, and they never install without
-your click. To try release candidates early, turn on **Include pre-releases** in
-Settings > Updates. [docs/RELEASING.md](docs/RELEASING.md) explains how releases
-are made.
+Dibber tells you when an update is out and installs it when you click. To get
+release candidates, turn on **Include pre-releases** in Settings > Updates.
 
-**Or build it:** you need [Rust](https://rustup.rs), git, and a model server such as
-[Ollama](https://ollama.com), LM Studio or llama.cpp running on this machine.
-Dibber finds it and lets you pick a model on first launch.
+**Or build it:** you need [Rust](https://rustup.rs), git, and a model server
+such as [Ollama](https://ollama.com), LM Studio or llama.cpp running on this
+machine. Dibber finds it and asks you to pick a model on first launch.
 
 ```sh
 # 1. A model that can call tools (see the Ollama library's "tools" tag)
@@ -54,63 +49,54 @@ cargo run --release -p dibber-app
 
 3. Click **+** next to **Projects** in the sidebar. Open a folder you have, or
    name a new one and click **Create**.
-4. Wait for the setup card in your Inbox: it proposes the checks, how to run
-   the app and an `AGENTS.md`. Review it and click **Apply this setup**. You can
-   also set `checks` yourself in `.dibber/project.toml`, for example
+4. Wait for the setup card in your Inbox. It proposes the checks, how to run
+   the app and an `AGENTS.md`. Look it over and click **Apply this setup**. You
+   can also set `checks` yourself in `.dibber/project.toml`, for example
    `checks = ["npm test"]`.
 5. Type a request under **New request** and click **Submit**. Watch it move
    across the board.
 
-The full walkthrough, including hosted models and GitHub PRs, is in
-[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Common questions are in
-[docs/FAQ.md](docs/FAQ.md). If something goes wrong, see
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) walks through the rest,
+including hosted models and GitHub PRs. See also [docs/FAQ.md](docs/FAQ.md) and
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Why this exists
 
-Dibber started as a sandbox to scratch an itch. I wanted to strip away heavy
-agent frameworks and build a simple orchestrator from scratch just to see
-firsthand what works, what falls apart, and how far today's local LLMs can
-actually get on real codebases without constant hand-holding.
+I wanted to skip the heavy agent frameworks, write a small orchestrator from
+scratch, and see how far today's local models get on real codebases without
+someone holding their hand.
 
-What started as a weekend experiment grew into a working app, so I'm putting it
-out there. Poke around the code, run it against your own local models, borrow
-ideas, or open an issue to tell me what broke.
+The weekend experiment turned into a working app, so here it is. Read the code,
+run it against your own models, take ideas, or open an issue to tell me what
+broke.
 
 ## Why Dibber
 
-Coding agents are good at a single task in a single chat. Real work is a
-stream of requests across several projects, and the hard part is keeping track:
-what is in progress, what broke, what is waiting on you, when it will ship.
+Coding agents are good at one task in one chat. Real work is a stream of
+requests across several projects, and the hard part is keeping track: what's in
+progress, what broke, what's waiting on you, and when it will ship.
 
-Dibber puts the agile process on rails so you don't have to:
+Dibber runs every request through the same steps: refine, spec, code, review,
+merge. One Inbox lists everything waiting on you across all your projects, most
+urgent first.
 
-- **You decide, agents do.** Every request goes through the same steps:
-  refine → spec → code → review → merge.
-- **Your attention goes where it matters.** One Inbox across all your projects
-  lists what waits on you, most urgent first. With the autonomy dial, safe
-  small changes go through without you; risky ones wait.
-- **Evidence, not claims.** Agents run your project's checks before and after
-  every change. They can't hand over work that broke a check that used to pass.
-  A red-green proof shows the new tests really test the change. Before/after
-  screenshots show what changed on screen.
-- **Plain files, your git.** Tickets are Markdown files in `<repo>/.dibber/`,
-  committed to your repo. Each agent works in its own git worktree, so your
-  checkout stays untouched.
-- **A loop you can read.** The agent loop is plain sequential Rust you can read
-  in one sitting. No framework, no hidden service.
+Agents run your project's checks before and after every change, and can't hand
+over work that breaks a check that used to pass. Tickets are Markdown files in
+`<repo>/.dibber/`, committed to your repo. Each agent works in its own git
+worktree, so your checkout stays untouched. The agent loop is plain sequential
+Rust you can read in one sitting.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    you(["<b>You</b><br/>write a request"])
-    refiner["<b>Refiner</b><br/>spec and<br/>small tickets"]
-    coder["<b>Coder</b><br/>own worktree,<br/>runs your checks"]
-    reviewer["<b>Reviewer</b><br/>reads the diff<br/>like a PR"]
-    land["<b>Merge</b><br/>local or GitHub PR,<br/>checked again"]
-    accept(["<b>You</b><br/>accept the<br/>finished request"])
-    needs(["<b>Needs human</b><br/>one decision,<br/>a few options"])
+    you(["You"])
+    refiner["Refiner"]
+    coder["Coder"]
+    reviewer["Reviewer"]
+    land["Merge"]
+    accept(["You accept"])
+    needs(["Needs human"])
 
     you --> refiner
     refiner -->|"spec approved"| coder
@@ -126,43 +112,42 @@ flowchart LR
     class refiner,coder,reviewer agent
 ```
 
-Two approvals are yours: the spec and the merge. The autonomy dial can approve
-small, safe ones for you, and everything else waits in your Inbox.
+You approve two things: the spec and the merge. The autonomy dial can approve
+small, safe ones for you. Everything else waits in your Inbox.
 
-When an agent hits a decision it can't make (unclear intent, something
-irreversible) it moves the ticket to **Needs human** with a summary, the one
-decision, and 1–4 options, the recommended one first. You click one, or chat
-with the agent to unblock it.
+When an agent hits a call it can't make, such as unclear intent or something
+irreversible, it moves the ticket to **Needs human**. You get a summary, the
+decision, and up to four options with the recommended one first. Click one, or
+chat with the agent.
 
 ## Features
 
-- **Bring your own model.** Any OpenAI-compatible server: Ollama, LM Studio,
-  llama.cpp, vLLM, OpenRouter, OpenAI and others. Pick a model per role, and a
-  stronger tier for tickets that bounce in review.
-- **Many projects, one board each.** Any folder works. Dibber sets up git for
-  you if it isn't there yet, and proposes the project's checks, how to run it
-  and an `AGENTS.md` as one card you approve.
-- **Autonomy dial.** For spec and merge approval, choose `always`, `risky` or
-  `never`. "Risky" means big tickets, bugs or security fixes, changes to
-  dependencies, migrations, auth or CI, many review rounds, or missing tests.
-- **Inbox and forecasts.** Everything waiting on you in one list, OS
-  notifications, a "since you last looked" digest, and Monte Carlo forecasts
-  (P50/P85) from your own history.
-- **Parallel agents.** Up to 4 at once, each in its own worktree. Merges are
-  re-checked so two clean changes can't quietly break each other.
+- **Any OpenAI-compatible server.** Ollama, LM Studio, llama.cpp, vLLM,
+  OpenRouter, OpenAI and others. Pick a model per role, and a stronger one for
+  tickets that keep bouncing in review.
+- **Any folder.** Dibber sets up git if needed, then proposes the project's
+  checks, how to run it and an `AGENTS.md` on one card.
+- **Autonomy dial.** Spec and merge approval can be `always`, `risky` or
+  `never`. Risky means big tickets, bug or security fixes, dependency changes,
+  migrations, auth or CI, many review rounds, or missing tests.
+- **Proof the tests work.** The new tests have to fail on the old code and pass
+  on the new code. Before and after screenshots show what changed on screen.
+- **Inbox and forecasts.** OS notifications, a digest of what happened since you
+  last looked, and Monte Carlo forecasts built from your own history.
+- **Parallel agents.** Up to 4 at once. Each merge is checked again, so two
+  clean changes can't break each other.
 - **Browser checks.** Agents open your app in headless Chrome or Edge, click
-  through it, read console errors and take before/after screenshots for the
-  ticket and the PR.
-- **GitHub PRs.** With a GitHub remote and `gh` logged in, merges become PRs.
+  through it, read console errors and take screenshots for the ticket and PR.
+- **GitHub PRs.** With a GitHub remote and `gh` signed in, merges become PRs.
   Dibber watches them and sends conflicts back to the coder.
-- **Dev containers.** Repos with a dev container run each ticket's commands in
-  Docker when it is there.
-- **Ceremonies.** Optional scheduled agents, off by default: a *dreamer* that
-  proposes new work, and a *retro* that proposes changes to the process.
-- **Customizable.** Agents follow your repo's `AGENTS.md` and Agent Skills in
-  `.agents/skills/`. Role prompts, ceremonies and settings are Markdown and
-  TOML files in `.dibber/`. Agents can also search the web with no API key.
-- **Ask and review.** Press Ctrl+K to ask about a project. Read a ticket's diff
+- **Dev containers.** If your repo has one and Docker is running, each ticket's
+  commands run inside it.
+- **Ceremonies.** Scheduled agents, off by default. A *dreamer* proposes new
+  work and a *retro* proposes process changes.
+- **Your files.** Agents follow your repo's `AGENTS.md` and the Agent Skills in
+  `.agents/skills/`. Role prompts, ceremonies and settings are Markdown and TOML
+  files in `.dibber/`. Agents can search the web without an API key.
+- **Ask and review.** Press Ctrl+J to ask about a project. Read a ticket's diff
   like a PR and comment on lines before you merge.
 
 ## Repository layout
@@ -170,10 +155,10 @@ with the agent to unblock it.
 | Path | What's there |
 | --- | --- |
 | `crates/dibber-core` | All the logic: workflow rails, agent loop, tools, orchestrator, git. No GUI, tested headless. Reading order in `src/lib.rs`. |
-| `crates/dibber-app` | The desktop UI (gpui-kit). Builds the `dibber` binary. |
+| `crates/dibber-app` | The desktop UI, built on gpui-kit. Builds the `dibber` binary. |
 | `crates/dibber-egress` | The small proxy that limits what a ticket's container can reach. |
 | `crates/dibber-sign` | Signs release checksums for the in-app updater. |
-| `crates/dibber-core/prompts` | Built-in role prompts and skills (override them per project). |
+| `crates/dibber-core/prompts` | Built-in role prompts and skills. Projects can override them. |
 | `docs/ROADMAP.md` | Vision, principles and direction. |
 
 ## Contributing
