@@ -12,6 +12,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Finished tickets leave the board a week after they are done and move to
   `.dibber/archive/`, with one line each in `archive/index.md`. The Done lane
   shows the newest ten, and you can restore an archived ticket.
+- Agents are asked to reuse and delete code, not only add it. The dreamer
+  can propose Simplify tickets, and the retro reports lines added and
+  removed.
 
 ### Changed
 
