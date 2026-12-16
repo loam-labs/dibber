@@ -132,8 +132,7 @@ impl Workspace {
                                     cx.notify();
                                 })),
                         )
-                    })
-                    .child(self.dismiss_button(cx)),
+                    }),
             )
     }
 
@@ -209,8 +208,7 @@ impl Workspace {
                                             let note = this.reply_text(cx);
                                             this.act(HumanAction::ResolveEscalation { choice: None, note }, window, cx)
                                         },
-                                    )))
-                                    .child(self.dismiss_button(cx)),
+                                    ))),
                             );
                     }
                 }
@@ -227,19 +225,14 @@ impl Workspace {
                                 .child("The refiner has questions. They are in the Conversation below."),
                         )
                         .child(Textarea::new(&self.reply))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(Button::new("answer").primary().label("Send answer").on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        let text = this.reply_text(cx);
-                                        if !text.is_empty() {
-                                            this.act(HumanAction::Answer { text }, window, cx)
-                                        }
-                                    },
-                                )))
-                                .child(self.dismiss_button(cx)),
-                        );
+                        .child(h_flex().gap_2().child(Button::new("answer").primary().label("Send answer").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                let text = this.reply_text(cx);
+                                if !text.is_empty() {
+                                    this.act(HumanAction::Answer { text }, window, cx)
+                                }
+                            }),
+                        )));
                 }
                 Status::SpecReview => {
                     // An empty proposal closes the request: say so on the button.
@@ -258,17 +251,14 @@ impl Workspace {
                             cx.listener(|this, _, window, cx| this.act(HumanAction::ApproveSpec, window, cx)),
                         ))
                         .child(Textarea::new(&self.reply))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(Button::new("reject-spec").label("Send back with feedback").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let comment = this.reply_text(cx);
-                                        this.act(HumanAction::RejectSpec { comment }, window, cx)
-                                    }),
-                                ))
-                                .child(self.dismiss_button(cx)),
-                        );
+                        .child(h_flex().gap_2().child(
+                            Button::new("reject-spec").label("Send back with feedback").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    let comment = this.reply_text(cx);
+                                    this.act(HumanAction::RejectSpec { comment }, window, cx)
+                                },
+                            )),
+                        ));
                 }
                 Status::MergeReview => {
                     actions = actions
@@ -336,14 +326,12 @@ impl Workspace {
                         ),
                         (None, None) => ("Promote", "Move it onto the board as work"),
                     };
-                    actions = actions.child(
-                        h_flex()
-                            .gap_2()
-                            .child(Button::new("promote").primary().label(label).tooltip(tip).on_click(
+                    actions =
+                        actions.child(h_flex().gap_2().child(
+                            Button::new("promote").primary().label(label).tooltip(tip).on_click(
                                 cx.listener(|this, _, window, cx| this.act(HumanAction::Promote, window, cx)),
-                            ))
-                            .child(self.dismiss_button(cx)),
-                    );
+                            ),
+                        ));
                 }
                 Status::Acceptance => {
                     let ask = match t.meta.demo.as_ref() {
@@ -388,9 +376,6 @@ impl Workspace {
                                     ))
                                 }),
                         );
-                }
-                Status::Intake | Status::Todo => {
-                    actions = actions.child(self.dismiss_button(cx));
                 }
                 _ => {}
             }
@@ -514,6 +499,21 @@ impl Workspace {
         let pinned = t.meta.priority.as_ref().is_some_and(|p| p.rank_override.is_some());
         let unpin_id = t.id().to_string();
         let restore_id = t.id().to_string();
+        let ask_again_id = t.id().to_string();
+        let is_request = t.meta.kind == Kind::Request;
+        let can_dismiss = running.is_none() && workflow::dismissable(status);
+        let open_kids: Vec<&str> = s
+            .tickets
+            .values()
+            .filter(|k| k.meta.parent.as_deref() == Some(t.id()))
+            .filter(|k| !matches!(k.meta.status, Status::Done | Status::Dismissed))
+            .map(|k| k.id())
+            .collect();
+        let dismiss_tip = if open_kids.is_empty() {
+            "Close this without doing it. Anything in the reply box becomes the reason.".to_string()
+        } else {
+            format!("Close this request and its open tickets {} without doing them.", open_kids.join(", "))
+        };
 
         // Three stacked regions with stable heights, so streaming output never
         // moves the rest of the window:
@@ -563,6 +563,40 @@ impl Workspace {
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             this.send(Command::SetRanks(vec![(unpin_id.clone(), None)]))
                                         })),
+                                )
+                            })
+                            .when(can_dismiss && is_request, |d| {
+                                d.child(
+                                    Button::new("ask-again")
+                                        .ghost()
+                                        .small()
+                                        .label("Ask again")
+                                        .tooltip(
+                                            "Dismiss this request and its open tickets, and file what you first asked \
+                                             as a new request, so the refiner writes it up from the start.",
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            this.send(Command::AskAgain { ticket: ask_again_id.clone() })
+                                        })),
+                                )
+                            })
+                            .when(can_dismiss, |d| d.child(self.dismiss_button(dismiss_tip, cx)))
+                            .when(status == Status::Dismissed && !t.meta.archived, |d| {
+                                d.child(
+                                    Button::new("reopen-ticket")
+                                        .ghost()
+                                        .small()
+                                        .label("Reopen")
+                                        .tooltip(if is_request {
+                                            "Send it back to the refiner as a new request."
+                                        } else {
+                                            "Put it back in the backlog. Its work so far is kept on its branch."
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.act(HumanAction::Reopen, window, cx)
+                                            }),
+                                        ),
                                 )
                             })
                             .when(t.meta.archived, |d| {

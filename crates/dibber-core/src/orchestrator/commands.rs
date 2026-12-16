@@ -3,6 +3,41 @@
 use super::*;
 
 impl Orchestrator {
+    // ---------------- dismissing ----------------
+
+    /// A dismissed ticket's worktree goes, but its work stays on its branch:
+    /// anything uncommitted is committed first, and the branch is kept, so
+    /// bringing the ticket back picks up where it was.
+    fn park_worktree(&mut self, id: &str) {
+        let path = self.worktree_path(id);
+        if !path.join(".git").exists() {
+            return;
+        }
+        let msg = format!("{id}: work in progress when it was dismissed\n\nAssisted-by: Dibber");
+        let result =
+            git::commit_work(&path, &msg).and_then(|_| git::remove_worktree(&self.cfg.repo, &path, "dibber/_none"));
+        if let Err(e) = result {
+            self.emit(Event::Error(format!("{id} is dismissed, but its worktree is still there: {e:#}")));
+        }
+    }
+
+    /// Dismiss a request and file what you first asked as a new one.
+    fn ask_again(&mut self, id: &str) -> Result<()> {
+        let t = self.board.get(id).cloned().context("no such ticket")?;
+        if t.meta.kind != Kind::Request {
+            anyhow::bail!("{id} is not a request");
+        }
+        let asked = t
+            .section(sections::CONVERSATION)
+            .and_then(|c| c.split("**You:**").nth(1))
+            .map(|first| first.split("\n**").next().unwrap_or(first).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| t.meta.title.clone());
+        let reason = "Dismissed to ask again from the start.".to_string();
+        self.command(Command::Human { ticket: id.to_string(), action: HumanAction::Dismiss { reason } })?;
+        self.command(Command::NewRequest { title: t.meta.title.clone(), text: asked })
+    }
+
     // ---------------- commands from the UI ----------------
 
     pub(super) fn command(&mut self, c: Command) -> Result<()> {
@@ -16,6 +51,13 @@ impl Orchestrator {
                 if self.running.contains_key(&ticket) {
                     anyhow::bail!("{ticket} is being worked on by an agent; stop it first");
                 }
+                // A request goes with its open tickets: check them all before anything moves.
+                let dismissing = matches!(action, HumanAction::Dismiss { .. });
+                let kids = if dismissing {
+                    workflow::open_children(&ticket, self.board.all(), |k| self.running.contains_key(k))?
+                } else {
+                    vec![]
+                };
                 let mut t = self.board.get(&ticket).cloned().context("no such ticket")?;
                 let from = t.meta.status;
                 let decision = decisions::from_action(&t, &action, Utc::now());
@@ -52,7 +94,16 @@ impl Orchestrator {
                 }
                 self.review_trust(&ticket, from, sampled);
                 self.effect(&ticket, effect)?;
+                if dismissing {
+                    self.park_worktree(&ticket);
+                    // After the request, so closing its last ticket doesn't close it as done.
+                    for kid in kids {
+                        let reason = format!("Its request {ticket} was dismissed.");
+                        self.command(Command::Human { ticket: kid, action: HumanAction::Dismiss { reason } })?;
+                    }
+                }
             }
+            Command::AskAgain { ticket } => self.ask_again(&ticket)?,
             Command::ReviewAssumption { id, confirm } => self.review_assumption(&id, confirm)?,
             Command::Cancel { ticket } => {
                 if let Some(r) = self.running.get_mut(&ticket) {

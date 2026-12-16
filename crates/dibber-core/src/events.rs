@@ -94,6 +94,11 @@ pub enum Command {
     Restore {
         ticket: String,
     },
+    /// Dismiss a request and its open tickets, then file your original words
+    /// as a new request, so the refiner starts over.
+    AskAgain {
+        ticket: String,
+    },
     /// Run the app for you to try (`[preview]` + `[services]`): the base
     /// branch in the main checkout, or with `ticket` that ticket's branch.
     RunApp {

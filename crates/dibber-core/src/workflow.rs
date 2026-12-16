@@ -528,6 +528,8 @@ pub enum HumanAction {
     Dismiss {
         reason: String,
     },
+    /// Undo a dismissal: a task back to the backlog, a request back to intake.
+    Reopen,
     /// Pick an escalation option (by index) and optionally add context.
     ResolveEscalation {
         choice: Option<usize>,
@@ -597,6 +599,35 @@ pub fn is_running(status: Status) -> bool {
     matches!(status, Status::Refining | Status::InProgress | Status::InReview)
 }
 
+/// Can you close this ticket without doing it? Any time, except while an
+/// agent works on it, while it merges, or once it is finished.
+pub fn dismissable(status: Status) -> bool {
+    !is_running(status) && !matches!(status, Status::Done | Status::Dismissed | Status::Merging)
+}
+
+/// A request's tickets that are still open, to dismiss with it. Refused
+/// when one can't be closed right now: `busy` says an agent has it.
+pub fn open_children<'a>(
+    id: &str,
+    tickets: impl Iterator<Item = &'a Ticket>,
+    busy: impl Fn(&str) -> bool,
+) -> Result<Vec<String>> {
+    let mut kids = vec![];
+    for k in tickets.filter(|k| k.meta.parent.as_deref() == Some(id)) {
+        if matches!(k.meta.status, Status::Done | Status::Dismissed) {
+            continue;
+        }
+        if busy(k.id()) || !dismissable(k.meta.status) {
+            bail!(
+                "{} is being worked on or merging right now. Stop its run or let it finish, then dismiss {id}.",
+                k.id()
+            );
+        }
+        kids.push(k.id().to_string());
+    }
+    Ok(kids)
+}
+
 /// Every legal move. If it's not here, it doesn't happen.
 pub fn is_allowed(from: Status, to: Status) -> bool {
     use Status::*;
@@ -608,18 +639,18 @@ pub fn is_allowed(from: Status, to: Status) -> bool {
         Refining => matches!(to, AwaitingUser | SpecReview | NeedsHuman | Intake),
         AwaitingUser => matches!(to, Intake | Dismissed),
         SpecReview => matches!(to, FannedOut | Intake | Dismissed),
-        FannedOut => matches!(to, Acceptance | Done),
-        Acceptance => matches!(to, Done),
+        FannedOut => matches!(to, Acceptance | Done | Dismissed),
+        Acceptance => matches!(to, Done | Dismissed),
         Todo => matches!(to, InProgress | Backlog | Dismissed),
         InProgress => matches!(to, Review | NeedsHuman | Todo | ChangesRequested),
-        Review => matches!(to, InReview),
+        Review => matches!(to, InReview | Dismissed),
         InReview => matches!(to, ChangesRequested | MergeReview | Merging | NeedsHuman | Review),
-        ChangesRequested => matches!(to, InProgress),
-        MergeReview => matches!(to, Merging | ChangesRequested),
+        ChangesRequested => matches!(to, InProgress | Dismissed),
+        MergeReview => matches!(to, Merging | ChangesRequested | Dismissed),
         Merging => matches!(to, Done | ChangesRequested | NeedsHuman),
         NeedsHuman => !is_running(to) && !matches!(to, NeedsHuman | Merging | FannedOut | Acceptance | Done),
         Done => false,
-        Dismissed => matches!(to, Backlog),
+        Dismissed => matches!(to, Backlog | Intake),
     }
 }
 
@@ -1009,7 +1040,11 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
                 move_to(t, Intake)?;
             }
         }
-        (Backlog | Todo | Intake | AwaitingUser | SpecReview | NeedsHuman, HumanAction::Dismiss { reason }) => {
+        (Dismissed, HumanAction::Reopen) => {
+            t.append_section(sections::SUMMARY, "Reopened by you.");
+            move_to(t, if t.meta.kind == Kind::Request { Intake } else { Backlog })?;
+        }
+        (s, HumanAction::Dismiss { reason }) if dismissable(s) => {
             t.append_section(sections::SUMMARY, &format!("Dismissed: {}", reason.trim()));
             t.meta.escalation = None;
             t.meta.questions.clear();
@@ -1309,6 +1344,63 @@ mod tests {
             follow_ups: vec![],
             proof: None,
         }
+    }
+
+    #[test]
+    fn any_open_ticket_can_be_dismissed_unless_an_agent_has_it_or_it_merges() {
+        use Status::*;
+        let all = [
+            Backlog,
+            Intake,
+            Refining,
+            AwaitingUser,
+            SpecReview,
+            FannedOut,
+            Acceptance,
+            Todo,
+            InProgress,
+            Review,
+            InReview,
+            ChangesRequested,
+            MergeReview,
+            Merging,
+            NeedsHuman,
+            Done,
+            Dismissed,
+        ];
+        for s in all {
+            let mut t = ticket(s);
+            let r = apply_human(&mut t, HumanAction::Dismiss { reason: "not needed".into() }, &Rules::default());
+            assert_eq!(r.is_ok(), dismissable(s), "{s}");
+            if r.is_ok() {
+                assert_eq!(t.meta.status, Dismissed);
+            }
+        }
+        assert!(!dismissable(InProgress) && !dismissable(Merging) && !dismissable(Done));
+
+        let kid = |id: &str, status: Status, parent: &str| {
+            let mut t = Ticket::new(id, id, crate::ticket::Kind::Task, status);
+            t.meta.parent = Some(parent.into());
+            t
+        };
+        let tickets = [kid("T-1", MergeReview, "R-1"), kid("T-2", Done, "R-1"), kid("T-3", Todo, "R-9")];
+        assert_eq!(open_children("R-1", tickets.iter(), |_| false).unwrap(), ["T-1"]);
+        let err = open_children("R-1", tickets.iter(), |id| id == "T-1").unwrap_err();
+        assert!(format!("{err}").contains("T-1 is being worked on or merging"), "{err}");
+        let merging = [kid("T-4", Merging, "R-1")];
+        assert!(open_children("R-1", merging.iter(), |_| false).is_err());
+        assert!(dismissable(MergeReview) && dismissable(FannedOut) && dismissable(ChangesRequested));
+
+        // And back: a task to the backlog, a request to intake.
+        let mut t = ticket(MergeReview);
+        apply_human(&mut t, HumanAction::Dismiss { reason: "x".into() }, &Rules::default()).unwrap();
+        apply_human(&mut t, HumanAction::Reopen, &Rules::default()).unwrap();
+        assert_eq!(t.meta.status, Backlog);
+        let mut r = ticket(Dismissed);
+        r.meta.kind = Kind::Request;
+        apply_human(&mut r, HumanAction::Reopen, &Rules::default()).unwrap();
+        assert_eq!(r.meta.status, Intake);
+        assert!(apply_human(&mut ticket(Todo), HumanAction::Reopen, &Rules::default()).is_err());
     }
 
     #[test]

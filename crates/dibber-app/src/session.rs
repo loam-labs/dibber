@@ -165,9 +165,10 @@ impl Session {
         v
     }
 
-    /// Finished tickets, archived ones included, newest first.
+    /// Finished and dismissed tickets, archived ones included, newest first.
     pub fn finished(&self) -> Vec<&Ticket> {
-        let mut v: Vec<&Ticket> = self.tickets.values().filter(|t| t.meta.status == Status::Done).collect();
+        let mut v: Vec<&Ticket> =
+            self.tickets.values().filter(|t| matches!(t.meta.status, Status::Done | Status::Dismissed)).collect();
         v.sort_by_key(|t| std::cmp::Reverse(t.meta.updated));
         v
     }
