@@ -72,7 +72,7 @@ const COLUMNS: &[(&str, &[Status])] = &[
     ("Merge review", &[Status::MergeReview, Status::Merging]),
     ("Acceptance", &[Status::Acceptance]),
     ("Needs human", &[Status::NeedsHuman]),
-    ("Done", &[Status::Done]),
+    ("Done", &[Status::Done, Status::Dismissed]),
 ];
 
 /// Columns whose order you set by dragging cards (the rest follow the work).
@@ -957,12 +957,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn dismiss_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("dismiss").ghost().label("Dismiss").on_click(cx.listener(|this, _, window, cx| {
-            let reason = this.reply_text(cx);
-            let reason = if reason.is_empty() { "Dismissed by the product manager".to_string() } else { reason };
-            this.act(HumanAction::Dismiss { reason }, window, cx)
-        }))
+    /// Close the selected ticket without doing it. What you typed in the
+    /// reply box, if anything, becomes the reason.
+    fn dismiss_button(&self, tip: String, cx: &mut Context<Self>) -> Button {
+        Button::new("dismiss").ghost().small().label("Dismiss").tooltip(tip).on_click(cx.listener(
+            |this, _, window, cx| {
+                let reason = this.reply_text(cx);
+                let reason = if reason.is_empty() { "Dismissed by the product manager".to_string() } else { reason };
+                this.act(HumanAction::Dismiss { reason }, window, cx)
+            },
+        ))
     }
 }
 

@@ -139,6 +139,7 @@ impl World {
 mod archive;
 mod ceremony;
 mod chat;
+mod dismiss;
 mod flow;
 mod liveness;
 mod main_hold;
