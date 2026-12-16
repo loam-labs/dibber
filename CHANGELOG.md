@@ -15,6 +15,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Agents are asked to reuse and delete code, not only add it. The dreamer
   can propose Simplify tickets, and the retro reports lines added and
   removed.
+- Any ticket that no agent is working on can be dismissed from the button at
+  the top of its panel. Dismissing a request closes its open tickets too,
+  "Ask again" files your original words as a new request, and dismissed
+  tickets show in the Done lane where you can reopen them.
 
 ### Changed
 
