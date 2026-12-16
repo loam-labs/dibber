@@ -38,7 +38,7 @@ impl Light {
         match self {
             Light::NoModel => "needs a model",
             Light::ModelDown => "model server down",
-            Light::Unbacked => "unbacked",
+            Light::Unbacked => "not backed up",
             Light::Stuck => "stuck",
             Light::WaitingOnYou => "waiting on you",
             Light::NotIsolated => "not isolated",

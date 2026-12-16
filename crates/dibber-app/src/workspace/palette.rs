@@ -50,7 +50,7 @@ pub(super) const KEYS: [(&str, &str); 12] = [
 
 /// Keys on the board.
 pub(super) const BOARD_KEYS: [(&str, &str); 3] = [
-    ("Space", "Peek at the card under the pointer (or the open one)"),
+    ("Space", "Peek at the card under the pointer, or the open one"),
     ("Enter", "Open the peeked card"),
     ("Esc / Space", "Close the peek"),
 ];

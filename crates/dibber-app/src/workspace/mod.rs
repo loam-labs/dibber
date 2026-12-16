@@ -322,7 +322,7 @@ impl Workspace {
         });
         let reply = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Your answer / note…"));
         let inbox_note = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Note for your decision, or why you send it back (optional)…")
+            InputState::new(window, cx).placeholder("A note for your decision, or why you send it back. Optional…")
         });
         let inbox_keys = cx.focus_handle();
         let ask_input =
@@ -1116,7 +1116,7 @@ impl Render for Workspace {
             None => {
                 main = main
                     .child(v_flex().size_full().items_center().justify_center().gap_2().text_color(c.fg2).child(
-                    "Add a project folder in the sidebar to get started (a new or existing folder; git is optional).",
+                    "Add a project folder in the sidebar to get started. It can be new or existing, with or without git.",
                 ));
             }
         }

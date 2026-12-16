@@ -19,7 +19,7 @@ impl Workspace {
                 let hint = if q.options.is_empty() {
                     "Your answer…"
                 } else {
-                    "Something else, or more detail (optional)…"
+                    "Something else, or more detail, if you like…"
                 };
                 cx.new(|cx| InputState::new(window, cx).placeholder(hint))
             })
@@ -108,7 +108,7 @@ impl Workspace {
                 "Click an option or type an answer. Anything you skip is left to the refiner, using its recommendation.",
             ))
             .child(list)
-            .child(div().t_tertiary().text_color(c.fg2).child("Anything else the refiner should know (optional)"))
+            .child(div().t_tertiary().text_color(c.fg2).child("Anything else the refiner should know? This is optional."))
             .child(Textarea::new(&self.reply))
             .child(
                 h_flex()
@@ -222,7 +222,9 @@ impl Workspace {
                 Status::AwaitingUser => {
                     actions = actions
                         .child(
-                            div().text_color(c.needs_you).child("The refiner has questions (see Conversation below)."),
+                            div()
+                                .text_color(c.needs_you)
+                                .child("The refiner has questions. They are in the Conversation below."),
                         )
                         .child(Textarea::new(&self.reply))
                         .child(
@@ -322,7 +324,7 @@ impl Workspace {
                     let (label, tip) = match (&t.meta.skill, &t.meta.setup) {
                         (Some(s), _) => (
                             s.action.label(),
-                            "Commits this change to .agents/skills/ and merges it (edit the draft file first to change it)",
+                            "Commits this change to .agents/skills/ and merges it. Edit the draft file first to change it.",
                         ),
                         _ if t.meta.trust.is_some() => (
                             "Loosen this gate",
@@ -330,7 +332,7 @@ impl Workspace {
                         ),
                         (None, Some(_)) => (
                             "Apply this setup",
-                            "Writes the settings shown to .dibber/project.toml (what you already set is kept)",
+                            "Writes the settings shown to .dibber/project.toml and keeps what you already set.",
                         ),
                         (None, None) => ("Promote", "Move it onto the board as work"),
                     };
@@ -349,10 +351,10 @@ impl Workspace {
                             "Its tickets are done. A demo run will walk its scenarios on the merged base.".to_string()
                         }
                         Some(d) if d.error.is_some() => {
-                            "The demo couldn't run (see Demo below). Did the request work anyway?".to_string()
+                            "The demo couldn't run; Demo below says why. Did the request work anyway?".to_string()
                         }
                         Some(d) => {
-                            format!("Demo: {} of {} scenarios passed (see Demo below). Did it work?", d.passed, d.total)
+                            format!("Demo: {} of {} scenarios passed, details below. Did it work?", d.passed, d.total)
                         }
                     };
                     actions = actions
@@ -944,7 +946,7 @@ impl Workspace {
             Some(p) => {
                 let quiet = p.last_event.elapsed().as_secs();
                 let activity = if quiet >= 30 {
-                    format!("no output for {quiet}s (model loading or thinking silently?)")
+                    format!("no output for {quiet}s; the model may be loading or thinking")
                 } else {
                     p.activity.clone()
                 };

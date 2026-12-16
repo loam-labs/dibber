@@ -72,7 +72,7 @@ impl Workspace {
                                 .xsmall()
                                 .ghost()
                                 .label("×")
-                                .tooltip("Remove from Dibber (the folder and its files stay)")
+                                .tooltip("Remove from Dibber. The folder and its files stay.")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.remove_project(i);
@@ -208,7 +208,7 @@ impl Workspace {
         let headline = if setup.code_ready {
             "Finished work isn't backed up yet"
         } else {
-            "Code work is waiting on git setup (refining still runs)"
+            "Code work is waiting on git setup. Refining still runs."
         };
         let first = setup.issues.first().map(|i| i.problem.clone()).unwrap_or_default();
         let open = self.setup_open;
@@ -369,7 +369,7 @@ impl Workspace {
             card = card
                 .child(div().child(status))
                 .child(div().text_color(c.fg2).child(
-                    "Install Ollama, LM Studio or llama.cpp and start it (Dibber keeps looking), or add any OpenAI-compatible server in Settings.",
+                    "Install Ollama, LM Studio or llama.cpp and start it, or add any OpenAI-compatible server in Settings. Dibber keeps looking.",
             ));
         }
         card.child(h_flex().gap_2().child(Button::new("open-settings").small().label("Open Settings").on_click(
@@ -578,7 +578,7 @@ impl Workspace {
             .child(run)
             .child(self.render_run_controls(s, None, cx))
             .child({
-                let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ask about the project (Ctrl+J)");
+                let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ask about the project · Ctrl+J");
                 let b = if self.show_ask { b.selected(true) } else { b };
                 b.on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx)))
             })
@@ -587,7 +587,7 @@ impl Workspace {
                     .small()
                     .primary()
                     .label("New request")
-                    .tooltip("Describe what you want (Ctrl+N)")
+                    .tooltip("Describe what you want · Ctrl+N")
                     .on_click(cx.listener(|this, _, window, cx| this.run_cmd(palette::Cmd::NewRequest, window, cx))),
             )
             .into_any_element()

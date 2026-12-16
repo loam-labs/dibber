@@ -746,7 +746,8 @@ impl Workspace {
     /// "What ships by Friday?" and how past forecasts held up.
     pub(super) fn render_forecast(&self, s: &Session, c: Colors, cx: &mut Context<Self>) -> AnyElement {
         let heading = |text: &str| div().font_weight(FontWeight::BOLD).child(text.to_string());
-        let mut panel = v_flex().id("forecast").flex_1().min_h_0().p_4().gap_4().overflow_y_scroll();
+        let mut panel =
+            v_flex().id("forecast").flex_1().min_h_0().max_w(px(size::PAGE)).p_4().gap_4().overflow_y_scroll();
 
         let Some(f) = &s.forecast else {
             return panel.child(div().text_color(c.fg2).child("Working out the forecast…")).into_any_element();
@@ -756,7 +757,7 @@ impl Workspace {
         let basis = if finished == 0 {
             "Nothing has finished yet, so these are rough guesses. They sharpen as tickets get done.".to_string()
         } else {
-            format!("Based on {finished} finished tickets ({per_size}) and how quickly you usually reply.")
+            format!("Based on {finished} finished tickets, {per_size}, and how quickly you usually reply.")
         };
         panel = panel.child(
             v_flex()

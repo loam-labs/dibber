@@ -229,7 +229,7 @@ impl SettingsView {
             }
             let url = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:11434/v1"));
             url.update(cx, |s, cx| s.set_value(p.base_url.clone(), window, cx));
-            let key_env = cx.new(|cx| InputState::new(window, cx).placeholder("API key env var (empty = none)"));
+            let key_env = cx.new(|cx| InputState::new(window, cx).placeholder("API key env var, empty for none"));
             key_env.update(cx, |s, cx| s.set_value(p.api_key_env.clone(), window, cx));
             let max_concurrent = cx.new(|cx| InputState::new(window, cx).placeholder("no limit"));
             let n = p.max_concurrent.map(|n| n.to_string()).unwrap_or_default();
@@ -320,11 +320,11 @@ impl SettingsView {
     fn choices(&self, with_default: bool) -> Vec<Choice> {
         let mut out = vec![];
         if with_default {
-            out.push(Choice { value: String::new(), title: "Default (tier local)".into() });
+            out.push(Choice { value: String::new(), title: "Default: tier local".into() });
         }
         for (name, m) in &self.draft.models {
             let plain = format!("{}/{}", m.provider, m.model);
-            let title = if *name == plain { plain } else { format!("{name}  ({plain})") };
+            let title = if *name == plain { plain } else { format!("{name} · {plain}") };
             out.push(Choice { value: format!("m:{name}"), title: title.into() });
         }
         for (provider, f) in &self.fetched {
@@ -877,7 +877,7 @@ impl SettingsView {
             section(
                 "When work waits for you",
                 "\"risky\" approves specs and merges for you unless something about them is risky: bigger than \
-                 max_size, a bug or security fix, sensitive files, tests that don't test the change or were \
+                 the max size, a bug or security fix, sensitive files, tests that don't test the change or were \
                  weakened, several review rounds, an escalation, or no checks. Why something waits is written \
                  on its ticket, grouped as damage, blast radius, complexity and reversibility.",
                 &t,
@@ -1197,7 +1197,7 @@ impl SettingsView {
                 .child(
                     div()
                         .w(px(420.))
-                        .child(Select::new(&select).small().menu_max_h(px(360.)).placeholder("Default (tier local)")),
+                        .child(Select::new(&select).small().menu_max_h(px(360.)).placeholder("Default: tier local")),
                 );
             if let Some(tier) = pinned {
                 overridden.push(role.as_str().to_string());

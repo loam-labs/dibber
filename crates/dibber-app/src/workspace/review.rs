@@ -107,8 +107,9 @@ impl Workspace {
                         this.add_draft(window, cx);
                     }
                 });
-                let note =
-                    cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6).placeholder("Overall note (optional)…"));
+                let note = cx.new(|cx| {
+                    TextareaState::new(window, cx).auto_grow(2, 6).placeholder("An overall note, if you like…")
+                });
                 self.notice = None;
                 self.review = Some(ReviewScreen {
                     ticket: id,

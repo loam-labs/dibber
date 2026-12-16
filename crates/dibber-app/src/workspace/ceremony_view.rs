@@ -54,32 +54,34 @@ impl Workspace {
 
     /// Background agents: on/off, schedule, last run, Run now, and the editor.
     pub(super) fn render_ceremonies(&self, s: &Session, c: Colors, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = v_flex().id("ceremonies").flex_1().min_h_0().p_4().gap_3().overflow_y_scroll().child(
-            h_flex()
-                .gap_2()
-                .child(
-                    v_flex().flex_1().child(div().t_heading().font_weight(FontWeight::BOLD).child("Ceremonies")).child(
-                        div().t_tertiary().text_color(c.fg2).child(
-                            "Background agents that read the code and suggest tickets for your backlog. \
+        let mut panel =
+            v_flex().id("ceremonies").flex_1().min_h_0().max_w(px(size::PAGE)).p_4().gap_3().overflow_y_scroll().child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().t_heading().font_weight(FontWeight::BOLD).child("Ceremonies"))
+                            .child(div().t_tertiary().text_color(c.fg2).child(
+                                "Background agents that read the code and suggest tickets for your backlog. \
                              They run only when no ticket needs the agents, and never change code themselves.",
-                        ),
-                    ),
-                )
-                .child(Button::new("ceremonies-back").small().ghost().label("Board").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.view = View::Board;
-                        cx.notify();
-                    },
-                )))
-                .when(self.ceremony_form.is_none(), |d| {
-                    d.child(
-                        Button::new("new-ceremony")
-                            .small()
-                            .label("New ceremony")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_ceremony_form(None, window, cx))),
+                            )),
                     )
-                }),
-        );
+                    .child(Button::new("ceremonies-back").small().ghost().label("Board").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.view = View::Board;
+                            cx.notify();
+                        },
+                    )))
+                    .when(self.ceremony_form.is_none(), |d| {
+                        d.child(
+                            Button::new("new-ceremony")
+                                .small()
+                                .label("New ceremony")
+                                .on_click(cx.listener(|this, _, window, cx| this.open_ceremony_form(None, window, cx))),
+                        )
+                    }),
+            );
         if let Some(form) = &self.ceremony_form {
             panel = panel.child(self.render_ceremony_form(form, c, cx));
         }
