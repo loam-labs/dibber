@@ -23,6 +23,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   build number and commit under it in Settings > Updates.
 - Routine board moves no longer get a commit each. The next milestone
   commit, such as a ticket reaching Done, lists them.
+- Clearer copy across the app, and the Forecast and Ceremonies pages keep a
+  readable width on wide windows.
 
 ## [0.0.1] - 2026-12-13
 

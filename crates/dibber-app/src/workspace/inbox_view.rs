@@ -70,7 +70,7 @@ impl Workspace {
                         .t_secondary()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c.fg2)
-                        .child(format!("Since you last looked ({ago} ago)")),
+                        .child(format!("Since you last looked {ago} ago")),
                 )
                 .child(
                     Button::new("mark-seen")
@@ -426,11 +426,12 @@ impl Workspace {
                     }),
             );
         let need_model = home.iter().any(|r| r.health.light == Light::NoModel);
+        let flowing = home.iter().any(|r| r.health.light == Light::Flowing);
         let home = self.render_home(home, c, cx);
         if items.is_empty() {
             let idle = if need_model {
                 "Nothing else needs you, but agents can't start until you choose a model: open the project."
-            } else if self.snoozed_line().is_some() {
+            } else if self.snoozed_line().is_some() || !flowing {
                 "Nothing needs you right now."
             } else {
                 "Nothing needs you. Agents are on it."
@@ -569,7 +570,7 @@ impl Workspace {
                 Button::new(SharedString::from(format!("back-{i}-{}", item.id)))
                     .small()
                     .label(back.label())
-                    .tooltip("Uses your note as the comment (write one first: r)")
+                    .tooltip("Uses your note as the comment. Press r to write one first.")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let note = this.inbox_note_text(cx);
                         if note.is_empty() {
@@ -587,7 +588,7 @@ impl Workspace {
                 .small()
                 .ghost()
                 .label(format!("s  Snooze until {}", wake_words(snooze::wake_from_now(&self.notify_cfg))))
-                .tooltip("Hide it until office hours ([notify] office_hours), or tomorrow at 09:00")
+                .tooltip("Hide it until your office hours, or until 09:00 tomorrow if you haven't set any")
                 .on_click(cx.listener(move |this, _, _, cx| this.snooze(i, &snoozed, cx))),
         );
         let id = item.id.clone();
