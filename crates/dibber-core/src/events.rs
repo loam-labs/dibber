@@ -28,7 +28,7 @@ pub struct ModelDown {
 pub struct TrunkRed {
     /// The bug ticket whose merge lifts the hold (T-xxx).
     pub fix: String,
-    /// What to tell the human, e.g. "Trunk is red after merging T-012".
+    /// What to tell the human, e.g. "Checks fail on the base branch after T-012".
     pub title: String,
 }
 

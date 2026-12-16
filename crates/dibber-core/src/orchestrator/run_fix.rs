@@ -57,7 +57,7 @@ impl Orchestrator {
             ),
         );
         self.save(t, None, "dibber", None)?;
-        self.emit(Event::Info(format!("Run didn't start the app; {id} will fix it.")));
+        self.emit(Event::Info(format!("The app didn't start. {id} will fix it.")));
         Ok(())
     }
 }

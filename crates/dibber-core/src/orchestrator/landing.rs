@@ -27,7 +27,7 @@ impl Orchestrator {
                 Err(e) => {
                     if !self.pr_poll_failing {
                         self.emit(Event::Error(format!(
-                            "Couldn't check {}'s pull request (will keep trying): {e:#}",
+                            "Couldn't check {}'s pull request. Dibber keeps trying. {e:#}",
                             t.id()
                         )));
                     }
@@ -75,7 +75,7 @@ impl Orchestrator {
             && let Err(e) = self.cfg.code_host.merge_pr(&self.cfg.repo, &url)
         {
             self.emit(Event::Error(format!(
-                "{id}: you approved {url} but Dibber couldn't merge it ({e:#}). Merge it on GitHub."
+                "{id}: you approved {url}, but Dibber couldn't merge it. Merge it on GitHub. {e:#}"
             )));
         }
         left
@@ -198,7 +198,7 @@ impl Orchestrator {
         let now = blocked_banner(&self.blocked);
         if now != self.blocked_banner {
             if now.is_none() && self.blocked_banner.is_some() {
-                self.emit(Event::Info("Your checkout is clear: merges go ahead.".into()));
+                self.emit(Event::Info("Your checkout is clear. Merges go ahead.".into()));
             }
             self.blocked_banner = now.clone();
             self.emit(Event::MergesWait(now));
@@ -255,7 +255,7 @@ impl Orchestrator {
     pub(super) fn cleanup_worktree(&mut self, id: &str, branch: &str) {
         if let Err(e) = git::remove_worktree(&self.cfg.repo, &self.worktree_path(id), branch) {
             self.emit(Event::Error(format!(
-                "{id} is merged, but its worktree couldn't be removed ({e:#}). Dibber keeps trying."
+                "{id} is merged, but its worktree couldn't be removed. Dibber keeps trying. {e:#}"
             )));
             if !self.stuck_worktrees.iter().any(|(s, _)| s == id) {
                 self.stuck_worktrees.push((id.to_string(), branch.to_string()));

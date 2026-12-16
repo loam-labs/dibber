@@ -92,7 +92,7 @@ impl Orchestrator {
             self.onboard_next = Some(Instant::now() + wait);
             let mins = wait.as_secs().div_ceil(60);
             self.emit(Event::Info(format!(
-                "The project setup run failed ({why}). Dibber tries again in {mins} min ({tries} of {}).",
+                "The project setup run failed: {why}. Dibber tries again in {mins} min, attempt {tries} of {}.",
                 onboarding::TRIES
             )));
             return;
@@ -271,8 +271,7 @@ impl Orchestrator {
         if rerun && !onboarding::worth_a_card(&self.cfg.repo, &self.cfg.project, &draft, &ran) {
             self.setup_succeeded();
             self.emit(Event::Info(
-                "The project's setup files changed; the setup run found nothing to change and everything passes."
-                    .into(),
+                "The setup files changed. Setup found nothing to update, and everything passes.".into(),
             ));
             return Ok(());
         }
@@ -290,13 +289,13 @@ impl Orchestrator {
             let mut t = card;
             t.append_section(
                 sections::SUMMARY,
-                "Applied by itself: the walking skeleton merged and every command passed.",
+                "Applied automatically because the walking skeleton merged and every command passed.",
             );
             workflow::move_to(&mut t, Status::Merging)?;
             self.apply_setup(&mut t)?;
             self.save(t, Some(Status::Backlog), "dibber", None)?;
             self.emit(Event::Info(format!(
-                "{id}: the project's checks and Run button are set up (change them in Settings)."
+                "{id}: the project's checks and Run button are set up. Change them in Settings."
             )));
             return Ok(());
         }
