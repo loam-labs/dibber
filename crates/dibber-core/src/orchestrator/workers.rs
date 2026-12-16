@@ -272,6 +272,34 @@ impl Orchestrator {
             ));
         }
 
+        // A coder that ran out of turns with work in its tree carries on by
+        // itself, a couple of times, instead of asking you for one more round.
+        if role == Some(Role::Coder)
+            && running.as_ref().is_some_and(|r| r.near_budget)
+            && let Outcome::Escalate(e) = &outcome
+            && e.raised_by.is_some()
+            && git::dirty_files(&self.worktree_path(id), &format!("{DIBBER_DIR}/")).is_ok_and(|d| !d.is_empty())
+            && let Some(t) = self.board.get(id).cloned()
+        {
+            let from = t.meta.status;
+            let mut next = t;
+            if workflow::continue_after_budget(&mut next, &e.summary).is_ok() {
+                let n = next.meta.continuations;
+                self.save(next, Some(from), "agent:coder", Some((&model, &usage)))?;
+                self.emit(Event::RunFinished {
+                    ticket: id.to_string(),
+                    role: Role::Coder,
+                    outcome: "out of turns".into(),
+                });
+                self.emit(Event::Info(format!(
+                    "{id}: the coder ran out of turns with work in progress, so it carries on in a fresh run. \
+                     That is {n} of {} before you are asked.",
+                    workflow::MAX_CONTINUATIONS
+                )));
+                return Ok(());
+            }
+        }
+
         // The coder's work becomes a commit on the ticket branch before review.
         if let Outcome::SubmitForReview { .. } = &outcome {
             // The trailer says an agent wrote it (the kernel's `Assisted-by` convention).

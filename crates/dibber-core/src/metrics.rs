@@ -119,6 +119,8 @@ pub struct TicketHistory {
     pub created: DateTime<Utc>,
     /// When it (last) reached done.
     pub done: Option<DateTime<Utc>>,
+    /// Coder runs it took: each one ends by moving it out of in progress.
+    pub coder_runs: u32,
 }
 
 /// Replay the log; time in the current status counts up to `now`.
@@ -133,11 +135,15 @@ pub fn histories(log: &[Transition], now: DateTime<Utc>) -> BTreeMap<String, Tic
                 split: TimeSplit::default(),
                 created: t.at,
                 done: None,
+                coder_runs: 0,
             };
             (h, t.at)
         });
         if let Some(b) = bucket(h.status) {
             h.split.add(b, secs_between(*since, t.at));
+        }
+        if t.actor == "agent:coder" && t.from == Some(Status::InProgress) {
+            h.coder_runs += 1;
         }
         h.status = t.to;
         h.size = t.size.or(h.size);
@@ -178,7 +184,8 @@ pub fn sizing_reference<'a>(
         .take(limit)
         .map(|(id, h, size, _)| {
             let mins = (h.split.agent_secs / 60.0).round();
-            format!("- {id} [{size:?}] {}: {mins} min of agent time", title(id).unwrap_or("(gone)"))
+            let runs = if h.coder_runs > 1 { format!(", {} coder runs", h.coder_runs) } else { String::new() };
+            format!("- {id} [{size:?}] {}: {mins} min of agent time{runs}", title(id).unwrap_or("(gone)"))
         })
         .collect();
     Some(lines.join("\n"))
@@ -234,5 +241,25 @@ mod tests {
         let r = sizing_reference(&h, |id| (id == "T-001").then_some("Login form"), 15).unwrap();
         assert_eq!(r, "- T-001 [S] Login form: 40 min of agent time", "open tickets are left out");
         assert!(sizing_reference(&BTreeMap::new(), |_| None, 15).is_none());
+    }
+
+    #[test]
+    fn a_ticket_that_took_two_coder_runs_says_so() {
+        use Status::*;
+        let coder =
+            |from, to, minute| Transition { actor: "agent:coder".into(), ..tr("T-064", Some(from), to, minute) };
+        let log = vec![
+            tr("T-064", None, Todo, 0),
+            tr("T-064", Some(Todo), InProgress, 1),
+            coder(InProgress, NeedsHuman, 12), // out of turns
+            tr("T-064", Some(NeedsHuman), Todo, 13),
+            tr("T-064", Some(Todo), InProgress, 14),
+            coder(InProgress, Review, 20),
+            tr("T-064", Some(Review), Done, 30),
+        ];
+        let h = histories(&log, Utc.timestamp_opt(40 * 60, 0).unwrap());
+        assert_eq!(h["T-064"].coder_runs, 2);
+        let r = sizing_reference(&h, |_| Some("WordLoop"), 15).unwrap();
+        assert!(r.ends_with(", 2 coder runs"), "{r}");
     }
 }

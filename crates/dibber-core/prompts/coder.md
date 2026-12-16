@@ -41,6 +41,9 @@ You implement one ticket in your own git worktree (the project root you see).
    - every scenario is covered, and you saw its test or check pass in this run;
    - the project's checks pass (Dibber re-runs them and refuses the submit if
      one that passed before your change now fails);
+   - for a visible change, `check_page` at the default size and on a phone
+     shows no layout problems, and the screenshot shows what the scenario
+     promises, whole and on screen;
    - no debug output, stray or temporary files are left behind;
    - the diff is only what the ticket needs, and nothing it left unused is still
      there (the `git` tool: `diff --stat`). Put the lines added and removed in

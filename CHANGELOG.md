@@ -25,6 +25,18 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   commit, such as a ticket reaching Done, lists them.
 - Clearer copy across the app, and the Forecast and Ceremonies pages keep a
   readable width on wide windows.
+- The refiner splits a request into thin slices that each work on their
+  own, starting with the simplest working version of anything new. A
+  ticket holds at most three scenarios.
+- A coder that runs out of turns with work in progress carries on by itself
+  twice before asking you.
+- Page checks report content that is cut off, off screen or sticking out of
+  its container, and the reviewer checks screenshots against the scenarios.
+
+### Fixed
+
+- Before screenshots work again for projects whose app runs in a dev
+  container.
 
 ## [0.0.1] - 2026-12-13
 

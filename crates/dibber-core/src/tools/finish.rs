@@ -90,6 +90,16 @@ fn check(outcome: &mut Outcome, ctx: &ToolCtx) -> Result<()> {
                     t.title
                 );
             }
+            let n = scenario_count(&t.bdd);
+            if n > MAX_TICKET_SCENARIOS {
+                anyhow::bail!(
+                    "ticket '{}' has {n} scenarios; a ticket carries at most {MAX_TICKET_SCENARIOS}. Split it into \
+                     thinner slices that each leave the product working: one path or rule per ticket, the \
+                     simplest case first, and variations, persistence and polish as later tickets that \
+                     depend on it",
+                    t.title
+                );
+            }
         }
     }
     if let Outcome::RequestChanges { feedback, .. } = outcome {
@@ -396,6 +406,18 @@ pub fn resolve() -> Finish {
     }
 }
 
+/// Scenarios one ticket may carry. More means it bundles several paths or
+/// rules: too much for one reviewable change or one coder run.
+pub const MAX_TICKET_SCENARIOS: usize = 3;
+
+/// `Scenario:` blocks in a ticket's acceptance text.
+pub fn scenario_count(bdd: &str) -> usize {
+    bdd.lines()
+        .map(|l| l.trim_start().trim_start_matches(['#', '*', '-', ' ']).to_ascii_lowercase())
+        .filter(|l| l.starts_with("scenario:") || l.starts_with("scenario outline"))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +535,19 @@ mod tests {
     fn bad_arguments_are_errors_not_outcomes() {
         let ctx = ToolCtx::new(".", vec![]);
         assert!(approve().run(json!({"notes":"ok"}), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_ticket_with_too_many_scenarios_is_sent_back_to_be_split() {
+        let ctx = ToolCtx::new(".", vec![]);
+        let bdd = |n: usize| {
+            (1..=n).map(|i| format!("Scenario: s{i}\n  GIVEN a\n  WHEN b\n  THEN c")).collect::<Vec<_>>().join("\n\n")
+        };
+        let spec = |n: usize| json!({"user_story":"u","scenarios":"s","tickets":[{"title":"whole game","user_story":"u","goal":"g","bdd":bdd(n),"size":"M"}]});
+        assert!(matches!(finish(propose_spec(), spec(3)), Outcome::ProposeSpec(_)));
+        let err = propose_spec().run(spec(6), &ctx).err().unwrap();
+        assert!(format!("{err:#}").contains("6 scenarios"), "{err:#}");
+        assert_eq!(scenario_count("**Scenario: a**\nGIVEN\n### Scenario Outline: b\nscenarios are fun"), 2);
     }
 
     #[test]
