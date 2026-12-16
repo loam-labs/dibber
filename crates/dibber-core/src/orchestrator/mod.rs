@@ -86,6 +86,7 @@ use crate::workflow::{self, Effect, HumanAction, Outcome, Role, Rules, TicketDra
 
 mod acceptance;
 mod approvals;
+mod archiving;
 mod ceremony_runs;
 mod chat;
 mod commands;
@@ -786,6 +787,7 @@ impl Orchestrator {
         self.check_setup();
         self.refresh_command_times();
         self.recover();
+        self.archive_finished();
         self.emit(Event::Snapshot(self.board.all().cloned().collect()));
         self.emit(Event::Paused(self.paused));
         self.emit_ceremonies();
@@ -852,6 +854,7 @@ impl Orchestrator {
                         }
                         if Instant::now() >= self.next_sweep {
                             self.sweep_services();
+                            self.archive_finished();
                         }
                         continue;
                     }

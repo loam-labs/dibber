@@ -511,6 +511,7 @@ impl Workspace {
             .child(tab_button(DetailTab::Activity));
         let pinned = t.meta.priority.as_ref().is_some_and(|p| p.rank_override.is_some());
         let unpin_id = t.id().to_string();
+        let restore_id = t.id().to_string();
 
         // Three stacked regions with stable heights, so streaming output never
         // moves the rest of the window:
@@ -534,6 +535,7 @@ impl Workspace {
                         h_flex()
                             .gap(px(space::S))
                             .child(div().t_secondary().text_color(c.fg3).child(t.id().to_string()))
+                            .when(t.meta.archived, |d| d.child(div().t_secondary().text_color(c.fg3).child("Archived")))
                             .child(div().flex_1())
                             .when(
                                 t.meta.branch.is_some() && !matches!(t.meta.status, Status::Done | Status::Dismissed),
@@ -558,6 +560,18 @@ impl Workspace {
                                         .tooltip("Drop the manual position; order by score again")
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             this.send(Command::SetRanks(vec![(unpin_id.clone(), None)]))
+                                        })),
+                                )
+                            })
+                            .when(t.meta.archived, |d| {
+                                d.child(
+                                    Button::new("restore-ticket")
+                                        .ghost()
+                                        .small()
+                                        .label("Restore")
+                                        .tooltip("Put this archived ticket back on the board")
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            this.send(Command::Restore { ticket: restore_id.clone() })
                                         })),
                                 )
                             })

@@ -90,6 +90,10 @@ pub enum Command {
     /// Set or clear manual positions (`rank_override`), e.g. after dragging a
     /// card (see `priority::rerank`).
     SetRanks(Vec<(String, Option<u32>)>),
+    /// Put an archived ticket back on the board (see `archive.rs`).
+    Restore {
+        ticket: String,
+    },
     /// Run the app for you to try (`[preview]` + `[services]`): the base
     /// branch in the main checkout, or with `ticket` that ticket's branch.
     RunApp {
