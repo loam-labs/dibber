@@ -143,7 +143,7 @@ impl Orchestrator {
         let moved = next.meta.status != from;
         self.save(next, Some(from), &format!("agent:{}", role.as_str()), Some((&model, &usage)))?;
         if !moved {
-            self.commit_board(&format!("dibber: {id} chat reply"));
+            self.note_board(&format!("dibber: {id} chat reply"));
         }
         self.emit(Event::RunFinished { ticket: id.to_string(), role, outcome: summary });
         Ok(())
