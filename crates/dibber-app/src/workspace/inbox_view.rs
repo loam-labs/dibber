@@ -77,7 +77,6 @@ impl Workspace {
                         .small()
                         .ghost()
                         .label("Mark as seen")
-                        .tooltip("Start the next digest from now")
                         .on_click(cx.listener(|this, _, _, cx| this.mark_seen(cx))),
                 ),
         );
@@ -398,12 +397,6 @@ impl Workspace {
                             .child(div().flex_1())
                             .child(div().t_secondary().text_color(c.fg3).child(asked_today(home))),
                     )
-                    .child(
-                        div()
-                            .t_secondary()
-                            .text_color(c.fg2)
-                            .child("What waits on you in every project. What holds up the most work comes first."),
-                    )
                     .when(!items.is_empty(), |d| {
                         let chip = |keys: &'static str, what: &'static str| {
                             h_flex()
@@ -430,7 +423,7 @@ impl Workspace {
         let home = self.render_home(home, c, cx);
         if items.is_empty() {
             let idle = if need_model {
-                "Nothing else needs you, but agents can't start until you choose a model: open the project."
+                "Agents can't start until you choose a model. Open the project to pick one."
             } else if self.snoozed_line().is_some() || !flowing {
                 "Nothing needs you right now."
             } else {
@@ -570,7 +563,7 @@ impl Workspace {
                 Button::new(SharedString::from(format!("back-{i}-{}", item.id)))
                     .small()
                     .label(back.label())
-                    .tooltip("Uses your note as the comment. Press r to write one first.")
+                    .tooltip("Sends your note as the comment. Press r to write one.")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let note = this.inbox_note_text(cx);
                         if note.is_empty() {
@@ -588,7 +581,6 @@ impl Workspace {
                 .small()
                 .ghost()
                 .label(format!("s  Snooze until {}", wake_words(snooze::wake_from_now(&self.notify_cfg))))
-                .tooltip("Hide it until your office hours, or until 09:00 tomorrow if you haven't set any")
                 .on_click(cx.listener(move |this, _, _, cx| this.snooze(i, &snoozed, cx))),
         );
         let id = item.id.clone();
@@ -604,7 +596,7 @@ impl Workspace {
         v_flex()
             .gap_2()
             .when(item.actions.is_empty(), |d| {
-                d.child(div().t_tertiary().text_color(c.fg2).child("This one needs the ticket open: press o."))
+                d.child(div().t_tertiary().text_color(c.fg2).child("Press o to answer this one from its ticket."))
             })
             .when(takes_note, |d| d.child(Input::new(&self.inbox_note).small()))
             .child(buttons)

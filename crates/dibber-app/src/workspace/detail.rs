@@ -97,41 +97,42 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_color(c.needs_you).child(format!(
-                        "The refiner has {n} question{} for you.",
-                        if n == 1 { "" } else { "s" }
-                    )))
+                    .child(
+                        div()
+                            .text_color(c.needs_you)
+                            .child(format!("The refiner has {n} question{} for you.", if n == 1 { "" } else { "s" })),
+                    )
                     .child(div().flex_1())
                     .child(div().t_tertiary().text_color(c.fg2).child(format!("{answered}/{n} answered"))),
             )
-            .child(div().t_tertiary().text_color(c.fg2).child(
-                "Click an option or type an answer. Anything you skip is left to the refiner, using its recommendation.",
-            ))
+            .child(
+                div().t_tertiary().text_color(c.fg2).child("Anything you skip goes with the refiner's recommendation."),
+            )
             .child(list)
-            .child(div().t_tertiary().text_color(c.fg2).child("Anything else the refiner should know? This is optional."))
+            .child(div().t_tertiary().text_color(c.fg2).child("Anything else the refiner should know?"))
             .child(Textarea::new(&self.reply))
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Button::new("send-answers").primary().label("Send answers").on_click(cx.listener(
-                        |this, _, window, cx| this.send_answers(window, cx),
-                    )))
+                    .child(
+                        Button::new("send-answers")
+                            .primary()
+                            .label("Send answers")
+                            .on_click(cx.listener(|this, _, window, cx| this.send_answers(window, cx))),
+                    )
                     .when(any_options, |d| {
-                        d.child(
-                            Button::new("pick-recommended")
-                                .label("Pick all recommended")
-                                .tooltip("Select the recommended option for every unanswered question")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(d) = &mut this.answer_draft {
-                                        for (q, pick) in d.questions.iter().zip(d.picks.iter_mut()) {
-                                            if pick.is_none() && !q.options.is_empty() {
-                                                *pick = Some(0);
-                                            }
+                        d.child(Button::new("pick-recommended").label("Pick all recommended").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(d) = &mut this.answer_draft {
+                                    for (q, pick) in d.questions.iter().zip(d.picks.iter_mut()) {
+                                        if pick.is_none() && !q.options.is_empty() {
+                                            *pick = Some(0);
                                         }
                                     }
-                                    cx.notify();
-                                })),
-                        )
+                                }
+                                cx.notify();
+                            },
+                        )))
                     }),
             )
     }
@@ -151,7 +152,7 @@ impl Workspace {
                         let raised = e.raised_by.map_or("dibber", |r| r.as_str());
                         let mut opts = v_flex().gap_1();
                         for (i, o) in e.options.iter().enumerate() {
-                            let label = if i == 0 { format!("{} (recommended)", o.label) } else { o.label.clone() };
+                            let label = if i == 0 { format!("Recommended: {}", o.label) } else { o.label.clone() };
                             opts = opts.child(
                                 v_flex()
                                     .child({
@@ -173,21 +174,28 @@ impl Workspace {
                             );
                         }
                         actions = actions
-                            .child(div().t_tertiary().text_color(c.needs_you).child(format!("ESCALATED BY {}", raised.to_uppercase())))
+                            .child(
+                                div()
+                                    .t_tertiary()
+                                    .text_color(c.needs_you)
+                                    .child(format!("ESCALATED BY {}", raised.to_uppercase())),
+                            )
                             .child(div().child(e.summary.clone()))
                             .child(div().font_weight(FontWeight::BOLD).child(e.decision.clone()))
                             .child(opts)
                             .when(!e.assumptions.is_empty(), |d| {
-                                d.child(div().t_tertiary().text_color(c.fg2).child(format!(
-                                    "If you say “use your judgement”: {}",
-                                    e.assumptions.join("; ")
-                                )))
+                                d.child(
+                                    div().t_tertiary().text_color(c.fg2).child(format!(
+                                        "If you say “use your judgement”: {}",
+                                        e.assumptions.join("; ")
+                                    )),
+                                )
                             })
                             .child(Textarea::new(&self.reply))
                             .child(div().t_tertiary().text_color(c.fg2).child(format!(
-                                "Not sure yet? Type a question and ask the {who}; the chat shows under Escalations. \
-                                 Picking an option sends the text as context instead.",
-                                who = workflow::chat_role(t).as_str()
+                                "Not sure? Type a question and ask the {}. If you pick an option instead, your text \
+                                 goes with it.",
+                                workflow::chat_role(t).as_str()
                             )))
                             .child(
                                 h_flex()
@@ -195,7 +203,6 @@ impl Workspace {
                                     .child(
                                         Button::new("chat")
                                             .label(format!("Ask the {}", workflow::chat_role(t).as_str()))
-                                            .tooltip("A short run of the agent: it answers, asks back, or settles the decision")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 let text = this.reply_text(cx);
                                                 if !text.is_empty() {
@@ -222,7 +229,7 @@ impl Workspace {
                         .child(
                             div()
                                 .text_color(c.needs_you)
-                                .child("The refiner has questions. They are in the Conversation below."),
+                                .child("The refiner has questions for you. They're in the Conversation below."),
                         )
                         .child(Textarea::new(&self.reply))
                         .child(h_flex().gap_2().child(Button::new("answer").primary().label("Send answer").on_click(
@@ -238,12 +245,9 @@ impl Workspace {
                     // An empty proposal closes the request: say so on the button.
                     let nothing = workflow::parse_proposal(t).is_ok_and(|d| d.is_empty());
                     let (hint, label) = if nothing {
-                        (
-                            "The refiner found nothing left to build. Approving closes this request.",
-                            "Approve → close as done",
-                        )
+                        ("The refiner found nothing left to build. Approving closes this request.", "Close as done")
                     } else {
-                        ("Review the spec and proposed tickets below.", "Approve spec → create tickets")
+                        ("Review the spec and proposed tickets below.", "Approve spec")
                     };
                     actions = actions
                         .child(div().text_color(c.needs_you).child(hint))
@@ -262,7 +266,7 @@ impl Workspace {
                 }
                 Status::MergeReview => {
                     actions = actions
-                        .child(div().text_color(c.needs_you).child("Approved by the reviewer. Merge it?"))
+                        .child(div().text_color(c.needs_you).child("The reviewer approved this. Merge it?"))
                         .child(
                             Button::new("review-changes-open")
                                 .primary()
@@ -295,17 +299,14 @@ impl Workspace {
                                             .label("Open pull request")
                                             .on_click(move |_, _, cx| cx.open_url(&url)),
                                     )
-                                    .child(
-                                        Button::new("check-pr")
-                                            .label("Check now")
-                                            .tooltip("Ask GitHub about the PR now instead of at the next poll")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(s) = this.session() {
-                                                    s.send(Command::Reload);
-                                                }
-                                                cx.notify();
-                                            })),
-                                    ),
+                                    .child(Button::new("check-pr").label("Check now").on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if let Some(s) = this.session() {
+                                                s.send(Command::Reload);
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))),
                             );
                     }
                 }
@@ -314,15 +315,15 @@ impl Workspace {
                     let (label, tip) = match (&t.meta.skill, &t.meta.setup) {
                         (Some(s), _) => (
                             s.action.label(),
-                            "Commits this change to .agents/skills/ and merges it. Edit the draft file first to change it.",
+                            "Commits this change to .agents/skills/ and merges it. Edit the draft file first if you want changes.",
                         ),
                         _ if t.meta.trust.is_some() => (
                             "Loosen this gate",
-                            "Writes the new setting to .dibber/project.toml; dismiss the card to keep the gate as it is",
+                            "Saves the new setting to .dibber/project.toml. Dismiss the card to keep the gate as it is.",
                         ),
                         (None, Some(_)) => (
                             "Apply this setup",
-                            "Writes the settings shown to .dibber/project.toml and keeps what you already set.",
+                            "Saves these settings to .dibber/project.toml. Anything you already set stays.",
                         ),
                         (None, None) => ("Promote", "Move it onto the board as work"),
                     };
@@ -335,14 +336,12 @@ impl Workspace {
                 }
                 Status::Acceptance => {
                     let ask = match t.meta.demo.as_ref() {
-                        None => {
-                            "Its tickets are done. A demo run will walk its scenarios on the merged base.".to_string()
-                        }
+                        None => "Its tickets are done. A demo will run through its scenarios next.".to_string(),
                         Some(d) if d.error.is_some() => {
-                            "The demo couldn't run; Demo below says why. Did the request work anyway?".to_string()
+                            "The demo couldn't run. Demo below says why. Did the request work anyway?".to_string()
                         }
                         Some(d) => {
-                            format!("Demo: {} of {} scenarios passed, details below. Did it work?", d.passed, d.total)
+                            format!("{} of {} demo scenarios passed. Did it work?", d.passed, d.total)
                         }
                     };
                     actions = actions
@@ -350,7 +349,7 @@ impl Workspace {
                         .child(
                             Button::new("accept")
                                 .primary()
-                                .label("Accept: it works")
+                                .label("It works")
                                 .on_click(cx.listener(|this, _, window, cx| this.act(HumanAction::Accept, window, cx))),
                         )
                         .child(Textarea::new(&self.reply))
@@ -359,10 +358,8 @@ impl Workspace {
                                 .gap_2()
                                 .child(
                                     Button::new("reply-demo")
-                                        .label("Reply → follow-up request")
-                                        .tooltip(
-                                            "Closes this request and files what you wrote as a new request in Intake",
-                                        )
+                                        .label("Send as a follow-up request")
+                                        .tooltip("Closes this request and files your reply as a new one")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let text = this.reply_text(cx);
                                             if !text.is_empty() {
@@ -510,7 +507,7 @@ impl Workspace {
             .map(|k| k.id())
             .collect();
         let dismiss_tip = if open_kids.is_empty() {
-            "Close this without doing it. Anything in the reply box becomes the reason.".to_string()
+            "Close this without doing it. Your reply becomes the reason.".to_string()
         } else {
             format!("Close this request and its open tickets {} without doing them.", open_kids.join(", "))
         };
@@ -559,7 +556,7 @@ impl Workspace {
                                         .ghost()
                                         .small()
                                         .label("Unpin")
-                                        .tooltip("Drop the manual position; order by score again")
+                                        .tooltip("Go back to ordering by score")
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             this.send(Command::SetRanks(vec![(unpin_id.clone(), None)]))
                                         })),
@@ -571,10 +568,7 @@ impl Workspace {
                                         .ghost()
                                         .small()
                                         .label("Ask again")
-                                        .tooltip(
-                                            "Dismiss this request and its open tickets, and file what you first asked \
-                                             as a new request, so the refiner writes it up from the start.",
-                                        )
+                                        .tooltip("Start this request over from what you first asked")
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             this.send(Command::AskAgain { ticket: ask_again_id.clone() })
                                         })),
@@ -590,7 +584,7 @@ impl Workspace {
                                         .tooltip(if is_request {
                                             "Send it back to the refiner as a new request."
                                         } else {
-                                            "Put it back in the backlog. Its work so far is kept on its branch."
+                                            "Put it back in the backlog. Its branch keeps the work so far."
                                         })
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -605,7 +599,7 @@ impl Workspace {
                                         .ghost()
                                         .small()
                                         .label("Restore")
-                                        .tooltip("Put this archived ticket back on the board")
+                                        .tooltip("Put it back on the board")
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             this.send(Command::Restore { ticket: restore_id.clone() })
                                         })),
@@ -980,7 +974,7 @@ impl Workspace {
             Some(p) => {
                 let quiet = p.last_event.elapsed().as_secs();
                 let activity = if quiet >= 30 {
-                    format!("no output for {quiet}s; the model may be loading or thinking")
+                    format!("No output for {quiet}s. The model may be loading or thinking")
                 } else {
                     p.activity.clone()
                 };
@@ -1015,7 +1009,6 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .label(if open { "Hide log ▾" } else { "Show log ▴" })
-                    .tooltip("The agent's thinking, tool calls and output")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.log_open = !this.log_open;
                         this.log_scroll.scroll_to_bottom();
@@ -1204,19 +1197,14 @@ fn render_checks(t: &Ticket, c: Colors) -> AnyElement {
             )
     };
     let proof = match t.meta.red_green {
-        Some(Verdict::Proven) => {
-            line(c.done, "Tests prove the change".into(), "They failed before it and pass with it.".into())
-        }
+        Some(Verdict::Proven) => line(c.done, "The new tests fail without the change".into(), String::new()),
         Some(Verdict::NotRed) => line(
             c.broken,
             "The new tests don't test the change".into(),
-            "They pass without it, so they would miss a regression.".into(),
+            "They pass without it, so they wouldn't catch a regression.".into(),
         ),
         Some(Verdict::NoTests) => line(c.broken, "No tests were added".into(), String::new()),
-        Some(Verdict::Unchecked) => {
-            line(c.fg3, "Tests not checked yet".into(), "The red-green proof hasn't run.".into())
-        }
-        None => line(c.fg3, "No proof yet".into(), "Checked when the coder hands the work over.".into()),
+        Some(Verdict::Unchecked) | None => line(c.fg3, "Tests not checked yet".into(), String::new()),
     };
     let open: Vec<_> = t.meta.follow_ups.iter().filter(|l| l.status == dibber_core::ticket::LeadStatus::Open).collect();
     let mut leads = v_flex().gap(px(space::S));
@@ -1236,9 +1224,11 @@ fn render_checks(t: &Ticket, c: Colors) -> AnyElement {
         .gap(px(space::M))
         .child(div().t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child("Proof"))
         .child(proof)
-        .child(div().pt(px(space::S)).t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child(
-            if open.is_empty() { "Nothing left open".to_string() } else { format!("Left open ({})", open.len()) },
-        ))
+        .child(
+            div().pt(px(space::S)).t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child(
+                if open.is_empty() { "Nothing left open".to_string() } else { format!("{} left open", open.len()) },
+            ),
+        )
         .child(leads)
         .into_any_element()
 }
