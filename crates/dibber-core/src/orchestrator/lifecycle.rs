@@ -69,6 +69,7 @@ impl Orchestrator {
                 Err(_) => break, // a stuck worker: recover() fixes its ticket next start
             }
         }
+        self.flush_board();
     }
 
     // ---------------- persistence (the single write path) ----------------
@@ -104,7 +105,18 @@ impl Orchestrator {
             )?;
             self.forecast_dirty = true;
             let from_s = from.map_or("new".to_string(), |s| s.to_string());
-            self.commit_board(&format!("dibber: {id} {from_s} -> {to}"));
+            let message = format!("dibber: {id} {from_s} -> {to}");
+            // Every move is in metrics.jsonl already; git gets the ones that matter
+            // on their own, and the routine ones ride along with the next.
+            let milestone = matches!(
+                to,
+                Status::Done | Status::Dismissed | Status::NeedsHuman | Status::AwaitingUser | Status::SpecReview
+            ) || from == Some(Status::NeedsHuman);
+            if milestone {
+                self.commit_board(&message);
+            } else {
+                self.note_board(&message);
+            }
             if matches!(to, Status::AwaitingUser | Status::SpecReview | Status::MergeReview | Status::NeedsHuman) {
                 self.emit(Event::NeedsAttention { ticket: id.clone(), status: to });
             }
@@ -172,11 +184,21 @@ impl Orchestrator {
         if !self.cfg.project.auto_commit {
             return;
         }
+        let message = match self.board_pending.as_slice() {
+            [] => message.to_string(),
+            queued => format!(
+                "{message}\n\nAlso:\n{}",
+                queued.iter().map(|q| format!("- {q}")).collect::<Vec<_>>().join("\n")
+            ),
+        };
         let repo = &self.cfg.repo;
         match git::current_branch(repo) {
             Ok(b) if b == self.cfg.project.base_branch => {
-                if let Err(e) = git::commit_path(repo, DIBBER_DIR, message) {
+                if let Err(e) = git::commit_path(repo, DIBBER_DIR, &message) {
                     self.emit(Event::Error(format!("auto-commit failed: {e:#}")));
+                } else {
+                    self.board_pending.clear();
+                    self.board_dirty_since = None;
                 }
             }
             Ok(b) => {
@@ -189,6 +211,35 @@ impl Orchestrator {
                 }
             }
             Err(_) => {} // not a git repo (yet): files are still saved
+        }
+    }
+
+    /// Queue a routine board change: it is saved already, and the next board
+    /// commit (a milestone, or `flush_board_if_stale`) takes it along.
+    pub(super) fn note_board(&mut self, message: &str) {
+        if !self.cfg.project.auto_commit {
+            return;
+        }
+        self.board_pending.push(message.trim_start_matches("dibber: ").to_string());
+        self.board_dirty_since.get_or_insert_with(Instant::now);
+    }
+
+    /// Commit routine changes that have waited long enough for a milestone.
+    pub(super) fn flush_board_if_stale(&mut self) {
+        if self.board_dirty_since.is_some_and(|t| t.elapsed() >= BOARD_FLUSH_AFTER) {
+            self.flush_board();
+        }
+    }
+
+    /// Commit whatever routine changes are queued.
+    pub(super) fn flush_board(&mut self) {
+        match self.board_pending.len() {
+            0 => {}
+            1 => {
+                let only = format!("dibber: {}", self.board_pending.remove(0));
+                self.commit_board(&only);
+            }
+            n => self.commit_board(&format!("dibber: {n} board updates")),
         }
     }
 

@@ -57,7 +57,7 @@ impl Orchestrator {
             }
             Effect::StartChat => {
                 // The status didn't change, so save() didn't commit the message.
-                self.commit_board(&format!("dibber: {ticket} chat"));
+                self.note_board(&format!("dibber: {ticket} chat"));
                 if self.model_down.is_some() {
                     // Replied to when the server is back (`run_queued`).
                     if !self.queued_chats.iter().any(|t| t == ticket) {
@@ -88,7 +88,7 @@ impl Orchestrator {
         }
         if !ids.is_empty() {
             self.forecast_dirty = true;
-            self.commit_board(&format!("dibber: reorder {}", ids.join(", ")));
+            self.note_board(&format!("dibber: reorder {}", ids.join(", ")));
         }
         Ok(())
     }

@@ -65,10 +65,15 @@ fn request_to_merged_code_end_to_end() {
     assert_eq!(std::fs::read_to_string(w.repo.join("hello.txt")).unwrap(), "hello\n");
     assert!(!git::branch_exists(&w.repo, "dibber/T-001"));
 
-    // Every transition was committed and recorded.
-    let log = git::git(&w.repo, &["log", "--oneline"]).unwrap();
-    assert!(log.contains("dibber: T-001 merge_review -> merging"), "{log}");
-    assert!(log.contains("Merge T-001: Add hello file"), "{log}");
+    // Every transition was committed and recorded, but the routine ones
+    // ride along with milestones: a task to done is two board commits.
+    let log = git::git(&w.repo, &["log", "--format=%B"]).unwrap();
+    assert!(log.contains("T-001 merge_review -> merging"), "{log}");
+    assert!(log.contains("T-001 todo -> in_progress"), "{log}");
+    let subjects = git::git(&w.repo, &["log", "--format=%s"]).unwrap();
+    assert!(subjects.contains("Merge T-001: Add hello file"), "{subjects}");
+    let board_commits = subjects.lines().filter(|l| l.starts_with("dibber: T-001")).count();
+    assert!(board_commits <= 2, "{subjects}");
     let m = metrics::load(&w.repo).unwrap();
     assert!(m.iter().any(|x| x.ticket == "T-001" && x.actor == "agent:reviewer" && x.to == Status::MergeReview));
     // ...and runs left transcripts.
@@ -236,13 +241,14 @@ fn set_ranks_pins_and_persists() {
     w.wait_until("T-001", "pinned", |t| t.meta.priority.as_ref().is_some_and(|p| p.rank_override == Some(1)));
     let on_disk = Board::load(&w.repo).unwrap();
     assert_eq!(on_disk.get("T-001").unwrap().meta.priority.as_ref().unwrap().rank_override, Some(1));
-    // The commit lands right after the ticket event.
+    // A reorder is routine: it waits for the next milestone, or shutdown.
+    assert!(!git::git(&w.repo, &["log", "--format=%s", "-1"]).unwrap().contains("reorder"));
+    w.handle.send(Command::Shutdown);
     let committed = (0..50).any(|_| {
         std::thread::sleep(Duration::from_millis(100));
         git::git(&w.repo, &["log", "--format=%s", "-1"]).unwrap().contains("reorder T-001")
     });
     assert!(committed, "one 'reorder' commit, unknown ids skipped");
-    w.handle.send(Command::Shutdown);
 }
 
 #[test]

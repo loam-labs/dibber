@@ -246,6 +246,8 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
             running: HashMap::new(),
             paused: paused_marker(&repo_for_pause).exists(),
             warned_branch: false,
+            board_pending: vec![],
+            board_dirty_since: None,
             next_pr_poll: Instant::now(),
             stuck_worktrees: vec![],
             next_stuck_retry: None,
@@ -420,6 +422,11 @@ struct Orchestrator {
     running: HashMap<String, Running>,
     paused: bool,
     warned_branch: bool,
+    /// Routine board changes saved but not committed yet, one line each
+    /// (`T-004 todo -> in_progress`). The next board commit lists them.
+    board_pending: Vec<String>,
+    /// When the oldest of those was saved.
+    board_dirty_since: Option<Instant>,
     /// When to next check open pull requests.
     next_pr_poll: Instant,
     /// Merged tickets whose worktree is still locked (id, branch), retried at `next_stuck_retry`.
@@ -550,6 +557,9 @@ const BLOCKED_RETRY: Duration = Duration::from_secs(10);
 /// How often leftover Docker resources (containers, networks, volumes, images) are swept
 /// besides at startup, for a machine that never restarts Dibber.
 const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
+
+/// Routine board changes wait at most this long for a milestone to commit them.
+const BOARD_FLUSH_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Turn budget of an escalation chat reply: a few looks, then an answer.
 const CHAT_TURNS: u32 = 10;
@@ -820,6 +830,7 @@ impl Orchestrator {
                 self.refresh_forecast();
             }
             self.write_daily_digest();
+            self.flush_board_if_stale();
             // Block until something happens, waking up for PR polls and
             // clock-triggered ceremonies (schedule() runs on every pass).
             let pr_wait = self.awaiting_prs().then(|| self.next_pr_poll.saturating_duration_since(Instant::now()));
@@ -832,11 +843,14 @@ impl Orchestrator {
             let stuck_wait = self.next_stuck_retry.map(|t| t.saturating_duration_since(Instant::now()));
             let blocked_wait = self.next_blocked_retry.map(|t| t.saturating_duration_since(Instant::now()));
             let sweep_wait = Some(self.next_sweep.saturating_duration_since(Instant::now()));
+            let board_wait =
+                self.board_dirty_since.map(|t| (t + BOARD_FLUSH_AFTER).saturating_duration_since(Instant::now()));
             let waits = pr_wait
                 .into_iter()
                 .chain(stuck_wait)
                 .chain(blocked_wait)
                 .chain(sweep_wait)
+                .chain(board_wait)
                 .chain(clock_wait)
                 .chain(watch_wait)
                 .chain(model_wait)
