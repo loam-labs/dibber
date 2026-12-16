@@ -93,7 +93,8 @@ pub fn brief(repo: &Path, board: &[Ticket], live: &[Live], etas: &BTreeMap<Strin
     }
     out.push_str(&format!(
         "\nAlso readable: `{DIBBER_DIR}/decisions.jsonl` (your past decisions), `{DIBBER_DIR}/metrics.jsonl` \
-         (every status change), `{DIBBER_DIR}/product.md` (goals), and the code.\n"
+         (every status change), `{DIBBER_DIR}/archive/index.md` (one line per older finished ticket), \
+         `{DIBBER_DIR}/product.md` (goals), and the code.\n"
     ));
     out
 }
@@ -140,15 +141,16 @@ pub fn doing(tool: &str, arguments: &str) -> String {
 
 /// Ticket id -> its file, relative to the repo.
 fn ticket_files(repo: &Path) -> BTreeMap<String, String> {
-    let dir = repo.join(DIBBER_DIR).join("tickets");
     let mut out = BTreeMap::new();
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(stem) = name.strip_suffix(".md") else { continue };
-        // "T-003-some-title" -> "T-003": the id is the first two dash parts.
-        let id: Vec<&str> = stem.splitn(3, '-').collect();
-        if id.len() >= 2 {
-            out.insert(format!("{}-{}", id[0], id[1]), format!("{DIBBER_DIR}/tickets/{name}"));
+    for folder in ["tickets", "archive"] {
+        for e in std::fs::read_dir(repo.join(DIBBER_DIR).join(folder)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".md") else { continue };
+            // "T-003-some-title" -> "T-003": the id is the first two dash parts.
+            let id: Vec<&str> = stem.splitn(3, '-').collect();
+            if id.len() >= 2 {
+                out.insert(format!("{}-{}", id[0], id[1]), format!("{DIBBER_DIR}/{folder}/{name}"));
+            }
         }
     }
     out

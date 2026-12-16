@@ -159,8 +159,16 @@ impl Session {
 
     /// The tickets in these statuses, highest priority first.
     pub fn column(&self, statuses: &[Status]) -> Vec<&Ticket> {
-        let mut v: Vec<&Ticket> = self.tickets.values().filter(|t| statuses.contains(&t.meta.status)).collect();
+        let mut v: Vec<&Ticket> =
+            self.tickets.values().filter(|t| !t.meta.archived && statuses.contains(&t.meta.status)).collect();
         v.sort_by(|a, b| priority::order(a, b, &self.priority));
+        v
+    }
+
+    /// Finished tickets, archived ones included, newest first.
+    pub fn finished(&self) -> Vec<&Ticket> {
+        let mut v: Vec<&Ticket> = self.tickets.values().filter(|t| t.meta.status == Status::Done).collect();
+        v.sort_by_key(|t| std::cmp::Reverse(t.meta.updated));
         v
     }
 

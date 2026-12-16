@@ -452,6 +452,13 @@ pub fn board_digest(board: &Board, leads: bool) -> String {
         part("Dismissed by the product manager (do not propose again)", dismissed),
         part("Recently done", done),
     ]);
+    if crate::archive::index_path(board.repo()).exists() {
+        parts.push(
+            "Older finished work is listed one line per ticket in `.dibber/archive/index.md`: grep it before \
+             proposing something that may already be built."
+                .to_string(),
+        );
+    }
     parts.join("\n\n")
 }
 

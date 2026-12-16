@@ -77,6 +77,9 @@ const COLUMNS: &[(&str, &[Status])] = &[
 
 /// Columns whose order you set by dragging cards (the rest follow the work).
 const REORDERABLE: &[&str] = &["Backlog", "To do"];
+/// Finished tickets the Done lane shows, newest first. The rest are a click
+/// away, with the archived ones.
+const DONE_SHOWN: usize = 10;
 /// Width of an open board lane.
 const LANE_WIDTH: f32 = 272.;
 /// The ticket panel's width.
@@ -227,6 +230,8 @@ pub struct Workspace {
     lane_scroll: HashMap<&'static str, ScrollHandle>,
     /// The board shows only this epic and its tickets.
     epic_filter: Option<String>,
+    /// The Done lane lists every finished ticket, archived ones included.
+    show_archived: bool,
     /// The board card under the pointer, for Space to peek at.
     hovered_card: Option<String>,
     /// The card shown in a quick look over the board (Space).
@@ -511,6 +516,7 @@ impl Workspace {
             _ticket_ask_enter: ticket_ask_enter,
             expanded_lanes: HashSet::new(),
             epic_filter: None,
+            show_archived: false,
             hovered_card: None,
             peek: None,
             lane_scroll: COLUMNS.iter().map(|(n, _)| (*n, ScrollHandle::new())).collect(),
