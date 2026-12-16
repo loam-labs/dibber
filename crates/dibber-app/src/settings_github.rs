@@ -59,7 +59,7 @@ impl SettingsView {
         let t = cx.theme().clone();
         let card = crate::settings::section(
             "GitHub",
-            "Dibber opens and merges pull requests with the GitHub CLI (gh), signed in as you. Without it, work merges on this computer only.",
+            "Dibber opens and merges pull requests with the GitHub CLI, gh, signed in as you. Without it, work merges on this computer only.",
             &t,
         );
         let muted = |s: &str| div().t_secondary().text_color(t.muted_foreground).child(s.to_string());

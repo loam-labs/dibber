@@ -204,8 +204,8 @@ impl Orchestrator {
         );
         match self.save(t, None, "dibber", None) {
             Ok(()) => self.emit(Event::Info(format!(
-                "{id}: this project keeps agent instructions in Dibber-only files; agents move them to AGENTS.md \
-                 and .agents/skills/ (open standards every agent tool reads)."
+                "{id}: this project keeps agent instructions in Dibber-only files. Agents move them to AGENTS.md \
+                 and .agents/skills/, the open standards every agent tool reads."
             ))),
             Err(e) => self.emit(Event::Error(format!("couldn't file the AGENTS.md chore: {e:#}"))),
         }

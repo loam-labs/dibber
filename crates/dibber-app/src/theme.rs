@@ -193,6 +193,9 @@ pub mod size {
     pub const ROW: f32 = 30.;
     /// A status dot.
     pub const DOT: f32 = 7.;
+    /// The widest a list page grows, so a row's label and its numbers stay
+    /// within one glance on a wide screen.
+    pub const PAGE: f32 = 1100.;
 }
 
 /// Type roles (after Geist): title 20, heading 16, label 14 (the default),
