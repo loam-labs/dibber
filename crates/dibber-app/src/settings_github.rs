@@ -57,11 +57,7 @@ impl SettingsView {
 
     pub(crate) fn render_github(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme().clone();
-        let card = crate::settings::section(
-            "GitHub",
-            "Dibber opens and merges pull requests with the GitHub CLI, gh, signed in as you. Without it, work merges on this computer only.",
-            &t,
-        );
+        let card = crate::settings::section("GitHub", &t);
         let muted = |s: &str| div().t_secondary().text_color(t.muted_foreground).child(s.to_string());
         let again =
             Button::new("gh-check").small().ghost().label("Check again").on_click(cx.listener(|v, _, _, cx| {
@@ -80,7 +76,9 @@ impl SettingsView {
                 .gap_2()
                 .items_center()
                 .child(div().text_color(t.warning).child("●"))
-                .child(div().t_secondary().child("The GitHub CLI isn't installed."))
+                .child(div().t_secondary().child(
+                    "Install the GitHub CLI to merge through pull requests. Until then, work merges on this computer.",
+                ))
                 .child(
                     Button::new("gh-install")
                         .small()
@@ -95,7 +93,11 @@ impl SettingsView {
                     .gap_2()
                     .items_center()
                     .child(div().text_color(t.warning).child("●"))
-                    .child(div().t_secondary().child("Not signed in."))
+                    .child(
+                        div()
+                            .t_secondary()
+                            .child("Sign in to merge through pull requests. Until then, work merges on this computer."),
+                    )
                     .child(Button::new("gh-sign-in").small().primary().label("Sign in to GitHub").on_click(
                         cx.listener(|v, _, _, cx| {
                             open_terminal(github::SIGN_IN);
@@ -104,12 +106,12 @@ impl SettingsView {
                             cx.notify();
                         }),
                     ))
-                    .when(watching, |d| d.child(muted("Finish in the terminal and browser; this updates by itself.")))
+                    .when(watching, |d| d.child(muted("Finish signing in from the terminal and browser.")))
                     .when(!watching, |d| d.child(again))
             }
         };
         card.child(body).child(v_flex().when(matches!(self.github.account, Some(Account::SignedOut)), |d| {
-            d.child(muted(&format!("Or run it yourself: {}", github::SIGN_IN)))
+            d.child(muted(&format!("Or run {} yourself.", github::SIGN_IN)))
         }))
     }
 }

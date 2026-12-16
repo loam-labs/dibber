@@ -38,7 +38,7 @@ impl Workspace {
             .and_then(|_| def.set_schedule(form.trigger, &self.cer_schedule.read(cx).value()))
             .and_then(|_| {
                 if instructions.is_empty() {
-                    anyhow::bail!("Write instructions: what should it look for?")
+                    anyhow::bail!("Add instructions that say what it should look for.")
                 }
                 Ok(())
             });
@@ -58,15 +58,7 @@ impl Workspace {
             v_flex().id("ceremonies").flex_1().min_h_0().max_w(px(size::PAGE)).p_4().gap_3().overflow_y_scroll().child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(div().t_heading().font_weight(FontWeight::BOLD).child("Ceremonies"))
-                            .child(div().t_tertiary().text_color(c.fg2).child(
-                                "Background agents that read the code and suggest tickets for your backlog. \
-                             They run only when no ticket needs the agents, and never change code themselves.",
-                            )),
-                    )
+                    .child(v_flex().flex_1().child(div().t_heading().font_weight(FontWeight::BOLD).child("Ceremonies")))
                     .child(Button::new("ceremonies-back").small().ghost().label("Board").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.view = View::Board;
@@ -149,7 +141,7 @@ impl Workspace {
                             .small()
                             .ghost()
                             .label("Run now")
-                            .tooltip("A test run, right now, even while it's off or the project is paused")
+                            .tooltip("Run it once now, even if it's off or the project is paused")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send(Command::RunCeremony { name: n2.clone() });
                                 cx.notify();
@@ -232,7 +224,7 @@ impl Workspace {
             .child(label("Instructions"))
             .when(form.builtin, |d| {
                 d.child(div().t_tertiary().text_color(c.fg2).child(
-                    "Changing these saves a project copy in .dibber/roles/; delete that file to go back to the built-in.",
+                    "Changes save a project copy in .dibber/roles/. Delete that file to go back to the built-in one.",
                 ))
             })
             .child(Textarea::new(&self.cer_instructions))

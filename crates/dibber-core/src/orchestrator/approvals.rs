@@ -93,10 +93,8 @@ impl Orchestrator {
         card.set_section(sections::GOAL, format!("{} Loosen `{}` to `{}`.", p.evidence, gate.key(), p.to.as_str()));
         card.meta.trust = Some(p);
         match self.save(card, None, "dibber", None) {
-            Ok(()) => self.emit(Event::Info(format!(
-                "{id}: your {} has earned more trust; it is waiting in the Inbox.",
-                gate.label()
-            ))),
+            Ok(()) => self
+                .emit(Event::Info(format!("{id}: your {} can be loosened. The offer is in your Inbox.", gate.label()))),
             Err(e) => self.emit(Event::Error(format!("filing the trust card failed: {e:#}"))),
         }
     }

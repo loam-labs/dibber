@@ -15,13 +15,7 @@ impl Workspace {
             .bg(c.surface)
             .border_1()
             .border_color(c.border_strong)
-            .child(
-                h_flex().gap(px(space::S)).child(div().t_strong().child("New request")).child(
-                    div().flex_1().t_secondary().text_color(c.fg2).child(
-                        "Describe what you want from the user's point of view. Dibber asks if anything is unclear.",
-                    ),
-                ),
-            )
+            .child(div().t_strong().child("New request"))
             .child(Input::new(&self.intake_title))
             .child(Textarea::new(&self.intake_text))
             .child(
@@ -678,7 +672,7 @@ impl Workspace {
                     Button::new(SharedString::from(format!("app-stop-{key}")))
                         .small()
                         .label("■ Stop")
-                        .tooltip("Stop the app and the services it started")
+                        .tooltip("Stop the app and its services")
                         .on_click(send(Command::StopApp)),
                 )
             }
@@ -686,7 +680,7 @@ impl Workspace {
                 Button::new(SharedString::from(format!("app-stop-{key}")))
                     .small()
                     .label("Starting… ■")
-                    .tooltip(format!("Starting {what} (services, setup, server). Click to cancel."))
+                    .tooltip(format!("Starting {what}. Click to cancel."))
                     .on_click(send(Command::StopApp)),
             ),
             // Another branch's app is up: one at a time.
@@ -697,10 +691,7 @@ impl Workspace {
                     .small()
                     .label(run_label)
                     .disabled(true)
-                    .tooltip(
-                        "Dibber can't start this app yet. Once there is code to run, the setup run finds out how \
-                         to start it, and this button works.",
-                    ),
+                    .tooltip("Dibber can't start this app until there is code to run."),
             ),
             _ if !s.app.runnable => row,
             _ => row.child(
@@ -708,10 +699,9 @@ impl Workspace {
                     .small()
                     .label(run_label)
                     .tooltip(if ticket.is_some() {
-                        "Try this ticket's branch yourself, with its own services, before it merges"
+                        "Try this branch yourself before it merges"
                     } else {
-                        "Start the app from the base branch in a separate copy, so your own files stay as they \
-                         are, then open it in your browser. Ctrl+R"
+                        "Start the app from the base branch and open it in your browser. Ctrl+R"
                     })
                     .on_click(send(Command::RunApp { ticket: ticket.map(str::to_string) })),
             ),
@@ -753,30 +743,18 @@ impl Workspace {
             return panel.child(div().text_color(c.fg2).child("Working out the forecast…")).into_any_element();
         };
         let finished: usize = f.history.values().sum();
-        let per_size = f.history.iter().map(|(size, n)| format!("{size:?} {n}")).collect::<Vec<_>>().join(", ");
-        let basis = if finished == 0 {
-            "Nothing has finished yet, so these are rough guesses. They sharpen as tickets get done.".to_string()
-        } else {
-            format!("Based on {finished} finished tickets, {per_size}, and how quickly you usually reply.")
-        };
         panel = panel.child(
             v_flex()
                 .gap_1()
                 .child(div().t_heading().font_weight(FontWeight::BOLD).child("Forecast"))
-                .child(div().t_tertiary().text_color(c.fg2).child(basis))
-                .when(f.low_confidence && finished > 0, |d| {
-                    d.child(
-                        div()
-                            .t_tertiary()
-                            .text_color(c.fg2)
-                            .child("Some sizes have fewer than 5 finished tickets, so rough guesses fill in for them."),
-                    )
+                .when(f.low_confidence || finished == 0, |d| {
+                    d.child(div().t_tertiary().text_color(c.fg2).child("Rough guesses until more tickets finish."))
                 })
                 .child(
                     div()
                         .t_tertiary()
                         .text_color(c.fg2)
-                        .child("\"Likely\" is an even bet. \"At the latest\" holds about 85% of the time."),
+                        .child("Likely is an even bet. At the latest holds about 85% of the time."),
                 ),
         );
 
@@ -803,7 +781,7 @@ impl Workspace {
                 div()
                     .t_tertiary()
                     .text_color(c.fg2)
-                    .child("Nothing scheduled. Requests get an ETA once their spec is approved and tickets exist."),
+                    .child("Nothing scheduled. Requests get a date once you approve their spec."),
             );
         }
         for (name, items) in groups {
@@ -826,10 +804,7 @@ impl Workspace {
         let mut history = v_flex().gap_1().child(heading("Forecast vs. actual"));
         let checks = s.forecast_checks();
         if checks.is_empty() {
-            history =
-                history.child(div().t_tertiary().text_color(c.fg2).child(
-                    "Each request's forecast is saved when its tickets are created, then compared once it's done.",
-                ));
+            history = history.child(div().t_tertiary().text_color(c.fg2).child("No finished requests to compare yet."));
         }
         for (id, title, line, ok) in checks {
             let color = match ok {

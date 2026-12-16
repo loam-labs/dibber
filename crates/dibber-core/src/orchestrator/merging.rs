@@ -22,7 +22,7 @@ impl Orchestrator {
         {
             if self.held.insert(id.to_string()) {
                 self.emit(Event::Info(format!(
-                    "{id}: merging waits until the base branch is green again ({fix} fixes it)"
+                    "{id}: merging waits until {fix} gets the base branch checks passing again"
                 )));
             }
             return;
@@ -105,7 +105,7 @@ impl Orchestrator {
             Ok(Ok(true)) if self.cfg.project.checks.is_empty() => Update::Retry,
             Ok(Ok(true)) => {
                 self.emit(Event::Info(format!(
-                    "{id}: merged {base} into the branch; running the checks before merging"
+                    "{id}: merged {base} into the branch. Running the checks before merging"
                 )));
                 self.run_branch_checks(t, pr, wt, conflict)
             }
