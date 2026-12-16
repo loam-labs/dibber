@@ -19,6 +19,7 @@
 //!    (assumptions, trust), `model_health`, `chat`, `effects`
 //! 8. `escalation`, `board`, `git`, `github`, `metrics`, `config`: asking the
 //!    human, tickets on disk, worktrees/commits/PRs, history, settings
+//!    `archive`: finished tickets filed off the board, one index line each
 //! 9. `setup`: is git ready, and where does finished work go (local or PRs);
 //!    `autonomy`: which specs and merges get approved without you;
 //!    `trust`: loosening or tightening that dial from your approval history
@@ -55,6 +56,7 @@
 //! that repo's `.dibber/` folder (see `config.rs`).
 
 pub mod agent;
+pub mod archive;
 pub mod ask;
 pub mod assumptions;
 pub mod autonomy;

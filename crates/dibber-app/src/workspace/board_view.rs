@@ -278,9 +278,19 @@ impl Workspace {
         let mut hidden: Vec<&'static str> = vec![];
         let filter = self.epic_filter.as_deref();
         for (name, statuses) in COLUMNS {
-            let mut tickets = s.column(statuses);
+            let done_lane = *name == "Done";
+            let mut tickets = if done_lane { s.finished() } else { s.column(statuses) };
             if let Some(epic) = filter {
                 tickets.retain(|t| t.id() == epic || t.meta.parent.as_deref() == Some(epic));
+            }
+            // The Done lane keeps to the newest few, archived ones on request;
+            // the lane's count still says how many there are.
+            let mut more = 0;
+            if done_lane && !self.show_archived {
+                let all = tickets.len();
+                tickets.retain(|t| !t.meta.archived);
+                tickets.truncate(DONE_SHOWN);
+                more = all - tickets.len();
             }
             let hot = tickets.iter().any(|t| waits_on_human(t));
             let working = tickets.iter().any(|t| s.running.contains_key(t.id()));
@@ -325,7 +335,31 @@ impl Workspace {
                     d.on_drop(cx.listener(move |this, p: &DraggedCard, _, cx| this.drop_card(p, None, name, cx)))
                 });
             for t in tickets.iter() {
-                cards = cards.child(self.render_card(s, t, name, c, cx));
+                let card = self.render_card(s, t, name, c, cx);
+                cards =
+                    cards.child(if t.meta.archived { div().opacity(0.6).child(card).into_any_element() } else { card });
+            }
+            if done_lane && (more > 0 || self.show_archived) {
+                let label = match (self.show_archived, more) {
+                    (true, _) => "Show only the newest".to_string(),
+                    (false, 1) => "Show 1 older ticket".to_string(),
+                    (false, n) => format!("Show {n} older tickets"),
+                };
+                cards = cards.child(
+                    div()
+                        .id("done-more")
+                        .px(px(space::S))
+                        .py(px(space::XS))
+                        .t_secondary()
+                        .text_color(c.fg2)
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(c.fg))
+                        .child(label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_archived = !this.show_archived;
+                            cx.notify();
+                        })),
+                );
             }
             let empty = tickets.is_empty();
             board = board.child(
@@ -342,7 +376,7 @@ impl Workspace {
                             .gap(px(space::S))
                             .child(div().flex_none().size(px(size::DOT)).rounded_full().bg(dot))
                             .child(div().t_strong().child(name.to_string()))
-                            .child(div().t_secondary().text_color(c.fg3).child(tickets.len().to_string()))
+                            .child(div().t_secondary().text_color(c.fg3).child((tickets.len() + more).to_string()))
                             .when(empty && self.expanded_lanes.contains(name), |d| {
                                 d.child(div().flex_1()).child(
                                     Button::new(SharedString::from(format!("collapse-{name}")))

@@ -126,6 +126,7 @@ impl Orchestrator {
                 self.poll_prs();
             }
             Command::SetRanks(ranks) => self.set_ranks(ranks)?,
+            Command::Restore { ticket } => self.restore(&ticket)?,
             Command::RunApp { ticket } => self.run_app(ticket.as_deref())?,
             Command::StopApp => {
                 if let Some(stop) = &self.app {

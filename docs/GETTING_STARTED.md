@@ -143,9 +143,18 @@ Dibber creates a `.dibber/` folder in the project:
 .dibber/
   project.toml   # how Dibber works on this project
   tickets/       # one Markdown file per ticket (committed)
+  archive/       # finished tickets off the board, and index.md with one line each
   roles/         # optional role prompt overrides
   retros/        # retro notes
 ```
+
+A finished ticket leaves the board a week after it is done, once its request
+is finished and the last retro has seen it. It moves to `archive/` and gets a
+line in `archive/index.md`, which agents read for history. After 90 days the
+archived file and its run logs and screenshots are removed, but the index
+line stays and git still has the full ticket. The Done lane shows the newest
+ten; click the line under them to see the rest, and open an archived ticket
+to restore it.
 
 What every agent should know about the project lives in `AGENTS.md` in the
 repo itself (see below), and skills in `.agents/skills/`. Older projects may

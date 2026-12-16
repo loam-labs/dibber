@@ -136,6 +136,7 @@ impl World {
     }
 }
 
+mod archive;
 mod ceremony;
 mod chat;
 mod flow;

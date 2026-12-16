@@ -7,6 +7,12 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ## [Unreleased]
 
+### Added
+
+- Finished tickets leave the board a week after they are done and move to
+  `.dibber/archive/`, with one line each in `archive/index.md`. The Done lane
+  shows the newest ten, and you can restore an archived ticket.
+
 ### Changed
 
 - A release is now the exact files of the release candidate you tested,
