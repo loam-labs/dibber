@@ -18,6 +18,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - A release is now the exact files of the release candidate you tested,
   renamed, not a rebuild. Dibber shows the version you downloaded, with its
   build number and commit under it in Settings > Updates.
+- Routine board moves no longer get a commit each. The next milestone
+  commit, such as a ticket reaching Done, lists them.
 
 ## [0.0.1] - 2026-12-13
 
