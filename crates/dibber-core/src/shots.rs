@@ -188,6 +188,10 @@ fn problems(r: &PageReport) -> Option<String> {
     if !r.console.is_empty() {
         p.push(format!("{} console error(s)", r.console.len()));
     }
+    if let Some(w) = r.overflow_width {
+        p.push(format!("the page is {w}px wide, so users scroll sideways"));
+    }
+    p.extend(r.layout.iter().take(3).cloned());
     (!p.is_empty()).then(|| p.join(", "))
 }
 
@@ -239,6 +243,17 @@ pub fn parse_section(text: &str) -> Vec<(u32, Vec<Shot>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_problems_are_noted_on_the_shot() {
+        let ok = PageReport { status: Some(200), ..Default::default() };
+        assert_eq!(problems(&ok), None);
+        let r = PageReport {
+            layout: vec!["section#play cuts off its content: 848px of content in 350px".into()],
+            ..Default::default()
+        };
+        assert_eq!(problems(&r).unwrap(), "section#play cuts off its content: 848px of content in 350px");
+    }
 
     #[test]
     fn section_round_trips() {

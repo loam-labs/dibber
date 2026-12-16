@@ -381,6 +381,9 @@ struct Running {
     stalled: Option<(String, Instant)>,
     /// An escalation chat reply (the ticket stays in Needs human), not ticket work.
     chat: bool,
+    /// The run got its wrap-up or last-turn note: an escalation now is
+    /// usually "I ran out of turns", not a question for you.
+    near_budget: bool,
 }
 
 impl Running {
@@ -395,6 +398,7 @@ impl Running {
             doing: "starting".into(),
             stalled: None,
             chat: false,
+            near_budget: false,
         }
     }
 
@@ -407,6 +411,13 @@ impl Running {
                 self.doing = format!("running {name} {args}");
             }
             AgentEvent::Turn { .. } | AgentEvent::ToolOutput { .. } => self.doing = "waiting for the model".into(),
+            AgentEvent::Harness { kind: agent::Harness::Budget, note } => {
+                // "turn 57 of 60"
+                let mut nums = note.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok());
+                if let (Some(turn), Some(max)) = (nums.next(), nums.next()) {
+                    self.near_budget |= turn + agent::WRAP_UP_TURNS >= max;
+                }
+            }
             _ => {}
         }
     }

@@ -653,6 +653,34 @@ pub fn release_claim(t: &mut Ticket) -> Result<()> {
     Ok(())
 }
 
+/// Coder runs that may run out of turns and carry on by themselves. Past
+/// this the ticket is too big for one coder, and you decide.
+pub const MAX_CONTINUATIONS: u32 = 2;
+
+/// A coder ran out of turns with work in its tree: queue the ticket again
+/// with the run's handoff in the work log, instead of asking you for "one
+/// more round". Refused past `MAX_CONTINUATIONS` or outside a coder's claim.
+pub fn continue_after_budget(t: &mut Ticket, handoff: &str) -> Result<()> {
+    if t.meta.status != Status::InProgress || t.meta.claimed_from.is_none() {
+        bail!("{}: not a claimed coder run", t.id());
+    }
+    if t.meta.continuations >= MAX_CONTINUATIONS {
+        bail!("{}: already continued {} times", t.id(), t.meta.continuations);
+    }
+    release_claim(t)?;
+    t.meta.continuations += 1;
+    t.append_section(
+        sections::WORK_LOG,
+        &format!(
+            "**Continued after running out of turns ({} of {MAX_CONTINUATIONS})**\n\nThe last run's handoff: {}\n\n\
+             Pick up from here: the work so far is still in the worktree.",
+            t.meta.continuations,
+            handoff.trim()
+        ),
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Agents -> tickets
 // ---------------------------------------------------------------------------
@@ -1281,6 +1309,24 @@ mod tests {
             follow_ups: vec![],
             proof: None,
         }
+    }
+
+    #[test]
+    fn a_coder_out_of_turns_carries_on_twice_then_you_decide() {
+        let mut t = claimed(Status::Todo);
+        continue_after_budget(&mut t, "Grid renders; keyboard row 3 still broken.").unwrap();
+        assert_eq!(t.meta.status, Status::Todo, "queued again, not Needs human");
+        assert_eq!(t.meta.continuations, 1);
+        assert!(t.section(sections::WORK_LOG).unwrap().contains("keyboard row 3 still broken"));
+
+        start_claim(&mut t).unwrap();
+        continue_after_budget(&mut t, "almost").unwrap();
+        start_claim(&mut t).unwrap();
+        assert!(continue_after_budget(&mut t, "again").is_err(), "a third time is yours to decide");
+        assert_eq!(t.meta.status, Status::InProgress);
+
+        let mut review = claimed(Status::Review);
+        assert!(continue_after_budget(&mut review, "x").is_err(), "only a coder's claim");
     }
 
     #[test]

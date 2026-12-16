@@ -94,6 +94,9 @@ pub struct PageReport {
     pub page_height: u32,
     /// Page width when it is wider than the viewport (sideways scrolling).
     pub overflow_width: Option<u32>,
+    /// Elements that don't fit: clipped content, off screen, or sticking out
+    /// of their container. Catches a broken layout the page width hides.
+    pub layout: Vec<String>,
     pub status: Option<u64>,
     pub title: String,
     pub console: Vec<String>,
@@ -123,6 +126,9 @@ impl PageReport {
             out.push_str(&format!(
                 "horizontal overflow: the page is {ow}px wide in a {w}px viewport (users must scroll sideways)\n"
             ));
+        }
+        if !self.layout.is_empty() {
+            out.push_str(&format!("layout problems, likely visible to users:{}\n", list(&self.layout)));
         }
         if !self.step_errors.is_empty() {
             out.push_str(&format!("step problems:{}\n", list(&self.step_errors)));
@@ -459,10 +465,35 @@ const REPORT: &str = r#"
       return tag + ' "' + label(el) + '"' + (s ? ' -> ' + s : '');
     });
   const de = document.documentElement;
+  // Layout: the first few elements that don't fit, outermost only.
+  const vw = de.clientWidth;
+  const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : el.classList[0] ? '.' + el.classList[0] : '');
+  const scrolls = el => /auto|scroll/.test(getComputedStyle(el).overflowX);
+  const inScroller = el => { for (let a = el.parentElement; a && a !== de; a = a.parentElement) if (scrolls(a)) return true; return false; };
+  const layout = [], flagged = [];
+  for (const el of document.body ? [...document.body.querySelectorAll('*')].slice(0, 3000) : []) {
+    if (layout.length >= 8) break;
+    if (flagged.some(a => a.contains(el)) || !visible(el)) continue;
+    const s = getComputedStyle(el), r = el.getBoundingClientRect();
+    if (/fixed|absolute/.test(s.position) || r.width <= 2 || r.height <= 2) continue;
+    let why = null;
+    if (/hidden|clip/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 2) {
+      why = name(el) + ' cuts off its content: ' + el.scrollWidth + 'px of content in ' + el.clientWidth + 'px';
+    } else if ((r.right > vw + 2 || r.left < -2) && !inScroller(el)) {
+      why = name(el) + ' is off screen: x ' + Math.round(r.left) + ' to ' + Math.round(r.right) + ' in a ' + vw + 'px viewport';
+    } else {
+      const p = el.parentElement;
+      if (p && p !== document.body && !scrolls(p)) {
+        const pr = p.getBoundingClientRect();
+        if (pr.width > 0 && r.right > pr.right + 4) why = name(el) + ' sticks out of ' + name(p) + ' by ' + Math.round(r.right - pr.right) + 'px';
+      }
+    }
+    if (why) { layout.push(why); flagged.push(el); }
+  }
   return JSON.stringify({
     url: location.href, title: document.title, status: nav ? (nav.responseStatus || null) : null,
     scroll_width: de.scrollWidth, client_width: de.clientWidth, page_height: de.scrollHeight,
-    console: d.console.slice(-20), logs: (d.logs || []).slice(-30), failed: [...new Set(failed)].slice(-20), controls,
+    layout, console: d.console.slice(-20), logs: (d.logs || []).slice(-30), failed: [...new Set(failed)].slice(-20), controls,
     text: document.body ? document.body.innerText : ''
   });
 })()
@@ -610,6 +641,7 @@ impl Session {
             viewport: [vw, vh],
             page_height,
             overflow_width: (num("scroll_width") > num("client_width") + 1).then(|| num("scroll_width")),
+            layout: strings("layout"),
             status: v["status"].as_u64(),
             title: v["title"].as_str().unwrap_or_default().to_string(),
             console: strings("console"),
@@ -840,6 +872,25 @@ mod tests {
         assert!(r.png.as_deref().is_some_and(|p| p.starts_with(b"\x89PNG")));
         assert_eq!(r.viewport, [1280, 800]);
         assert_eq!(r.overflow_width, None);
+        assert!(r.layout.is_empty(), "{:?}", r.layout);
+
+        // A grid that spills out of its card while the page hides it: no page
+        // overflow, but the layout check sees it.
+        std::fs::write(
+            dir.join("grid.html"),
+            r#"<!doctype html><title>Grid</title><body style="overflow:hidden;margin:0">
+               <div class="card" style="width:300px"><div class="row" style="display:flex">
+               <span style="flex:none;width:60px">A</span><span style="flex:none;width:60px">B</span>
+               <span style="flex:none;width:60px">C</span><span style="flex:none;width:60px">D</span>
+               <span style="flex:none;width:60px">E</span><span style="flex:none;width:60px">F</span></div></div>
+               <div class="tray" style="width:100px;overflow:hidden;white-space:nowrap">a long line that is cut off here</div>"#,
+        )
+        .unwrap();
+        let r = s.check(Some("grid.html"), &[], Capture::None).unwrap();
+        assert!(r.layout.iter().any(|l| l == "span sticks out of div.row by 60px"), "{:?}", r.layout);
+        assert!(r.layout.iter().any(|l| l.starts_with("div.tray cuts off")), "{:?}", r.layout);
+        assert_eq!(r.layout.len(), 2, "children of a flagged element aren't repeated: {:?}", r.layout);
+        assert!(r.to_text().contains("layout problems"));
 
         // A wide element on a phone: reported as overflow; full page is taller than the viewport.
         std::fs::write(

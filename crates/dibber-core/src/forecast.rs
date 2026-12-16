@@ -396,6 +396,7 @@ mod tests {
                     status: Status::Done,
                     split: TimeSplit { agent_secs: 20.0 * MIN, queue_secs: 5.0 * MIN, human_secs: 10.0 * MIN },
                     created: Utc::now(),
+                    coder_runs: 1,
                     done: Some(Utc::now()),
                 };
                 (format!("T-9{i:02}"), h)

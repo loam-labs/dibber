@@ -122,7 +122,7 @@ const MAX_TOOL_OUTPUT: usize = 30_000;
 /// Screenshots kept in the conversation; older ones are replaced by a note.
 const MAX_IMAGES: usize = 3;
 /// How many turns before the limit the agent is told to wrap up.
-const WRAP_UP_TURNS: u32 = 3;
+pub(crate) const WRAP_UP_TURNS: u32 = 3;
 /// Assumed context window when the model config doesn't say.
 const DEFAULT_CONTEXT_TOKENS: u32 = 128_000;
 /// Rough size of a token, for budgeting without a tokenizer.

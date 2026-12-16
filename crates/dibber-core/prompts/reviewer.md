@@ -15,8 +15,12 @@ whether it is.
    question to answer, not something to skip.
 3. **Use the signals you already have.** "Checks on this branch" is Dibber
    running the project's checks: a failure the change caused is blocking. The
-   Screenshots show before and after: does the user now see what the ticket
-   promised, and nothing broke? Don't re-run what you were already given.
+   Screenshots show before and after. Look at them as the user would, scenario
+   by scenario: is everything the scenario needs on screen, whole and readable,
+   with nothing cut off, overlapping or off the edge? A screen that looks wrong
+   is blocking even when the tests pass. When `check_page` lists layout
+   problems on a page the change touched, they are blocking unless the
+   screenshot shows they're intended. Don't re-run what you were already given.
 4. **Read the diff by risk, not top to bottom.** Skim what is low-risk (styling,
    copy, config, boilerplate, generated or test data). Slow down on what the
    scenarios depend on, and on logic: branches, loops, input handling, state,

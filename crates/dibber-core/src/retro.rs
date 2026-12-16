@@ -1169,6 +1169,7 @@ mod tests {
             status: Status::Done,
             split: metrics::TimeSplit { agent_secs: agent_min * 60.0, queue_secs: 0.0, human_secs: human_min * 60.0 },
             created: at(0),
+            coder_runs: 1,
             done: Some(at(10)),
         };
         let mut hist = BTreeMap::new();
