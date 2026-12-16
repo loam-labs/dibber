@@ -107,6 +107,8 @@ pub enum Harness {
     ChecksBroken,
     /// Submit refused: a merge/rebase half done, or conflict markers left.
     GitUnfinished,
+    /// Submit refused: an ignore rule in the worktree hides `.dibber/`.
+    DibberHidden,
     /// The model server was unreachable; waiting before asking again.
     ModelRetry,
     /// The model server takes only so many requests at once (`max_concurrent`);
@@ -244,10 +246,10 @@ pub fn run(
                         let refusal = match (unanswered(&input.open_items, responses), unfinished_git(ctx)) {
                             (Some(r), _) => Some((Harness::ItemsUnanswered, r)),
                             (None, Some(r)) => Some((Harness::GitUnfinished, r)),
-                            (None, None) => {
+                            (None, None) => dibber_hidden(ctx).map(|r| (Harness::DibberHidden, r)).or_else(|| {
                                 format_tree(&spec.format, ctx, on_event);
                                 gate(&baseline, ctx, on_event).map(|r| (Harness::ChecksBroken, r))
-                            }
+                            }),
                         };
                         if let Some((kind, refusal)) = refusal {
                             on_event(AgentEvent::Harness { kind, note: String::new() });
@@ -508,6 +510,17 @@ fn unfinished_git(ctx: &ToolCtx) -> Option<String> {
     Some(format!(
         "error: submit refused: {why} in your worktree. Resolve every conflict by editing the files so no \
          conflict markers are left, then call submit_for_review again."
+    ))
+}
+
+/// Dibber commits the worktree with `.dibber/` left out, which git refuses
+/// once an ignore rule covers that folder: refuse until the rule is gone.
+fn dibber_hidden(ctx: &ToolCtx) -> Option<String> {
+    let rule = crate::git::dibber_ignore_rule(&ctx.root)?;
+    Some(format!(
+        "error: submit refused: the ignore rule `{rule}` hides `.dibber/` from git. Dibber keeps its tickets \
+         there and can't commit your work while it is ignored. Remove that rule, then call submit_for_review \
+         again. A check that fails only on files in `.dibber/` isn't yours to fix: say so in your work log."
     ))
 }
 
@@ -987,6 +1000,39 @@ mod tests {
             matches!(&seen[0][1], Msg::User(u) if u.contains("# Checks before your change") && u.contains("passed"))
         );
         assert!(seen[2].iter().any(|m| matches!(m, Msg::Tool { content, .. } if content.contains("submit refused"))));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn submit_is_refused_while_an_ignore_rule_hides_the_dibber_folder() {
+        let (repo, ctx) = setup("hidden");
+        crate::git::git(&repo, &["init", "-q"]).unwrap();
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        let spec = coder_with_checks(&repo, vec![]);
+        let llm = S::new(vec![
+            S::call(
+                "edit_file",
+                json!({"path":".gitignore","old_text":"node_modules/","new_text":"node_modules/\n.dibber/"}),
+            ),
+            S::call("submit_for_review", json!({"work_log":"lint is quiet now"})),
+            S::call(
+                "edit_file",
+                json!({"path":".gitignore","old_text":"node_modules/\n.dibber/","new_text":"node_modules/"}),
+            ),
+            S::call("submit_for_review", json!({"work_log":"put it back"})),
+        ]);
+        let mut kinds = vec![];
+        let out = run(&spec, &input(), &llm, &ctx, 10, &mut |e| {
+            if let AgentEvent::Harness { kind, .. } = e {
+                kinds.push(kind);
+            }
+        });
+        assert!(matches!(out, Outcome::SubmitForReview { ref work_log, .. } if work_log == "put it back"), "{out:?}");
+        assert!(kinds.contains(&Harness::DibberHidden));
+        let seen = llm.seen.lock().unwrap();
+        assert!(
+            seen[2].iter().any(|m| matches!(m, Msg::Tool { content, .. } if content.contains(".gitignore:2:.dibber/")))
+        );
         let _ = std::fs::remove_dir_all(&repo);
     }
 

@@ -736,7 +736,8 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
                     "Retry, or adjust the ticket first?",
                     vec![
                         Choice::new("Retry", "Run the same role again as-is", None),
-                        Choice::new("Retry on strong tier", "Use the stronger (maybe paid) model", None),
+                        Choice::new("Retry on strong tier", "Use the stronger model, which may be paid", None),
+                        Choice::new("Move to backlog", "Park it until the cause is fixed", Some(Status::Backlog)),
                     ],
                 ),
             )?;
@@ -1213,10 +1214,12 @@ pub fn apply_chat(t: &mut Ticket, role: Role, outcome: Outcome, rules: &Rules) -
             t.append_section(sections::ESCALATIONS, &format!("**{who}:** {}", message.trim()));
             t.touch();
         }
-        // A problem Dibber itself raised, back again: an agent's answer can't
-        // change its cause, so sending it on would only go round again.
+        // A problem Dibber itself raised, back again: an agent's answer alone
+        // can't change its cause, so sending it on would only go round again.
+        // Your words in the chat can, so with them the answer goes through.
         Outcome::Resolve { decision, .. }
-            if t.meta.escalation.as_ref().is_some_and(|e| e.raised_by.is_none() && e.repeats > 0) =>
+            if t.meta.escalation.as_ref().is_some_and(|e| e.raised_by.is_none() && e.repeats > 0)
+                && !you_spoke_since_raised(t) =>
         {
             t.append_section(
                 sections::ESCALATIONS,
@@ -1244,6 +1247,12 @@ pub fn apply_chat(t: &mut Ticket, role: Role, outcome: Outcome, rules: &Rules) -
         other => bail!("{}: {other:?} is not an answer in a chat", t.id()),
     }
     Ok(())
+}
+
+/// Did you write in the chat after the open escalation was raised?
+fn you_spoke_since_raised(t: &Ticket) -> bool {
+    let log = t.section(sections::ESCALATIONS).unwrap_or("");
+    log.rfind("**Raised by ").is_some_and(|at| log[at..].contains("\n**You:** "))
 }
 
 /// "Coder", for chat lines.
@@ -1899,6 +1908,29 @@ mod tests {
         // You still decide.
         apply_human(&mut t, HumanAction::ResolveEscalation { choice: Some(0), note: String::new() }, &rules).unwrap();
         assert_eq!(t.meta.status, Status::MergeReview);
+    }
+
+    #[test]
+    fn your_words_in_the_chat_let_an_agent_answer_a_repeated_problem() {
+        let rules = Rules::default();
+        let failed = || Escalation::system("The agent run failed: x", "Retry?", vec![Choice::new("Retry", "", None)]);
+        let mut t = ticket(Status::InProgress);
+        escalate(&mut t, Status::ChangesRequested, failed()).unwrap();
+        apply_human(&mut t, HumanAction::ResolveEscalation { choice: Some(0), note: String::new() }, &rules).unwrap();
+        move_to(&mut t, Status::InProgress).unwrap();
+        escalate(&mut t, Status::ChangesRequested, failed()).unwrap();
+        assert_eq!(t.meta.escalation.as_ref().unwrap().repeats, 1);
+
+        let answer = || Outcome::Resolve { choice: None, decision: "Remove the ignore rule first.".into() };
+        apply_human(&mut t, HumanAction::Chat { text: "The ignore rule is the cause.".into() }, &rules).unwrap();
+        apply_chat(&mut t, Role::Coder, answer(), &rules).unwrap();
+        assert_eq!(t.meta.status, Status::ChangesRequested, "you said what changes, so it goes on");
+
+        // Raised once more: your earlier words belong to the last round.
+        move_to(&mut t, Status::InProgress).unwrap();
+        escalate(&mut t, Status::ChangesRequested, failed()).unwrap();
+        apply_chat(&mut t, Role::Coder, answer(), &rules).unwrap();
+        assert_eq!(t.meta.status, Status::NeedsHuman);
     }
 
     #[test]

@@ -39,6 +39,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- A coder can no longer hide `.dibber/` with an ignore rule, which broke
+  every commit of its ticket. Its submit is refused until the rule is gone.
+- When the same problem comes back, your words in the chat now let the
+  agent's answer go through instead of leaving the ticket stuck.
 - Before screenshots work again for projects whose app runs in a dev
   container.
 

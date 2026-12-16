@@ -615,6 +615,25 @@ pub fn unfinished_operation(dir: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The ignore rule in `dir`'s own files that hides `.dibber/` from git, as
+/// `.gitignore:22:.dibber/`. Dibber commits ticket work with `.dibber/`
+/// excluded, and git refuses that pathspec once the folder is ignored, so an
+/// agent that adds such a rule (to quiet a linter, say) breaks every commit.
+/// Rules from outside the checkout (your global excludes) aren't the agent's.
+pub fn dibber_ignore_rule(dir: &Path) -> Option<String> {
+    let probe = format!("{DIBBER_DIR}/tickets/T-0.md");
+    let (ignored, out, _) = git_raw(dir, &["check-ignore", "-v", "--no-index", &probe]).ok()?;
+    let rule = out.split('\t').next()?.trim();
+    let mut parts = rule.splitn(3, ':');
+    let (source, pattern) = (parts.next()?, parts.nth(1)?);
+    let in_checkout = !source.is_empty()
+        && !pattern.starts_with('!')
+        && !Path::new(source).is_absolute()
+        && !source.starts_with(".git/")
+        && dir.join(source).is_file();
+    (ignored && in_checkout).then(|| rule.to_string())
+}
+
 /// `git merge --no-ff`. Ok(Ok(sha)) merged, Ok(Err(text)) conflicted (and aborted).
 /// A conflict only in `.dibber/` is settled by keeping this checkout's copy:
 /// the base branch owns those files.

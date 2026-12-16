@@ -64,13 +64,13 @@ impl Escalation {
         if self.repeats > 0 {
             out.push_str(&format!(
                 "**This is the same problem again**, {} times now. Answering the same way will only repeat it: \
-                 the cause has to change first.\n\n",
+                 the cause has to change first. Tell the agent what to change in the chat, or move it to the backlog.\n\n",
                 self.repeats + 1
             ));
         }
         out.push_str(&format!("**Decision needed**: {}\n", self.decision.trim()));
         for (i, c) in self.options.iter().enumerate() {
-            let rec = if i == 0 { " (recommended)" } else { "" };
+            let rec = if i == 0 && self.repeats == 0 { " (recommended)" } else { "" };
             out.push_str(&format!("- {}{rec}: {}\n", c.label, c.tradeoff));
         }
         if !self.assumptions.is_empty() {
@@ -85,7 +85,7 @@ impl Escalation {
     pub fn options_list(&self) -> String {
         let mut out = format!("Decision needed: {}\n", self.decision.trim());
         for (i, c) in self.options.iter().enumerate() {
-            let rec = if i == 0 { " (recommended)" } else { "" };
+            let rec = if i == 0 && self.repeats == 0 { " (recommended)" } else { "" };
             let tradeoff =
                 if c.tradeoff.trim().is_empty() { String::new() } else { format!(": {}", c.tradeoff.trim()) };
             out.push_str(&format!("{i}. {}{rec}{tradeoff}\n", c.label.trim()));
