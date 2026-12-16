@@ -421,6 +421,10 @@ pub struct Meta {
     /// (see `archive.rs`). Its file and history are kept.
     #[serde(default, skip_serializing_if = "is_false")]
     pub archived: bool,
+    /// Coder runs that ran out of turns and were continued without asking
+    /// you (see `workflow::continue_after_budget`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub continuations: u32,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
 }
@@ -487,6 +491,7 @@ impl Ticket {
                 checks_owed: None,
                 demo: None,
                 archived: false,
+                continuations: 0,
                 created: now,
                 updated: now,
             },

@@ -62,15 +62,45 @@ with the version you verified, where you saw it and today's date, for example
 install current stable unless a version is pinned for a reason you state.
 
 ## Definition of ready (every ticket)
-- It has an outcome the end user can see or use, and at least one scenario.
+<!-- INVEST (Bill Wake, 2003); thin vertical slices and the walking skeleton (Alistair Cockburn). -->
+- It has an outcome the end user can see or use, and one to three scenarios.
+  More than three is refused: it is several tickets.
 - It is a thin vertical slice through everything needed for that outcome, not
-  a layer ("backend", then "frontend"). Splitting by user-visible step or by
-  scenario usually works.
+  a layer ("backend", then "frontend", then "tests"). Tests ship with the
+  slice they prove, never as a ticket of their own.
 - The product still works after it merges on its own.
-- It is size XS, S or M. Small tickets are easier to estimate, review and fix.
+- A coder finishes it in one sitting: about 30 turns and a diff a reviewer can
+  read carefully, a few hundred changed lines at most. If you can't say which
+  files it touches, it is too big or needs a spike first.
+- It is size XS, S or M.
 
-Start with the thinnest slice that works end to end, then add to it. Leave
-nice-to-haves out; they can be a later request.
+## Splitting
+<!-- Patterns from Mike Cohn's SPIDR and the Humanizing Work story-splitting guide. -->
+Split before you size. Look for a seam, in this order:
+1. **Something new** (a new app, page, game, service): the first ticket is a
+   walking skeleton. It is reachable where users will find it, does the one
+   core interaction in its simplest form, and fits on screen. Everything else
+   is a later ticket that builds on it.
+2. **Paths:** the happy path first; each alternative, error or edge case
+   is its own ticket.
+3. **Rules:** start with the simplest rule; scoring, limits, streaks and
+   validation variants come one per ticket.
+4. **Data:** one fixed or small set of data first; generated, daily, large or
+   user-supplied data later.
+5. **Interfaces:** one input or device first; the second keyboard, mobile
+   layout or another channel later.
+6. **Persistence and polish:** remembering state, animation, sound and
+   onboarding text are their own tickets.
+7. **Unknowns:** when you can't tell how to build it, the first ticket is a
+   small spike whose outcome is a decision written in the repo.
+
+For example, "a new daily word game with scoring and streaks" is not one
+ticket. It is: a playable page with one fixed word and guess feedback; the
+game's special mechanic; win and loss with a score; the daily word; the streak
+and "already played today"; polish. Each one is playable when it merges.
+
+A request usually becomes two to six tickets. One ticket for a whole new
+feature means you haven't split it.
 
 ## Sizing
 XS: a few lines. S: one focused change with tests. M: several files or a new
@@ -79,7 +109,8 @@ component. L: too big; split it. If an L truly can't be split, say why in
 
 Size by comparison, not by imagining every step: if "Recently finished
 tickets" is attached, find the most similar past ticket and start from its
-size. When torn between two sizes, pick the larger.
+size. When torn between two sizes, pick the larger. A past ticket that needed more than one coder
+run was bigger than its size said: size like it, or split.
 
 ## Priority (optional)
 Dibber orders work by value × confidence × risk ÷ size. Score a ticket only

@@ -209,6 +209,12 @@ fn safe(path: &str) -> bool {
 /// The files git would keep (tracked, or untracked and not ignored) that exist
 /// on the host as plain files, with their stamp and executable bit.
 fn host_files(host: &Path) -> Result<BTreeMap<String, HostFile>> {
+    // A base export for "before" screenshots has no `.git`: all of it is wanted.
+    if !host.join(".git").exists() {
+        let mut out = BTreeMap::new();
+        walk_files(host, "", &mut out);
+        return Ok(out);
+    }
     // `100755 <sha> 0\t<path>`: the mode says what is executable.
     let tracked = git(host, &["ls-files", "-z", "-s"])?;
     let others = git(host, &["ls-files", "-z", "--others", "--exclude-standard"])?;
@@ -224,6 +230,32 @@ fn host_files(host: &Path) -> Result<BTreeMap<String, HostFile>> {
         }
     }
     Ok(out)
+}
+
+/// Every plain file under `dir`, for a folder that isn't a git checkout.
+fn walk_files(dir: &Path, prefix: &str, out: &mut BTreeMap<String, HostFile>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
+        let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() && safe(&rel) {
+            walk_files(&e.path(), &rel, out);
+        } else if let (true, Some(stamp)) = (safe(&rel), stamp_of(&e.path())) {
+            out.insert(rel, HostFile { stamp, exec: executable(&e.path()) });
+        }
+    }
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) -> bool {
+    false
 }
 
 /// What a push does.
@@ -259,6 +291,11 @@ fn ignored_generated(host: &Path) -> Result<Vec<String>> {
 fn ignored_by_git(host: &Path, paths: &[String]) -> Result<HashSet<String>> {
     if paths.is_empty() {
         return Ok(HashSet::new());
+    }
+    // Not a checkout, like a base export: the usual generated folders count as ignored.
+    if !host.join(".git").exists() {
+        let generated = |p: &&String| p.split('/').next().is_some_and(|top| GENERATED_DIRS.contains(&top));
+        return Ok(paths.iter().filter(generated).cloned().collect());
     }
     let input = paths.iter().map(|p| format!("{p}\0")).collect::<String>();
     let out =
@@ -480,6 +517,20 @@ mod tests {
         assert_eq!(l.all.len(), 2);
         assert!(l.complete);
         assert!(!parse_listing(b"./a.rs\0").complete);
+    }
+
+    #[test]
+    fn a_folder_without_git_lists_every_file() {
+        let dir = std::env::temp_dir().join(format!("dibber-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app/games")).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        std::fs::write(dir.join("app/games/page.tsx"), "x").unwrap();
+        let files = host_files(&dir).unwrap();
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["app/games/page.tsx", "package.json"]);
+        let probes = vec!["node_modules/x".to_string(), "app/games/page.tsx".to_string()];
+        assert_eq!(ignored_by_git(&dir, &probes).unwrap(), HashSet::from(["node_modules/x".to_string()]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
