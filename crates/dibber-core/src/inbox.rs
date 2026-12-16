@@ -120,7 +120,7 @@ pub fn quick_actions(t: &Ticket) -> (Vec<QuickAction>, Option<SendBack>) {
                 .enumerate()
                 .map(|(i, c)| {
                     let key = char::from(b'1' + i as u8);
-                    let label = if i == 0 { format!("{} (recommended)", c.label) } else { c.label.clone() };
+                    let label = if i == 0 { format!("Recommended: {}", c.label) } else { c.label.clone() };
                     let action = HumanAction::ResolveEscalation { choice: Some(i), note: String::new() };
                     qa(key, &label, &c.tradeoff, action, true)
                 })
@@ -131,20 +131,14 @@ pub fn quick_actions(t: &Ticket) -> (Vec<QuickAction>, Option<SendBack>) {
             vec![qa(
                 'a',
                 "Loosen this gate",
-                "Writes the new setting to project.toml; dismiss the card to keep it as it is",
+                "Saves the new setting to project.toml. Dismiss the card to keep it as it is",
                 HumanAction::Promote,
                 false,
             )],
             None,
         ),
         Status::Backlog if t.meta.setup.is_some() => (
-            vec![qa(
-                'a',
-                "Apply this setup",
-                "Writes the settings to project.toml; dismiss it from the ticket",
-                HumanAction::Promote,
-                false,
-            )],
+            vec![qa('a', "Apply this setup", "Saves these settings to project.toml", HumanAction::Promote, false)],
             None,
         ),
         Status::SpecReview => {
@@ -154,7 +148,7 @@ pub fn quick_actions(t: &Ticket) -> (Vec<QuickAction>, Option<SendBack>) {
             (vec![qa('a', "Approve the merge", "", HumanAction::ApproveMerge, false)], Some(SendBack::Merge))
         }
         Status::Acceptance if t.meta.demo.is_some() => (
-            vec![qa('a', "Accept the request", "It worked: the request is done", HumanAction::Accept, false)],
+            vec![qa('a', "Accept the request", "Marks the request done", HumanAction::Accept, false)],
             Some(SendBack::Demo),
         ),
         // Only when every question has a recommended option to take.
@@ -279,7 +273,7 @@ fn ask(t: &Ticket) -> (String, String, usize) {
             let n = workflow::parse_proposal(t).map_or(0, |d| d.len());
             let story = first_line(t.section(sections::USER_STORY).unwrap_or(""));
             (
-                format!("Approve the spec ({n} ticket{})", if n == 1 { "" } else { "s" }),
+                format!("Approve the spec for {n} ticket{}", if n == 1 { "" } else { "s" }),
                 waiting_reason(t, sections::CONVERSATION).unwrap_or(story),
                 n,
             )
@@ -389,7 +383,7 @@ mod tests {
         let (actions, send_back) = quick_actions(&stuck);
         assert_eq!(
             actions.iter().map(|a| (a.key, a.label.as_str())).collect::<Vec<_>>(),
-            vec![('1', "Keep (recommended)"), ('2', "Drop")]
+            vec![('1', "Recommended: Keep"), ('2', "Drop")]
         );
         assert_eq!(
             actions[0].with_note(" users asked "),

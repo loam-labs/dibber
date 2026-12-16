@@ -312,7 +312,7 @@ impl Workspace {
             Ok(g) => (g.projects, g.notify, None),
             Err(e) => (vec![], NotifyConfig::default(), Some(format!("Could not read ~/.dibber/config.toml: {e:#}"))),
         };
-        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name, e.g. recipe-app"));
+        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("recipe-app"));
         let new_parent = default_parent(&projects);
         let intake_title = cx.new(|cx| InputState::new(window, cx).placeholder("Short title"));
         let intake_text = cx.new(|cx| {
@@ -320,13 +320,11 @@ impl Workspace {
                 .auto_grow(2, 6)
                 .placeholder("What do you want? Describe it from the user's point of view…")
         });
-        let reply = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Your answer / note…"));
-        let inbox_note = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("A note for your decision, or why you send it back. Optional…")
-        });
+        let reply = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Your answer or note…"));
+        let inbox_note =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add a note, or say why you're sending it back…"));
         let inbox_keys = cx.focus_handle();
-        let ask_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Ask about the project, e.g. when will R-001 land?"));
+        let ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("When will R-001 land?"));
         let ask_enter = cx.subscribe_in(&ask_input, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.send_question(None, window, cx);
@@ -338,13 +336,13 @@ impl Workspace {
                 this.ask_about_ticket(window, cx);
             }
         });
-        let cer_name = cx.new(|cx| InputState::new(window, cx).placeholder("name, e.g. flaky-tests"));
-        let cer_desc = cx.new(|cx| InputState::new(window, cx).placeholder("One line: what it looks for"));
+        let cer_name = cx.new(|cx| InputState::new(window, cx).placeholder("flaky-tests"));
+        let cer_desc = cx.new(|cx| InputState::new(window, cx).placeholder("What it looks for, in one line"));
         let cer_schedule = cx.new(|cx| InputState::new(window, cx));
         let cer_instructions = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(6, 18).placeholder(
-                "What should this agent look for, and how? e.g. \"Run the test suite three times and propose a \
-                 ticket for every test that doesn't pass every time.\"",
+                "What should this agent look for, and how? For example, run the test suite three times and propose \
+                 a ticket for every test that doesn't pass every time.",
             )
         });
 
@@ -444,9 +442,9 @@ impl Workspace {
                             let _ = handle.update(cx, |_, window, cx| {
                                 for name in gone {
                                     window.push_notification(
-                                        Notification::new().title(format!("Removed {name}")).message(
-                                            "Its folder was deleted or moved. Add it again with + if it moved.",
-                                        ),
+                                        Notification::new()
+                                            .title(format!("Removed {name}"))
+                                            .message("Its folder is gone. If you moved it, add it again with +."),
                                         cx,
                                     );
                                 }
@@ -1118,10 +1116,15 @@ impl Render for Workspace {
                 }
             }
             None => {
-                main = main
-                    .child(v_flex().size_full().items_center().justify_center().gap_2().text_color(c.fg2).child(
-                    "Add a project folder in the sidebar to get started. It can be new or existing, with or without git.",
-                ));
+                main = main.child(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .text_color(c.fg2)
+                        .child("Add a project from the sidebar to get started. Any folder works."),
+                );
             }
         }
         if let (Some(i), Some(s)) = (active, session) {

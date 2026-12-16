@@ -424,17 +424,17 @@ pub fn fix_decision(id: String, hash: &str, errors: &[String]) -> Ticket {
     use crate::escalation::{Choice, Escalation};
     let mut t = fix_ticket(id, hash, errors);
     let e = Escalation::system(
-        "The project's setup still fails, after the agents already worked on it once.",
+        "The project's setup still fails after the agents worked on it once.",
         "Let the agents try again, or set it up yourself?",
         vec![
             Choice::new(
                 "Agents try again on the strong tier",
-                "Uses the stronger model; setup runs again when the fix merges",
+                "Uses the stronger model. Setup runs again when the fix merges",
                 Some(Status::Todo),
             ),
             Choice::new(
                 "I'll fix the setup myself",
-                "Dibber runs setup again once the setup files (AGENTS.md, manifests, dev container) change",
+                "Dibber runs setup again when AGENTS.md, a manifest or the dev container changes",
                 Some(Status::Dismissed),
             ),
         ],
@@ -1094,7 +1094,7 @@ pub fn apply(repo: &Path, draft: &SetupDraft) -> Result<String> {
         std::fs::write(&path, fresh)?;
     }
     let mut line = if wrote.is_empty() {
-        "Wrote nothing to .dibber/project.toml: everything proposed was already set.".to_string()
+        "Nothing new to write. Everything proposed was already in .dibber/project.toml.".to_string()
     } else {
         format!("Wrote {} to .dibber/project.toml.", wrote.join(", "))
     };
@@ -1152,8 +1152,8 @@ pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft
     t.set_section(
         sections::GOAL,
         format!(
-            "Set this project up from what the repository says: approving writes the settings below to \
-             `.dibber/project.toml`{chores}. Nothing changes until you approve. Dismiss it to keep project.toml as it is."
+            "Approving writes the settings below to `.dibber/project.toml`{chores}. Dismiss it to keep \
+             project.toml as it is."
         ),
     );
 
@@ -1216,8 +1216,8 @@ pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft
         t.set_section(
             sections::AGENTS_DRAFT,
             format!(
-                "Approving files the chore \"{AGENTS_TITLE}\" with this draft. Agents write the file on a branch and it \
-                 merges like any change; it isn't written directly.\n\n{}",
+                "Approving files the chore \"{AGENTS_TITLE}\" with this draft. Agents write the file on a branch, \
+                 and it merges like any other change.\n\n{}",
                 indented(&draft.agents_md)
             ),
         );
@@ -1226,9 +1226,9 @@ pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft
         t.set_section(
             sections::DEVCONTAINER_DRAFT,
             format!(
-                "Approving files the chore \"{DEVCONTAINER_TITLE}\" with this draft. It runs the project's commands \
-                 in a container, so they don't depend on what is installed on your machine. Agents add the file on a \
-                 branch and it merges like any change; it isn't written directly.\n\n{}",
+                "Approving files the chore \"{DEVCONTAINER_TITLE}\" with this draft. The project's commands then run \
+                 in a container instead of on your machine. Agents add the file on a branch, and it merges like any \
+                 other change.\n\n{}",
                 indented(&draft.devcontainer)
             ),
         );
@@ -1237,8 +1237,8 @@ pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft
         t.set_section(
             sections::PRODUCT_DRAFT,
             format!(
-                "Approving writes this to `.dibber/product.md` (never over a file you already have). It tells agents \
-                 what the product is for; add or fix the goals yourself.\n\n{}",
+                "Approving writes this to `.dibber/product.md`. It tells agents what the product is for. Edit the \
+                 goals yourself any time.\n\n{}",
                 indented(&draft.product_md)
             ),
         );
@@ -1520,7 +1520,7 @@ mod tests {
         );
         assert_eq!(p.services["db"].image, "postgres:17");
         // A second approval changes nothing.
-        assert!(apply(&repo, &draft).unwrap().starts_with("Wrote nothing"));
+        assert!(apply(&repo, &draft).unwrap().starts_with("Nothing new to write"));
         let _ = std::fs::remove_dir_all(&repo);
     }
 

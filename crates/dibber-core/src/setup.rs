@@ -377,7 +377,7 @@ pub fn detect(repo: &Path, project: &ProjectConfig, host: &dyn CodeHost) -> GitS
             local(issues, summary)
         }
     };
-    let only_here = format!("Merges into local {base}; not backed up anywhere else");
+    let only_here = format!("Merges into local {base}. Not backed up anywhere else");
 
     let Ok(url) = git(repo, &["remote", "get-url", remote]) else {
         if project.merge == MergeMode::Local {
@@ -448,12 +448,12 @@ pub fn detect(repo: &Path, project: &ProjectConfig, host: &dyn CodeHost) -> GitS
                 format!("{ahead} commit(s) with code on your local '{base}' aren't on {remote} yet."),
                 &[&format!("Run `git push {remote} {base}`")],
             )],
-            format!("Merges into local {base}; push it to back the work up"),
+            format!("Merges into local {base}. Push it to back the work up"),
         );
     }
 
     if project.merge == MergeMode::Local {
-        return local(vec![], format!("Merges into local {base}; push it to {remote} to share"));
+        return local(vec![], format!("Merges into local {base}. Push it to {remote} to share"));
     }
     if let Err(why) = host.ready(repo, &url) {
         return not_ready(
@@ -461,7 +461,7 @@ pub fn detect(repo: &Path, project: &ProjectConfig, host: &dyn CodeHost) -> GitS
                 format!("Can't open pull requests yet: {why}"),
                 &["Install the GitHub CLI from https://cli.github.com", "Run `gh auth login`"],
             )],
-            format!("Merges into local {base}; push it to {remote} to share"),
+            format!("Merges into local {base}. Push it to {remote} to share"),
         );
     }
     GitSetup {
