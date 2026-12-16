@@ -64,7 +64,7 @@ impl Escalation {
         if self.repeats > 0 {
             out.push_str(&format!(
                 "**This is the same problem again**, {} times now. Answering the same way will only repeat it: \
-                 the cause has to change first. Tell the agent what to change in the chat, or move it to the backlog.\n\n",
+                 the cause has to change first. Tell the agent what to change in the chat.\n\n",
                 self.repeats + 1
             ));
         }

@@ -39,7 +39,6 @@ const HARNESS: &[(&str, &str)] = &[
     ("elided", "context elision: old tool output dropped to fit the window"),
     ("items_unanswered", "submit refused: blocking review items not answered"),
     ("checks_broken", "submit refused: a check that passed before now fails (the gate)"),
-    ("dibber_hidden", "submit refused: an ignore rule the agent added hides .dibber/ from git"),
 ];
 
 /// One agent run, read back from its transcript.

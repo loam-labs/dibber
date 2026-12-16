@@ -301,7 +301,17 @@ impl Orchestrator {
         }
 
         // The coder's work becomes a commit on the ticket branch before review.
-        if let Outcome::SubmitForReview { .. } = &outcome {
+        if let Outcome::SubmitForReview { work_log, .. } = &mut outcome {
+            // An ignore rule hiding `.dibber/` would break this commit and the
+            // board: Dibber takes it out itself and tells the reviewer.
+            match git::unhide_dibber(&self.worktree_path(id)) {
+                Ok(rules) if !rules.is_empty() => work_log.push_str(&format!(
+                    "\n\nDibber removed the ignore rule {} because it hid Dibber's tickets in `.dibber/` from git.",
+                    rules.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ")
+                )),
+                Ok(_) => {}
+                Err(e) => self.emit(Event::Info(format!("{id}: {e:#}"))),
+            }
             // The trailer says an agent wrote it (the kernel's `Assisted-by` convention).
             let msg = format!(
                 "{id}: {}\n\nAssisted-by: Dibber",

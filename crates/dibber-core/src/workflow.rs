@@ -737,7 +737,6 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
                     vec![
                         Choice::new("Retry", "Run the same role again as-is", None),
                         Choice::new("Retry on strong tier", "Use the stronger model, which may be paid", None),
-                        Choice::new("Move to backlog", "Park it until the cause is fixed", Some(Status::Backlog)),
                     ],
                 ),
             )?;
