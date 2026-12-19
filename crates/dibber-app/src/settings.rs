@@ -417,6 +417,10 @@ impl SettingsView {
             temperature: None,
             vision: None,
             context_tokens: None,
+            top_p: None,
+            seed: None,
+            max_tokens: None,
+            extra_body: BTreeMap::new(),
             price: None,
         });
         Some(name)

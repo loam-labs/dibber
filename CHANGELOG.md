@@ -9,6 +9,13 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Added
 
+- Dibber learns each model's context window from the server instead of
+  assuming 128k. It asks the server's model list, then the server's own
+  settings, and remembers a size a too-long reply names. `context_tokens`
+  in the config still wins over all of it.
+- Models take `top_p`, `seed` and `max_tokens`, and an `extra_body` map
+  sent as written for a server's own knobs, such as a reasoning effort or
+  a keep-alive. The fields a request needs are never overwritten.
 - Finished tickets leave the board a week after they are done and move to
   `.dibber/archive/`, with one line each in `archive/index.md`. The Done lane
   shows the newest ten, and you can restore an archived ticket.
