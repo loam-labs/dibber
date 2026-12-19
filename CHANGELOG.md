@@ -13,11 +13,16 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   assuming 128k. It asks the server's model list, then the server's own
   settings, and remembers a size a too-long reply names. `context_tokens`
   in the config still wins over all of it.
-- Models take `top_p`, `seed` and `max_tokens`, and an `extra_body` map
-  sent as written for a server's own knobs, such as a reasoning effort or
-  a keep-alive. The fields a request needs are never overwritten.
-- Settings shows the new per-model fields: `top_p`, `seed` and max tokens
-  beside temperature, and the context box says `auto` while it is empty.
+- Models take `max_tokens` and an `extra_body` map sent as written for a
+  server's own knobs, such as a reasoning effort or a keep-alive. The
+  fields a request needs are never overwritten.
+- Sampling belongs to roles. Each role can pick its model and carry its own
+  `temperature`, `top_p` and `seed`, and the overrides still apply when a
+  ticket escalates to a stronger model. Models keep only facts: max tokens,
+  context window, vision and `extra_body`.
+- Settings shows both halves: sampling boxes beside each role's model
+  picker, and the model rows hold max tokens and the context window, with
+  the context box saying `auto` while it is empty.
 - Finished tickets leave the board a week after they are done and move to
   `.dibber/archive/`, with one line each in `archive/index.md`. The Done lane
   shows the newest ten, and you can restore an archived ticket.
@@ -31,6 +36,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Changed
 
+- Sampling written on a model entry in the config is no longer read. Move
+  it to the roles that use the model.
 - Shorter, plainer copy across the app, the README and the guides. Settings
   sections, roles and list pages no longer have explanatory subtitles, and
   buttons say what they do without arrows. "Trunk is red" now reads "Checks
