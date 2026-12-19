@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use dibber_core::assumptions;
 use dibber_core::autonomy::Gate;
 use dibber_core::config::{
-    GlobalConfig, ModelConfig, ProjectConfig, ProviderConfig, ThemeChoice, TomlValue, UpdateConfig, read_env,
+    GlobalConfig, ModelConfig, ProjectConfig, ProviderConfig, RoleChoice, ThemeChoice, TomlValue, UpdateConfig,
+    read_env,
 };
 use dibber_core::llm::openai::list_models;
 use dibber_core::ticket::Size;
@@ -97,14 +98,21 @@ enum KeyStatus {
     Missing,
 }
 
+#[derive(Clone)]
 struct ModelRow {
     name: String,
-    temperature: Entity<InputState>,
-    top_p: Entity<InputState>,
-    seed: Entity<InputState>,
     max_tokens: Entity<InputState>,
     /// Context window in tokens (empty = ask the server).
     context: Entity<InputState>,
+}
+
+/// A role's sampling overrides, shown beside its model picker.
+#[derive(Clone)]
+struct RoleRow {
+    role: String,
+    temperature: Entity<InputState>,
+    top_p: Entity<InputState>,
+    seed: Entity<InputState>,
 }
 
 pub struct SettingsView {
@@ -112,6 +120,7 @@ pub struct SettingsView {
     dirty: bool,
     providers: Vec<ProviderRow>,
     models: Vec<ModelRow>,
+    role_rows: Vec<RoleRow>,
     fetched: BTreeMap<String, Fetch>,
     selects: Vec<(Target, ModelSelect)>,
     /// The open project, to show (and clear) its `[roles]` overrides.
@@ -158,6 +167,7 @@ impl SettingsView {
             dirty: false,
             providers: vec![],
             models: vec![],
+            role_rows: vec![],
             fetched: BTreeMap::new(),
             selects: vec![],
             project: None,
@@ -260,24 +270,32 @@ impl SettingsView {
             if self.models.iter().any(|r| &r.name == name) {
                 continue;
             }
-            let temperature = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
-            let t = m.temperature.map(|t| t.to_string()).unwrap_or_default();
-            temperature.update(cx, |s, cx| s.set_value(t, window, cx));
-            let top_p = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
-            let p = m.top_p.map(|t| t.to_string()).unwrap_or_default();
-            top_p.update(cx, |s, cx| s.set_value(p, window, cx));
-            let seed = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
-            let sd = m.seed.map(|t| t.to_string()).unwrap_or_default();
-            seed.update(cx, |s, cx| s.set_value(sd, window, cx));
             let max_tokens = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
             let mx = m.max_tokens.map(|t| t.to_string()).unwrap_or_default();
             max_tokens.update(cx, |s, cx| s.set_value(mx, window, cx));
             let context = cx.new(|cx| InputState::new(window, cx).placeholder("auto"));
             let c = m.context_tokens.map(|c| c.to_string()).unwrap_or_default();
             context.update(cx, |s, cx| s.set_value(c, window, cx));
-            self.models.push(ModelRow { name: name.clone(), temperature, top_p, seed, max_tokens, context });
+            self.models.push(ModelRow { name: name.clone(), max_tokens, context });
         }
         self.models.sort_by(|a, b| a.name.cmp(&b.name));
+        self.role_rows.clear();
+        for role in ROLES {
+            let (ov_t, ov_p, ov_s) = match self.draft.roles.get(role.as_str()) {
+                Some(RoleChoice::Full { temperature, top_p, seed, .. }) => (temperature, top_p, seed),
+                _ => (&None, &None, &None),
+            };
+            let temperature = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
+            let t = ov_t.map(|t| t.to_string()).unwrap_or_default();
+            temperature.update(cx, |s, cx| s.set_value(t, window, cx));
+            let top_p = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
+            let p = ov_p.map(|t| t.to_string()).unwrap_or_default();
+            top_p.update(cx, |s, cx| s.set_value(p, window, cx));
+            let seed = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
+            let sd = ov_s.map(|t| t.to_string()).unwrap_or_default();
+            seed.update(cx, |s, cx| s.set_value(sd, window, cx));
+            self.role_rows.push(RoleRow { role: role.as_str().to_string(), temperature, top_p, seed });
+        }
     }
 
     /// Copy what's typed in the inputs into the draft.
@@ -298,47 +316,68 @@ impl SettingsView {
                 p.max_concurrent = max;
             }
         }
-        for r in &self.models {
-            let raw = r.temperature.read(cx).value().trim().to_string();
-            let t = if raw.is_empty() {
-                None
-            } else {
-                Some(raw.parse::<f32>().map_err(|_| format!("Temperature for {} isn't a number: {raw}", r.name))?)
-            };
-            let raw = r.top_p.read(cx).value().trim().to_string();
-            let p = if raw.is_empty() {
-                None
-            } else {
-                Some(raw.parse::<f32>().map_err(|_| format!("top_p for {} isn't a number: {raw}", r.name))?)
-            };
-            let raw = r.seed.read(cx).value().trim().to_string();
-            let sd = if raw.is_empty() {
-                None
-            } else {
-                Some(raw.parse::<i64>().map_err(|_| format!("Seed for {} isn't a whole number: {raw}", r.name))?)
-            };
-            let raw = r.max_tokens.read(cx).value().trim().replace(['_', ','], "");
-            let mx = if raw.is_empty() {
-                None
-            } else {
-                Some(raw.parse::<u32>().map_err(|_| format!("Max tokens for {} isn't a whole number: {raw}", r.name))?)
-            };
-            let raw = r.context.read(cx).value().trim().replace(['_', ','], "");
-            let c = if raw.is_empty() {
-                None
-            } else {
-                Some(
-                    raw.parse::<u32>()
-                        .map_err(|_| format!("Context for {} isn't a whole number of tokens: {raw}", r.name))?,
-                )
-            };
-            if let Some(m) = self.draft.models.get_mut(&r.name) {
-                m.temperature = t;
-                m.top_p = p;
-                m.seed = sd;
-                m.max_tokens = mx;
-                m.context_tokens = c;
-            }
+        // Cloned out first: the writers take &mut self.
+        let role_rows = self.role_rows.clone();
+        let models = self.models.clone();
+        for r in &role_rows {
+            self.write_role_sampling(r, cx)?;
+        }
+        for r in &models {
+            self.write_model_facts(r, cx)?;
+        }
+        Ok(())
+    }
+
+    /// A role's sampling boxes into its `[roles]` entry: an empty box means
+    /// "whatever the model gives", and an entry with nothing in it goes away.
+    fn write_role_sampling(&mut self, r: &RoleRow, cx: &App) -> Result<(), String> {
+        let raw = r.temperature.read(cx).value().trim().to_string();
+        let t = if raw.is_empty() {
+            None
+        } else {
+            Some(raw.parse::<f32>().map_err(|_| format!("Temperature for {} isn't a number: {raw}", r.role))?)
+        };
+        let raw = r.top_p.read(cx).value().trim().to_string();
+        let p = if raw.is_empty() {
+            None
+        } else {
+            Some(raw.parse::<f32>().map_err(|_| format!("top_p for {} isn't a number: {raw}", r.role))?)
+        };
+        let raw = r.seed.read(cx).value().trim().to_string();
+        let sd = if raw.is_empty() {
+            None
+        } else {
+            Some(raw.parse::<i64>().map_err(|_| format!("Seed for {} isn't a whole number: {raw}", r.role))?)
+        };
+        let model = self.draft.roles.get(&r.role).and_then(|c| c.model_name().map(str::to_string));
+        if t.is_none() && p.is_none() && sd.is_none() && model.is_none() {
+            self.draft.roles.remove(&r.role);
+        } else {
+            self.draft.roles.insert(r.role.clone(), RoleChoice::Full { model, temperature: t, top_p: p, seed: sd });
+        }
+        Ok(())
+    }
+
+    /// A model's max-tokens and context boxes.
+    fn write_model_facts(&mut self, r: &ModelRow, cx: &App) -> Result<(), String> {
+        let raw = r.max_tokens.read(cx).value().trim().replace(['_', ','], "");
+        let mx = if raw.is_empty() {
+            None
+        } else {
+            Some(raw.parse::<u32>().map_err(|_| format!("Max tokens for {} isn't a whole number: {raw}", r.name))?)
+        };
+        let raw = r.context.read(cx).value().trim().replace(['_', ','], "");
+        let c = if raw.is_empty() {
+            None
+        } else {
+            Some(
+                raw.parse::<u32>()
+                    .map_err(|_| format!("Context for {} isn't a whole number of tokens: {raw}", r.name))?,
+            )
+        };
+        if let Some(m) = self.draft.models.get_mut(&r.name) {
+            m.max_tokens = mx;
+            m.context_tokens = c;
         }
         Ok(())
     }
@@ -372,8 +411,8 @@ impl SettingsView {
 
     fn current(&self, target: &Target) -> String {
         let model = match target {
-            Target::Role(r) => self.draft.roles.get(r.as_str()),
-            Target::Tier(t) => self.draft.tiers.get(t),
+            Target::Role(r) => self.draft.roles.get(r.as_str()).and_then(|c| c.model_name()),
+            Target::Tier(t) => self.draft.tiers.get(t).map(String::as_str),
         };
         model.map(|m| format!("m:{m}")).unwrap_or_default()
     }
@@ -418,11 +457,29 @@ impl SettingsView {
             Some(v) => self.register(v),
         };
         match (&target, model) {
+            // Picking a model keeps whatever sampling the role already had.
             (Target::Role(r), Some(m)) => {
-                self.draft.roles.insert(r.as_str().to_string(), m);
+                let (temperature, top_p, seed) = match self.draft.roles.remove(r.as_str()) {
+                    Some(RoleChoice::Full { temperature, top_p, seed, .. }) => (temperature, top_p, seed),
+                    _ => (None, None, None),
+                };
+                self.draft
+                    .roles
+                    .insert(r.as_str().to_string(), RoleChoice::Full { model: Some(m), temperature, top_p, seed });
             }
             (Target::Role(r), None) => {
-                self.draft.roles.remove(r.as_str());
+                // Clearing the model keeps the sampling; clearing both drops the entry.
+                let (temperature, top_p, seed) = match self.draft.roles.get(r.as_str()) {
+                    Some(RoleChoice::Full { temperature, top_p, seed, .. }) => (*temperature, *top_p, *seed),
+                    _ => (None, None, None),
+                };
+                if temperature.is_some() || top_p.is_some() || seed.is_some() {
+                    self.draft
+                        .roles
+                        .insert(r.as_str().to_string(), RoleChoice::Full { model: None, temperature, top_p, seed });
+                } else {
+                    self.draft.roles.remove(r.as_str());
+                }
             }
             (Target::Tier(t), Some(m)) => {
                 self.draft.tiers.insert(t.clone(), m);
@@ -447,11 +504,8 @@ impl SettingsView {
         self.draft.models.entry(name.clone()).or_insert(ModelConfig {
             provider: provider.to_string(),
             model: id.to_string(),
-            temperature: None,
             vision: None,
             context_tokens: None,
-            top_p: None,
-            seed: None,
             max_tokens: None,
             extra_body: BTreeMap::new(),
             price: None,
@@ -532,7 +586,13 @@ impl SettingsView {
     }
 
     fn remove_model(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let used = self.draft.roles.values().chain(self.draft.tiers.values()).any(|m| m == name);
+        let used = self
+            .draft
+            .roles
+            .values()
+            .filter_map(|c| c.model_name())
+            .chain(self.draft.tiers.values().map(String::as_str))
+            .any(|m| m == name);
         if used {
             self.message = Some((false, format!("{name} is picked for a role or tier; pick another first.")));
         } else {
@@ -1207,9 +1267,18 @@ impl SettingsView {
                 .child(div().w(px(220.)).font_weight(FontWeight::BOLD).child(role.as_str()))
                 .child(
                     div()
-                        .w(px(420.))
+                        .w(px(320.))
                         .child(Select::new(&select).small().menu_max_h(px(360.)).placeholder("Default: tier local")),
                 );
+            if let Some(rr) = self.role_rows.iter().find(|rr| rr.role == role.as_str()) {
+                row = row
+                    .child(div().t_tertiary().child("temp"))
+                    .child(div().w(px(60.)).child(Input::new(&rr.temperature).small()))
+                    .child(div().t_tertiary().child("top_p"))
+                    .child(div().w(px(60.)).child(Input::new(&rr.top_p).small()))
+                    .child(div().t_tertiary().child("seed"))
+                    .child(div().w(px(60.)).child(Input::new(&rr.seed).small()));
+            }
             if let Some(tier) = pinned {
                 overridden.push(role.as_str().to_string());
                 let model = project.and_then(|p| p.tiers.get(&tier)).or_else(|| self.draft.tiers.get(&tier));
@@ -1282,48 +1351,34 @@ impl SettingsView {
             };
             let (n1, n2) = (r.name.clone(), r.name.clone());
             s = s.child(
-                v_flex()
-                    .gap_1()
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(200.)).child(r.name.clone()))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(260.)).child(r.name.clone()))
-                            .child(
-                                div()
-                                    .w(px(220.))
-                                    .t_tertiary()
-                                    .text_color(t.muted_foreground)
-                                    .child(format!("{} / {}", m.provider, m.model)),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("vision-{}", r.name)))
-                                    .xsmall()
-                                    .label(vision)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.cycle_vision(&n1, cx))),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("rm-model-{}", r.name)))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Remove")
-                                    .on_click(
-                                        cx.listener(move |this, _, window, cx| this.remove_model(&n2, window, cx)),
-                                    ),
-                            ),
+                        div()
+                            .w(px(320.))
+                            .t_tertiary()
+                            .text_color(t.muted_foreground)
+                            .child(format!("{} / {}", m.provider, m.model)),
+                    )
+                    .child(div().t_tertiary().child("max"))
+                    .child(div().w(px(60.)).child(Input::new(&r.max_tokens).small()))
+                    .child(div().t_tertiary().child("context"))
+                    .child(div().w(px(75.)).child(Input::new(&r.context).small()))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(SharedString::from(format!("vision-{}", r.name)))
+                            .xsmall()
+                            .label(vision)
+                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_vision(&n1, cx))),
                     )
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().t_tertiary().child("temp"))
-                            .child(div().w(px(60.)).child(Input::new(&r.temperature).small()))
-                            .child(div().t_tertiary().child("top_p"))
-                            .child(div().w(px(60.)).child(Input::new(&r.top_p).small()))
-                            .child(div().t_tertiary().child("seed"))
-                            .child(div().w(px(60.)).child(Input::new(&r.seed).small()))
-                            .child(div().t_tertiary().child("max"))
-                            .child(div().w(px(60.)).child(Input::new(&r.max_tokens).small()))
-                            .child(div().t_tertiary().child("context"))
-                            .child(div().w(px(75.)).child(Input::new(&r.context).small())),
+                        Button::new(SharedString::from(format!("rm-model-{}", r.name)))
+                            .xsmall()
+                            .ghost()
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, window, cx| this.remove_model(&n2, window, cx))),
                     ),
             );
         }

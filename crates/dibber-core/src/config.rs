@@ -50,9 +50,9 @@ pub struct GlobalConfig {
     pub models: BTreeMap<String, ModelConfig>,
     /// Tier name -> model name. Roles and tickets ask for tiers, never models.
     pub tiers: BTreeMap<String, String>,
-    /// Role name -> model name: the default model per role, unless the
-    /// project's `[roles]` or the ticket picks a tier. Edited from Settings.
-    pub roles: BTreeMap<String, String>,
+    /// Role name -> what the role runs: a model name, or a model plus the
+    /// sampling it uses. Edited from Settings.
+    pub roles: BTreeMap<String, RoleChoice>,
     pub projects: Vec<ProjectRef>,
     pub notify: NotifyConfig,
     pub updates: UpdateConfig,
@@ -180,8 +180,6 @@ pub struct ProviderConfig {
 pub struct ModelConfig {
     pub provider: String,
     pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
     /// Can the model read images (screenshots)? Unset = ask the server once
     /// (see `llm::openai::detect_vision`); set it to skip or override that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,12 +189,6 @@ pub struct ModelConfig {
     /// the loop elide old tool output sooner (`agent.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
-    /// Sampling knobs, standard OpenAI chat fields. Unset = the server's
-    /// own default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seed: Option<i64>,
     /// A cap on the reply length in tokens. Unset = the server's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
@@ -210,6 +202,34 @@ pub struct ModelConfig {
     /// reads it until budgets exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
+}
+
+/// What a role runs: just a model, or a model plus the sampling it uses.
+/// The string form (`coder = "qwen4"`) and the table form both parse.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RoleChoice {
+    Model(String),
+    Full {
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        temperature: Option<f32>,
+        #[serde(default)]
+        top_p: Option<f32>,
+        #[serde(default)]
+        seed: Option<i64>,
+    },
+}
+
+impl RoleChoice {
+    /// The model the role names, if it names one.
+    pub fn model_name(&self) -> Option<&str> {
+        match self {
+            RoleChoice::Model(m) => Some(m),
+            RoleChoice::Full { model, .. } => model.as_deref(),
+        }
+    }
 }
 
 /// Prices per million tokens, in whatever currency the user thinks in.
@@ -357,11 +377,8 @@ impl GlobalConfig {
             ModelConfig {
                 provider: kind.to_string(),
                 model: model.id.clone(),
-                temperature: None,
                 vision: model.vision,
                 context_tokens: model.context_tokens,
-                top_p: None,
-                seed: None,
                 max_tokens: None,
                 extra_body: BTreeMap::new(),
                 price: None,
@@ -381,18 +398,31 @@ impl GlobalConfig {
         ticket_tier: Option<&str>,
         project: Option<&ProjectConfig>,
     ) -> Result<ResolvedModel> {
-        if let Some(tier) = ticket_tier {
-            return self.resolve_tier(tier, project);
+        let choice = self.roles.get(role.as_str());
+        let named = choice.and_then(|c| c.model_name().map(str::to_string));
+        let mut m = if let Some(tier) = ticket_tier {
+            self.resolve_tier(tier, project)?
+        } else if let Some(tier) = project.and_then(|p| p.role_tier(role)) {
+            self.resolve_tier(tier, project)?
+        } else if let Some(name) = named {
+            self.resolve_model(&name).with_context(|| format!("[roles] {} points at model '{name}'", role.as_str()))?
+        } else {
+            self.resolve_tier("local", project)?
+        };
+        // The role's sampling wins over whatever the model carries, so a
+        // ticket that escalates to another model keeps the role's voice.
+        if let Some(RoleChoice::Full { temperature, top_p, seed, .. }) = choice {
+            if let Some(t) = temperature {
+                m.temperature = Some(*t);
+            }
+            if let Some(p) = top_p {
+                m.top_p = Some(*p);
+            }
+            if let Some(s) = seed {
+                m.seed = Some(*s);
+            }
         }
-        if let Some(tier) = project.and_then(|p| p.role_tier(role)) {
-            return self.resolve_tier(tier, project);
-        }
-        if let Some(model) = self.roles.get(role.as_str()) {
-            return self
-                .resolve_model(model)
-                .with_context(|| format!("[roles] {} points at model '{model}'", role.as_str()));
-        }
-        self.resolve_tier("local", project)
+        Ok(m)
     }
 
     /// model name -> provider, with the API key read from the env.
@@ -409,11 +439,12 @@ impl GlobalConfig {
             api_key,
             api_key_env: p.api_key_env.clone(),
             model: m.model.clone(),
-            temperature: m.temperature,
+            // Sampling starts empty: a role's overrides fill it in.
+            temperature: None,
             vision: m.vision,
             context_tokens: m.context_tokens,
-            top_p: m.top_p,
-            seed: m.seed,
+            top_p: None,
+            seed: None,
             max_tokens: m.max_tokens,
             extra_body: m.extra_body.iter().map(|(k, v)| (k.clone(), json_of(v))).collect(),
             max_concurrent: p.max_concurrent,
@@ -445,8 +476,10 @@ impl GlobalConfig {
                 out.push(format!("tier '{tier}' points at unknown model '{m}'"));
             }
         }
-        for (role, m) in &self.roles {
-            if !self.models.contains_key(m) {
+        for (role, c) in &self.roles {
+            if let Some(m) = c.model_name()
+                && !self.models.contains_key(m)
+            {
                 out.push(format!("role '{role}' points at unknown model '{m}'"));
             }
         }
@@ -1340,11 +1373,8 @@ mod tests {
             ModelConfig {
                 provider: "local".into(),
                 model: "big:70b".into(),
-                temperature: None,
                 vision: None,
                 context_tokens: None,
-                top_p: None,
-                seed: None,
                 max_tokens: None,
                 extra_body: BTreeMap::new(),
                 price: None,
@@ -1362,11 +1392,8 @@ mod tests {
             ModelConfig {
                 provider: "local".into(),
                 model: id.into(),
-                temperature: None,
                 vision: None,
                 context_tokens: None,
-                top_p: None,
-                seed: None,
                 max_tokens: None,
                 extra_body: BTreeMap::new(),
                 price: None,
@@ -1375,11 +1402,9 @@ mod tests {
     }
 
     #[test]
-    fn sampling_and_extra_body_parse_and_resolve() {
-        let text = "provider = \"local\"\nmodel = \"m\"\ntop_p = 0.95\nseed = 7\nmax_tokens = 4096\n\n[extra_body]\nreasoning = { effort = \"high\" }\nkeep_alive = \"30m\"\n";
+    fn model_facts_parse_and_resolve() {
+        let text = "provider = \"local\"\nmodel = \"m\"\nmax_tokens = 4096\n\n[extra_body]\nreasoning = { effort = \"high\" }\nkeep_alive = \"30m\"\n";
         let m: ModelConfig = toml::from_str(text).unwrap();
-        assert_eq!(m.top_p, Some(0.95));
-        assert_eq!(m.seed, Some(7));
         assert_eq!(m.max_tokens, Some(4096));
         assert_eq!(m.extra_body["keep_alive"].as_str(), Some("30m"));
         // Resolving turns them into JSON the client sends as written.
@@ -1390,10 +1415,44 @@ mod tests {
         );
         g.models.insert("m".into(), m);
         let r = g.resolve_model("m").unwrap();
-        assert_eq!(r.top_p, Some(0.95));
         assert_eq!(r.max_tokens, Some(4096));
         assert_eq!(r.extra_body["reasoning"]["effort"].as_str(), Some("high"));
         assert_eq!(r.extra_body["keep_alive"].as_str(), Some("30m"));
+    }
+
+    #[test]
+    fn roles_take_sampling_and_keep_it_across_escalation() {
+        // Both shapes parse: the bare model name and a table with sampling.
+        let parsed: BTreeMap<String, RoleChoice> = toml::from_str(
+            "coder = \"fast\"\n\n[dreamer]\nmodel = \"base\"\ntemperature = 0.9\ntop_p = 0.95\nseed = 7\n",
+        )
+        .unwrap();
+        assert_eq!(parsed["coder"], RoleChoice::Model("fast".into()));
+        assert_eq!(parsed["dreamer"].model_name(), Some("base"));
+
+        let mut g = GlobalConfig::default();
+        g.providers.insert(
+            "local".into(),
+            ProviderConfig { base_url: "http://x/v1".into(), api_key_env: String::new(), max_concurrent: None },
+        );
+        with_model(&mut g, "base", "base:14b");
+        with_model(&mut g, "fast", "fast:7b");
+        g.tiers.insert("strong".into(), "base".into());
+        g.roles = parsed;
+
+        let d = g.resolve_for_role(Role::Dreamer, None, None).unwrap();
+        assert_eq!(d.model, "base:14b");
+        assert_eq!(d.temperature, Some(0.9));
+        assert_eq!(d.top_p, Some(0.95));
+        assert_eq!(d.seed, Some(7));
+        // A plain model name carries no sampling of its own.
+        let c = g.resolve_for_role(Role::Coder, None, None).unwrap();
+        assert_eq!(c.model, "fast:7b");
+        assert_eq!(c.temperature, None);
+        // Escalating to another model keeps the role's sampling.
+        let up = g.resolve_for_role(Role::Dreamer, Some("strong"), None).unwrap();
+        assert_eq!(up.model, "base:14b");
+        assert_eq!(up.temperature, Some(0.9));
     }
 
     #[test]
@@ -1422,7 +1481,7 @@ mod tests {
         // Nothing set: tier local.
         assert_eq!(g.resolve_for_role(Role::Coder, None, Some(&p)).unwrap().model, "base:14b");
         // Global [roles] model.
-        g.roles.insert("coder".into(), "fast".into());
+        g.roles.insert("coder".into(), RoleChoice::Model("fast".into()));
         assert_eq!(g.resolve_for_role(Role::Coder, None, Some(&p)).unwrap().model, "fast:7b");
         assert_eq!(g.resolve_for_role(Role::Reviewer, None, Some(&p)).unwrap().model, "base:14b");
         // Project [roles] tier beats it.
@@ -1431,7 +1490,7 @@ mod tests {
         // The ticket's tier (escalation) beats both.
         assert_eq!(g.resolve_for_role(Role::Coder, Some("local"), Some(&p)).unwrap().model, "base:14b");
         // A dangling global pick is an error, not a silent fallback.
-        g.roles.insert("reviewer".into(), "gone".into());
+        g.roles.insert("reviewer".into(), RoleChoice::Model("gone".into()));
         assert!(g.resolve_for_role(Role::Reviewer, None, Some(&p)).is_err());
         assert_eq!(g.validate().len(), 1);
     }
