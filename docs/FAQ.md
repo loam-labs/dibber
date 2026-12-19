@@ -25,6 +25,18 @@ for simple tickets. You can pick a model per role, such as a cheap refiner and
 a strong reviewer, and a `strong` tier that tickets move up to when they keep
 bouncing in review.
 
+### How does Dibber know a model's context window?
+If the config's `context_tokens` says, that. Otherwise Dibber asks the
+server when a run starts: first the model list, then the server's own
+settings. When a reply is refused for being too long and names a size,
+Dibber remembers that size for the rest of the session. The 128k default
+is only the last guess.
+
+### Can I tune sampling or pass a server's own options?
+Yes, per model in the config: `top_p`, `seed` and `max_tokens` are sent
+when set, and `extra_body` carries a server's own fields as written, such
+as a reasoning effort or a keep-alive.
+
 ### Is Anthropic's API supported?
 Today, through an OpenAI-compatible gateway such as OpenRouter. A native
 Anthropic provider is planned.

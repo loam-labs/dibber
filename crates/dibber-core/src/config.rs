@@ -186,10 +186,26 @@ pub struct ModelConfig {
     /// (see `llm::openai::detect_vision`); set it to skip or override that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
-    /// The model's context window in tokens. Unset = assume 128k. Small
-    /// windows make the loop elide old tool output sooner (`agent.rs`).
+    /// The model's context window in tokens. Unset = ask the server (see
+    /// `llm::openai::detect_context`), else assume 128k. Small windows make
+    /// the loop elide old tool output sooner (`agent.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
+    /// Sampling knobs, standard OpenAI chat fields. Unset = the server's
+    /// own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    /// A cap on the reply length in tokens. Unset = the server's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Sent in the request body as written, for a server's own knobs the
+    /// OpenAI format doesn't name, such as a reasoning effort or a
+    /// keep-alive. Plain values only. The fields the request needs are
+    /// never overwritten (`llm::openai`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, toml::Value>,
     /// What the model costs, per million tokens. Parsed and kept, but nothing
     /// reads it until budgets exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,8 +261,27 @@ pub struct ResolvedModel {
     pub temperature: Option<f32>,
     pub vision: Option<bool>,
     pub context_tokens: Option<u32>,
+    pub top_p: Option<f32>,
+    pub seed: Option<i64>,
+    pub max_tokens: Option<u32>,
+    /// The model's `extra_body`, as JSON values ready to send.
+    pub extra_body: BTreeMap<String, serde_json::Value>,
     /// The provider's `max_concurrent`.
     pub max_concurrent: Option<u32>,
+}
+
+/// One config value as the JSON the request body carries. Dates go as
+/// strings; everything else maps one to one.
+fn json_of(v: &toml::Value) -> serde_json::Value {
+    match v {
+        toml::Value::String(s) => serde_json::Value::String(s.clone()),
+        toml::Value::Integer(i) => serde_json::Value::from(*i),
+        toml::Value::Float(f) => serde_json::Value::from(*f),
+        toml::Value::Boolean(b) => serde_json::Value::from(*b),
+        toml::Value::Datetime(d) => serde_json::Value::String(d.to_string()),
+        toml::Value::Array(items) => serde_json::Value::Array(items.iter().map(json_of).collect()),
+        toml::Value::Table(t) => serde_json::Value::Object(t.iter().map(|(k, v)| (k.clone(), json_of(v))).collect()),
+    }
 }
 
 impl GlobalConfig {
@@ -325,6 +360,10 @@ impl GlobalConfig {
                 temperature: None,
                 vision: model.vision,
                 context_tokens: model.context_tokens,
+                top_p: None,
+                seed: None,
+                max_tokens: None,
+                extra_body: BTreeMap::new(),
                 price: None,
             },
         );
@@ -373,6 +412,10 @@ impl GlobalConfig {
             temperature: m.temperature,
             vision: m.vision,
             context_tokens: m.context_tokens,
+            top_p: m.top_p,
+            seed: m.seed,
+            max_tokens: m.max_tokens,
+            extra_body: m.extra_body.iter().map(|(k, v)| (k.clone(), json_of(v))).collect(),
             max_concurrent: p.max_concurrent,
         })
     }
@@ -1300,6 +1343,10 @@ mod tests {
                 temperature: None,
                 vision: None,
                 context_tokens: None,
+                top_p: None,
+                seed: None,
+                max_tokens: None,
+                extra_body: BTreeMap::new(),
                 price: None,
             },
         );
@@ -1318,9 +1365,35 @@ mod tests {
                 temperature: None,
                 vision: None,
                 context_tokens: None,
+                top_p: None,
+                seed: None,
+                max_tokens: None,
+                extra_body: BTreeMap::new(),
                 price: None,
             },
         );
+    }
+
+    #[test]
+    fn sampling_and_extra_body_parse_and_resolve() {
+        let text = "provider = \"local\"\nmodel = \"m\"\ntop_p = 0.95\nseed = 7\nmax_tokens = 4096\n\n[extra_body]\nreasoning = { effort = \"high\" }\nkeep_alive = \"30m\"\n";
+        let m: ModelConfig = toml::from_str(text).unwrap();
+        assert_eq!(m.top_p, Some(0.95));
+        assert_eq!(m.seed, Some(7));
+        assert_eq!(m.max_tokens, Some(4096));
+        assert_eq!(m.extra_body["keep_alive"].as_str(), Some("30m"));
+        // Resolving turns them into JSON the client sends as written.
+        let mut g = GlobalConfig::default();
+        g.providers.insert(
+            "local".into(),
+            ProviderConfig { base_url: "http://x/v1".into(), api_key_env: String::new(), max_concurrent: None },
+        );
+        g.models.insert("m".into(), m);
+        let r = g.resolve_model("m").unwrap();
+        assert_eq!(r.top_p, Some(0.95));
+        assert_eq!(r.max_tokens, Some(4096));
+        assert_eq!(r.extra_body["reasoning"]["effort"].as_str(), Some("high"));
+        assert_eq!(r.extra_body["keep_alive"].as_str(), Some("30m"));
     }
 
     #[test]

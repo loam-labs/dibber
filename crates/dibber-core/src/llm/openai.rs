@@ -62,9 +62,28 @@ impl OpenAiCompat {
         if let Some(t) = self.model.temperature {
             body["temperature"] = json!(t);
         }
+        if let Some(p) = self.model.top_p {
+            body["top_p"] = json!(p);
+        }
+        if let Some(s) = self.model.seed {
+            body["seed"] = json!(s);
+        }
+        if let Some(n) = self.model.max_tokens {
+            body["max_tokens"] = json!(n);
+        }
+        // The model's own extras go in last, so a server's knob wins, but
+        // the fields the request needs cannot be overwritten by accident.
+        for (k, v) in &self.model.extra_body {
+            if !RESERVED_BODY_KEYS.contains(&k.as_str()) {
+                body[k.clone()] = v.clone();
+            }
+        }
         body
     }
 }
+
+/// Request fields `extra_body` may not overwrite.
+const RESERVED_BODY_KEYS: &[&str] = &["model", "messages", "stream", "stream_options", "tools"];
 
 fn msg_to_json(m: &Msg) -> Value {
     match m {
@@ -123,12 +142,20 @@ impl Provider for OpenAiCompat {
             }
             Err(ureq::Error::Status(code, r)) => {
                 let body = r.into_string().unwrap_or_default();
-                return Err(ModelError::from_response(
-                    format!("{url} returned HTTP {code}: {body}"),
-                    Some(code),
-                    &body,
-                )
-                .into());
+                let err = ModelError::from_response(format!("{url} returned HTTP {code}: {body}"), Some(code), &body);
+                // A refusal that names a size: remember the window the server
+                // says it has, so later runs in this app session assume it.
+                if err.kind == ModelErrorKind::ContextTooLong
+                    && let Some(n) = context_limit_from_error(&body)
+                {
+                    CONTEXT_CACHE.lock().unwrap().insert((self.model.base_url.clone(), self.model.model.clone()), n);
+                    let message = format!(
+                        "{} (the server's window looks like {n} tokens; Dibber assumes that from its next run)",
+                        err.message
+                    );
+                    return Err(ModelError::new(err.kind, message).into());
+                }
+                return Err(err.into());
             }
             // Connection refused, DNS, timeout: the server isn't there (yet).
             Err(e) => return Err(ModelError::new(ModelErrorKind::Unreachable, format!("{url}: {e}")).into()),
@@ -152,7 +179,8 @@ impl Provider for OpenAiCompat {
     }
 
     fn context_tokens(&self) -> Option<u32> {
-        self.model.context_tokens
+        // What the config says, else what the server says about itself.
+        self.model.context_tokens.or_else(|| detect_context(&self.model))
     }
 
     fn server(&self) -> Option<ModelServer> {
@@ -242,6 +270,85 @@ fn models_list_vision(v: &Value, model: &str) -> Option<bool> {
     has_image("/architecture/input_modalities")
         .or_else(|| has_image("/input_modalities"))
         .or_else(|| entry.pointer("/capabilities/vision").and_then(Value::as_bool))
+}
+
+// ---------------------------------------------------------------------------
+// Context window detection
+// ---------------------------------------------------------------------------
+
+/// (base_url, model) -> the context window the server reported. Asked once
+/// per app run, like the vision cache.
+static CONTEXT_CACHE: LazyLock<Mutex<BTreeMap<(String, String), u32>>> = LazyLock::new(Default::default);
+
+/// The context window a server reports for a model, if it reports one at
+/// all. Tries the OpenAI-style `/models` list first (`context_length`, the
+/// field OpenRouter and llama.cpp-based servers carry), then llama.cpp's
+/// `/props` (`n_ctx`, the context the server actually allocated). None =
+/// the server doesn't say; the loop falls back to its default window.
+pub fn detect_context(m: &ResolvedModel) -> Option<u32> {
+    let key = (m.base_url.clone(), m.model.clone());
+    if let Some(v) = CONTEXT_CACHE.lock().unwrap().get(&key) {
+        return Some(*v);
+    }
+    let found = probe_context(m);
+    if let Some(v) = found {
+        CONTEXT_CACHE.lock().unwrap().insert(key, v);
+    }
+    found
+}
+
+fn probe_context(m: &ResolvedModel) -> Option<u32> {
+    let http = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
+    let auth = m.api_key.as_ref().map(|k| format!("Bearer {k}"));
+    let get = |url: &str| -> Option<Value> {
+        let mut req = http.get(url);
+        if let Some(a) = &auth {
+            req = req.set("Authorization", a);
+        }
+        req.call().ok()?.into_json().ok()
+    };
+    let base = m.base_url.trim_end_matches('/');
+    let host = base.trim_end_matches("/v1");
+    get(&format!("{base}/models"))
+        .and_then(|v| models_list_context(&v, &m.model))
+        .or_else(|| get(&format!("{host}/props")).and_then(|v| llamacpp_context(&v)))
+}
+
+/// An OpenAI-style `/models` list entry's `context_length`.
+pub(super) fn models_list_context(v: &Value, model: &str) -> Option<u32> {
+    let entry = v.get("data")?.as_array()?.iter().find(|e| e["id"] == model)?;
+    as_u32(entry.get("context_length")?)
+}
+
+/// llama.cpp-style `/props`: the context the server allocated for the model.
+pub(super) fn llamacpp_context(v: &Value) -> Option<u32> {
+    as_u32(v.pointer("/default_generation_settings/n_ctx")?)
+}
+
+fn as_u32(v: &Value) -> Option<u32> {
+    v.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
+/// A context limit named in an error body, for the servers that say it:
+/// OpenAI and vLLM write "maximum context length is N tokens", others put
+/// the number near "context length exceeded". Best effort: None just means
+/// the loop keeps the window it assumed. Sizes under 512 are refused, so a
+/// number that is really an HTTP code is not taken for a window.
+pub fn context_limit_from_error(body: &str) -> Option<u32> {
+    static PATTERNS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+        [r"(?i)maximum context length is\s+(\d+)", r"(?i)context (?:window|size|length)[^0-9]{0,12}?(\d{3,9})"]
+            .iter()
+            .map(|p| regex::Regex::new(p).expect("valid pattern"))
+            .collect()
+    });
+    for re in PATTERNS.iter() {
+        if let Some(n) = re.captures(body).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse::<u32>().ok())
+            && n >= 512
+        {
+            return Some(n);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -377,6 +484,95 @@ fn read_sse(reader: impl BufRead, on_delta: &mut dyn FnMut(Delta)) -> Result<Cha
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+
+    /// A resolved model for tests: everything unset but what the test names.
+    fn resolved(base_url: &str, model: &str) -> ResolvedModel {
+        ResolvedModel {
+            name: "m".into(),
+            base_url: base_url.into(),
+            api_key: None,
+            api_key_env: String::new(),
+            model: model.into(),
+            temperature: None,
+            vision: None,
+            context_tokens: None,
+            top_p: None,
+            seed: None,
+            max_tokens: None,
+            extra_body: BTreeMap::new(),
+            max_concurrent: None,
+        }
+    }
+
+    #[test]
+    fn reads_context_from_models_lists_and_props() {
+        // The shape a llama.cpp-based server returns for /v1/models.
+        let list = json!({"data": [
+            {"id": "other", "context_length": 32768},
+            {"id": "qwen4", "context_length": 256000}
+        ]});
+        assert_eq!(models_list_context(&list, "qwen4"), Some(256000));
+        assert_eq!(models_list_context(&list, "missing"), None);
+        let props = json!({"default_generation_settings": {"n_ctx": 16384}});
+        assert_eq!(llamacpp_context(&props), Some(16384));
+        assert_eq!(llamacpp_context(&json!({})), None);
+    }
+
+    #[test]
+    fn reads_a_context_limit_from_error_bodies() {
+        let openai = "This model's maximum context length is 8192 tokens. However, you requested about 9000 tokens in the prompt.";
+        assert_eq!(context_limit_from_error(openai), Some(8192));
+        let vllm = "This model's maximum context length is 4096 tokens. However, your messages result in 5000 tokens.";
+        assert_eq!(context_limit_from_error(vllm), Some(4096));
+        assert_eq!(context_limit_from_error("Context length exceeded (16384 tokens)"), Some(16384));
+        // No number, or a number too small to be a window: nothing to learn.
+        assert_eq!(context_limit_from_error("context length exceeded"), None);
+        assert_eq!(context_limit_from_error("Context length exceeded (400)"), None);
+    }
+
+    #[test]
+    fn sends_sampling_options_and_extra_body() {
+        let mut m = resolved("http://x/v1", "the-model");
+        m.temperature = Some(0.2);
+        m.top_p = Some(0.95);
+        m.seed = Some(7);
+        m.max_tokens = Some(4096);
+        m.extra_body.insert("reasoning".into(), json!({"effort": "high"}));
+        m.extra_body.insert("model".into(), json!("overwrite-me"));
+        let body = OpenAiCompat::new(m).request_body(&[Msg::User("hi".into())], &[]);
+        assert_eq!(body["model"], json!("the-model"), "extra_body may not overwrite the model");
+        // f32 config values travel as f64 in JSON, so compare near, not exact.
+        assert!((body["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+        assert!((body["top_p"].as_f64().unwrap() - 0.95).abs() < 1e-6);
+        assert_eq!(body["seed"], json!(7));
+        assert_eq!(body["max_tokens"], json!(4096));
+        assert_eq!(body["reasoning"], json!({"effort": "high"}));
+    }
+
+    #[test]
+    fn detects_context_from_a_live_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf); // one request is enough to answer
+                let body = r#"{"data": [{"id": "qwen4", "context_length": 256000}]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let m = resolved(&format!("http://{addr}/v1"), "qwen4");
+        assert_eq!(detect_context(&m), Some(256000));
+        // Cached: the second ask needs no server.
+        assert_eq!(detect_context(&m), Some(256000));
+    }
 
     #[test]
     fn parses_streamed_text_and_split_tool_call() {
