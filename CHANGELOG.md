@@ -16,6 +16,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Models take `top_p`, `seed` and `max_tokens`, and an `extra_body` map
   sent as written for a server's own knobs, such as a reasoning effort or
   a keep-alive. The fields a request needs are never overwritten.
+- Settings shows the new per-model fields: `top_p`, `seed` and max tokens
+  beside temperature, and the context box says `auto` while it is empty.
 - Finished tickets leave the board a week after they are done and move to
   `.dibber/archive/`, with one line each in `archive/index.md`. The Done lane
   shows the newest ten, and you can restore an archived ticket.

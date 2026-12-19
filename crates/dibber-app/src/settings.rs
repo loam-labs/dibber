@@ -100,7 +100,10 @@ enum KeyStatus {
 struct ModelRow {
     name: String,
     temperature: Entity<InputState>,
-    /// Context window in tokens (empty = assume 128k).
+    top_p: Entity<InputState>,
+    seed: Entity<InputState>,
+    max_tokens: Entity<InputState>,
+    /// Context window in tokens (empty = ask the server).
     context: Entity<InputState>,
 }
 
@@ -260,10 +263,19 @@ impl SettingsView {
             let temperature = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
             let t = m.temperature.map(|t| t.to_string()).unwrap_or_default();
             temperature.update(cx, |s, cx| s.set_value(t, window, cx));
-            let context = cx.new(|cx| InputState::new(window, cx).placeholder("128000"));
+            let top_p = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
+            let p = m.top_p.map(|t| t.to_string()).unwrap_or_default();
+            top_p.update(cx, |s, cx| s.set_value(p, window, cx));
+            let seed = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
+            let sd = m.seed.map(|t| t.to_string()).unwrap_or_default();
+            seed.update(cx, |s, cx| s.set_value(sd, window, cx));
+            let max_tokens = cx.new(|cx| InputState::new(window, cx).placeholder("default"));
+            let mx = m.max_tokens.map(|t| t.to_string()).unwrap_or_default();
+            max_tokens.update(cx, |s, cx| s.set_value(mx, window, cx));
+            let context = cx.new(|cx| InputState::new(window, cx).placeholder("auto"));
             let c = m.context_tokens.map(|c| c.to_string()).unwrap_or_default();
             context.update(cx, |s, cx| s.set_value(c, window, cx));
-            self.models.push(ModelRow { name: name.clone(), temperature, context });
+            self.models.push(ModelRow { name: name.clone(), temperature, top_p, seed, max_tokens, context });
         }
         self.models.sort_by(|a, b| a.name.cmp(&b.name));
     }
@@ -293,6 +305,24 @@ impl SettingsView {
             } else {
                 Some(raw.parse::<f32>().map_err(|_| format!("Temperature for {} isn't a number: {raw}", r.name))?)
             };
+            let raw = r.top_p.read(cx).value().trim().to_string();
+            let p = if raw.is_empty() {
+                None
+            } else {
+                Some(raw.parse::<f32>().map_err(|_| format!("top_p for {} isn't a number: {raw}", r.name))?)
+            };
+            let raw = r.seed.read(cx).value().trim().to_string();
+            let sd = if raw.is_empty() {
+                None
+            } else {
+                Some(raw.parse::<i64>().map_err(|_| format!("Seed for {} isn't a whole number: {raw}", r.name))?)
+            };
+            let raw = r.max_tokens.read(cx).value().trim().replace(['_', ','], "");
+            let mx = if raw.is_empty() {
+                None
+            } else {
+                Some(raw.parse::<u32>().map_err(|_| format!("Max tokens for {} isn't a whole number: {raw}", r.name))?)
+            };
             let raw = r.context.read(cx).value().trim().replace(['_', ','], "");
             let c = if raw.is_empty() {
                 None
@@ -304,6 +334,9 @@ impl SettingsView {
             };
             if let Some(m) = self.draft.models.get_mut(&r.name) {
                 m.temperature = t;
+                m.top_p = p;
+                m.seed = sd;
+                m.max_tokens = mx;
                 m.context_tokens = c;
             }
         }
@@ -1249,32 +1282,48 @@ impl SettingsView {
             };
             let (n1, n2) = (r.name.clone(), r.name.clone());
             s = s.child(
-                h_flex()
-                    .gap_2()
-                    .child(div().w(px(260.)).child(r.name.clone()))
+                v_flex()
+                    .gap_1()
                     .child(
-                        div()
-                            .w(px(220.))
-                            .t_tertiary()
-                            .text_color(t.muted_foreground)
-                            .child(format!("{} / {}", m.provider, m.model)),
+                        h_flex()
+                            .gap_2()
+                            .child(div().w(px(260.)).child(r.name.clone()))
+                            .child(
+                                div()
+                                    .w(px(220.))
+                                    .t_tertiary()
+                                    .text_color(t.muted_foreground)
+                                    .child(format!("{} / {}", m.provider, m.model)),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("vision-{}", r.name)))
+                                    .xsmall()
+                                    .label(vision)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.cycle_vision(&n1, cx))),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("rm-model-{}", r.name)))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Remove")
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| this.remove_model(&n2, window, cx)),
+                                    ),
+                            ),
                     )
-                    .child(div().t_tertiary().child("temp"))
-                    .child(div().w(px(70.)).child(Input::new(&r.temperature).small()))
-                    .child(div().t_tertiary().child("context"))
-                    .child(div().w(px(90.)).child(Input::new(&r.context).small()))
                     .child(
-                        Button::new(SharedString::from(format!("vision-{}", r.name)))
-                            .xsmall()
-                            .label(vision)
-                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_vision(&n1, cx))),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("rm-model-{}", r.name)))
-                            .xsmall()
-                            .ghost()
-                            .label("Remove")
-                            .on_click(cx.listener(move |this, _, window, cx| this.remove_model(&n2, window, cx))),
+                        h_flex()
+                            .gap_2()
+                            .child(div().t_tertiary().child("temp"))
+                            .child(div().w(px(60.)).child(Input::new(&r.temperature).small()))
+                            .child(div().t_tertiary().child("top_p"))
+                            .child(div().w(px(60.)).child(Input::new(&r.top_p).small()))
+                            .child(div().t_tertiary().child("seed"))
+                            .child(div().w(px(60.)).child(Input::new(&r.seed).small()))
+                            .child(div().t_tertiary().child("max"))
+                            .child(div().w(px(60.)).child(Input::new(&r.max_tokens).small()))
+                            .child(div().t_tertiary().child("context"))
+                            .child(div().w(px(75.)).child(Input::new(&r.context).small())),
                     ),
             );
         }
