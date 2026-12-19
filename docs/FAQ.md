@@ -33,9 +33,11 @@ Dibber remembers that size for the rest of the session. The 128k default
 is only the last guess.
 
 ### Can I tune sampling or pass a server's own options?
-Yes, per model in the config: `top_p`, `seed` and `max_tokens` are sent
-when set, and `extra_body` carries a server's own fields as written, such
-as a reasoning effort or a keep-alive.
+Yes. Sampling belongs to roles: each role can carry its own `temperature`,
+`top_p` and `seed`, and the overrides still apply when a ticket escalates
+to a stronger model. `max_tokens` and the context window belong to the
+model. `extra_body` carries a server's own fields as written, such as a
+reasoning effort or a keep-alive.
 
 ### Is Anthropic's API supported?
 Today, through an OpenAI-compatible gateway such as OpenRouter. A native
