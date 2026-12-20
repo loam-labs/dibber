@@ -179,6 +179,10 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
+          # The publish job downloads these in the same run and puts them on
+          # the release. Keeping them past that costs Actions storage, which
+          # the free plan caps at 0.5 GB.
+          retention-days: 1
 
   publish:
     needs: [plan, build]
