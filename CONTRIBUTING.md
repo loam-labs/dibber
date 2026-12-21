@@ -100,7 +100,18 @@ The module reading order is in the header comment of
 - API keys are read only from env vars named in config. Never write a secret
   to a file.
 
-## Pull requests
+## Commits and pull requests
+
+Dibber squash-merges every pull request, so the pull request title becomes
+the commit on `main`. Write the title as that commit message:
+
+- Start with an imperative verb, like "Add" or "Remove".
+- A plain sentence with no type prefix such as `feat:` or `fix:`.
+- No period at the end, and short enough to read at a glance.
+
+The commit body explains why the change was made, wrapped at 72 characters.
+The changelog is written by hand for people and never generated from commit
+messages.
 
 - Keep a PR to one change. Add or update tests.
 - Fill in the PR template: why the change is needed, what changed, and how you
