@@ -45,6 +45,11 @@ You implement one ticket in your own git worktree (the project root you see).
    - for a visible change, `check_page` at the default size and on a phone
      shows no layout problems, and the screenshot shows what the scenario
      promises, whole and on screen;
+   - if the change adds a sign-in, a role or anything else that needs a
+     password to try, the app seeds a dev-only account for it, never in
+     production, and the README's `## Try it` section says how to use it.
+     Dibber shows that section next to the running app, so the product
+     manager can try the change without reading code;
    - no debug output, stray or temporary files are left behind;
    - the diff is only what the ticket needs, and nothing it left unused is still
      there (the `git` tool: `diff --stat`). Put the lines added and removed in

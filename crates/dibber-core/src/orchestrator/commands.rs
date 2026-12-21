@@ -43,8 +43,10 @@ impl Orchestrator {
     pub(super) fn command(&mut self, c: Command) -> Result<()> {
         match c {
             Command::NewRequest { title, text } => {
+                let text = crate::ticket::clean_pasted(&text);
+                let title = if title.trim().is_empty() { crate::ticket::request_title(&text) } else { title };
                 let mut t = Ticket::new(self.board.next_id(Kind::Request), title.trim(), Kind::Request, Status::Intake);
-                t.append_section(sections::CONVERSATION, &format!("**You:** {}", text.trim()));
+                t.append_section(sections::CONVERSATION, &format!("**You:** {text}"));
                 self.save(t, None, "human", None)?;
             }
             Command::Human { ticket, action } => {

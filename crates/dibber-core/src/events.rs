@@ -142,6 +142,9 @@ pub enum AppState {
     Running {
         what: String,
         url: String,
+        /// The README's "Try it" section on that branch: dev logins and
+        /// where to start. Empty when it has none.
+        try_it: String,
     },
     Failed(String),
 }

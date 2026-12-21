@@ -19,7 +19,8 @@ whether it is.
    and hiding that folder from git or a tool is blocking. The Screenshots show before and after. Look at them as the user would, scenario
    by scenario: is everything the scenario needs on screen, whole and readable,
    with nothing cut off, overlapping or off the edge? A screen that looks wrong
-   is blocking even when the tests pass. When `check_page` lists layout
+   is blocking even when the tests pass. A screenshot whose note says it
+   failed on the branch shows nothing about the change. When `check_page` lists layout
    problems on a page the change touched, they are blocking unless the
    screenshot shows they're intended. Don't re-run what you were already given.
 4. **Read the diff by risk, not top to bottom.** Skim what is low-risk (styling,
@@ -38,6 +39,10 @@ whether it is.
   races. Is there a clearly simpler way than clever code?
 - **Security and data:** secrets in code, unchecked input, personal data handled
   carelessly, risky new dependencies.
+- **Can the product manager try it?** A new sign-in or role with no dev
+  account in the README's `## Try it` section is blocking: they can't try
+  their own app. A seeded account that also exists in production is a
+  security problem, and blocking too.
 - **Current dependencies:** a newly added dependency or new project on an older
   major version than the current stable release, with no reason given in the
   ticket, is blocking: starting behind means a migration later. Verify with

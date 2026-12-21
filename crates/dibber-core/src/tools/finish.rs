@@ -252,7 +252,7 @@ pub fn submit_for_review() -> Finish {
                     "evidence":{"type":"string","description":"fixed: what changed and the test or check result you saw this run. disputed: why it is not a problem, with evidence"}
                 },"required":["item","status","evidence"]}},
             "follow_ups": follow_ups_schema("you noticed while working"),
-            "screenshots":{"type":"array","description":"If the change is visible to users: the 1-3 pages that show it best. Dibber screenshots each one before (base branch) and after (your branch) for the reviewer and the product manager. Omit for non-visual work.",
+            "screenshots":{"type":"array","description":"If the change is visible to users: the 1-3 pages that show it best. Dibber screenshots each one before (base branch) and after (your branch) for the reviewer and the product manager, each in a fresh browser with no cookies, so give the steps that sign in or fill a cart if the page needs them. A page that fails on your branch sends the submit back once. Omit for non-visual work. On a fix round, omit to re-take the pages named last time.",
                 "items":{"type":"object","properties":{
                     "name":{"type":"string","description":"Short id, e.g. 'settings-page'"},
                     "target":{"type":"string","description":"Same as check_page's target, e.g. '/settings'"},

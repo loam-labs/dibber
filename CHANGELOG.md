@@ -33,9 +33,23 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   the top of its panel. Dismissing a request closes its open tickets too,
   "Ask again" files your original words as a new request, and dismissed
   tickets show in the Done lane where you can reopen them.
+- While the app runs, Dibber shows the README's "Try it" section under the
+  header, so you can sign in without looking for the password. Coders add
+  the dev logins they create to it, and the reviewer asks for them.
 
 ### Changed
 
+- A new project's setup run goes before the next ticket, so the ticket after
+  the walking skeleton is built and judged with the project's checks and
+  preview.
+- A coder whose last-turn submit fails the checks hands its work to a fresh
+  run instead of sending it to review.
+- Long command output keeps more of its end, where the errors usually are,
+  and cuts on line breaks. Progress bars show only their last frame, and an
+  edit's reply shows the changed lines with their numbers.
+- The refiner reads a tool or link you name before it disagrees with you,
+  and aims for small tickets. The setup run drafts product goals from the
+  requests you approved.
 - Sampling written on a model entry in the config is no longer read. Move
   it to the roles that use the model.
 - Shorter, plainer copy across the app, the README and the guides. Settings
@@ -59,6 +73,23 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- Before and after screenshots are taken when the coder submits. A page
+  that fails on the ticket's branch sends the work back once, and a fix
+  round takes the screenshots again, so an old error page no longer
+  reaches you as proof.
+- A setup run on a project that is already set up only asks you when it
+  would change something that runs. Agent tooling such as code diagnostics
+  applies by itself, and the card's title says what it would change.
+- When the same check fails on the base branch again, the new fix ticket
+  names the earlier fix that didn't hold.
+- A scheduled run no longer proposes a ticket that has the same title as
+  one already on the board.
+
+- A lockfile that a formatter only re-indented is put back before the
+  commit, so it no longer turns a small change into a huge diff.
+- A request's options no longer say "recommended" twice. A request without
+  a title is named after its first sentence, and text pasted from a
+  terminal loses its border.
 - An ignore rule that hides `.dibber/` no longer breaks every commit of a
   ticket. Dibber takes the rule out itself before committing and says so in
   the work log.

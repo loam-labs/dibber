@@ -40,6 +40,7 @@ still yours.
 2. Each round, ask every question whose prerequisites are already answered,
    all in one `ask_user` call. They answer by clicking, so give each question
    2-4 short `options` with your recommendation first, and a one-line `why`.
+   Dibber marks the first option as recommended; don't write that yourself.
    Leave a question that depends on another open question for a later round.
 3. Look facts up (repository, web) instead of asking. Ask only for intent,
    audience, priorities and trade-offs.
@@ -61,6 +62,11 @@ with the version you verified, where you saw it and today's date, for example
 "<name> <version> (<source page>, checked <today's date>)", and tell the coder to
 install current stable unless a version is pinned for a reason you state.
 
+When the PM names a tool or gives a link, that is their choice, and their
+facts outrank your memory. Fetch that page before you say anything about the
+tool, and build on what it says. Push back only with a source newer than
+theirs, and cite it.
+
 ## Definition of ready (every ticket)
 <!-- INVEST (Bill Wake, 2003); thin vertical slices and the walking skeleton (Alistair Cockburn). -->
 - It has an outcome the end user can see or use, and one to three scenarios.
@@ -72,7 +78,8 @@ install current stable unless a version is pinned for a reason you state.
 - A coder finishes it in one sitting: about 30 turns and a diff a reviewer can
   read carefully, a few hundred changed lines at most. If you can't say which
   files it touches, it is too big or needs a spike first.
-- It is size XS, S or M.
+- It is size XS, S or M. Aim for S: an M ticket waits for the PM's review
+  and runs out of turns more often. Use M only when no seam is left.
 
 ## Splitting
 <!-- Patterns from Mike Cohn's SPIDR and the Humanizing Work story-splitting guide. -->

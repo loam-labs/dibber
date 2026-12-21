@@ -86,7 +86,6 @@ impl Orchestrator {
                 open_items: vec![],
                 red_green: None,
             },
-            shots: None,
             max_turns: project.turns_for(spec.role),
             spec,
             provider,
@@ -127,7 +126,21 @@ impl Orchestrator {
                 let mut made = vec![];
                 let mut leads = vec![];
                 let actor = format!("agent:{}", role.as_str());
-                for (i, d) in proposals.iter().take(cap).enumerate() {
+                // A run can start before a ticket on the same thing merges, and
+                // propose it again: one with the same title is that ticket.
+                let mut repeats = vec![];
+                let fresh: Vec<_> = proposals
+                    .iter()
+                    .filter(|d| match ceremonies::same_title(self.board.all(), &d.title) {
+                        Some(id) => {
+                            leads.extend(d.leads.iter().map(|l| (l.clone(), LeadStatus::Skipped, format!("see {id}"))));
+                            repeats.push(id);
+                            false
+                        }
+                        None => true,
+                    })
+                    .collect();
+                for (i, d) in fresh.into_iter().take(cap).enumerate() {
                     let id = self.board.next_id(ceremonies::proposal_kind(&name));
                     let mut d = d.clone();
                     if d.class.is_none() && d.leads.iter().any(|l| self.lead_kind(l) == Some(LeadKind::Bug)) {
@@ -156,10 +169,14 @@ impl Orchestrator {
                 }
                 leads.extend(skipped_leads.iter().map(|s| (s.lead.clone(), LeadStatus::Skipped, s.reason.clone())));
                 self.resolve_leads(leads, &actor)?;
+                let notes = match repeats.as_slice() {
+                    [] => notes.trim().to_string(),
+                    r => format!("{} Left out what {} already covers.", notes.trim(), r.join(", ")),
+                };
                 if ids.is_empty() {
-                    format!("Nothing worth proposing. {}", notes.trim())
+                    format!("Nothing worth proposing. {notes}")
                 } else {
-                    format!("Proposed {}. {}", ids.join(", "), notes.trim())
+                    format!("Proposed {}. {notes}", ids.join(", "))
                 }
             }
             Outcome::ProposeSkills { skills, notes } => {

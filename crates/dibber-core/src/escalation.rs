@@ -133,9 +133,23 @@ impl From<QuestionRepr> for Question {
     fn from(r: QuestionRepr) -> Self {
         match r {
             QuestionRepr::Text(question) => Question::new(question),
-            QuestionRepr::Full { question, why, options } => Question { question, why, options },
+            QuestionRepr::Full { question, why, options } => {
+                Question { question, why, options: options.iter().map(|o| without_recommended(o)).collect() }
+            }
         }
     }
+}
+
+/// Dibber marks the first option as recommended itself; a model that also
+/// writes "(recommended — standard for a store)" into the text would show
+/// it twice. Takes out any such parenthetical the model wrote.
+fn without_recommended(option: &str) -> String {
+    let mut out = option.to_string();
+    while let Some(start) = out.to_ascii_lowercase().find("(recommended") {
+        let end = out[start..].find(')').map_or(out.len(), |i| start + i + 1);
+        out.replace_range(start..end, "");
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The product manager's answer to one `Question`.
@@ -199,5 +213,22 @@ impl Question {
             out.push_str(&format!("\n{}\n", note.trim()));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The coffee store's interview showed "(recommended — standard for a
+    /// store) (recommended)": the model's own marker, then Dibber's.
+    #[test]
+    fn a_model_written_recommended_marker_is_not_shown_twice() {
+        let q: Question = serde_json::from_str(
+            r#"{"question":"Account?","options":["History page (recommended — standard for a store)","Sign in only (Recommended)","No"]}"#,
+        )
+        .unwrap();
+        assert_eq!(q.options, vec!["History page", "Sign in only", "No"]);
+        assert!(Question::ask_markdown(&[q]).contains("Options: History page (recommended) / Sign in only / No"));
     }
 }

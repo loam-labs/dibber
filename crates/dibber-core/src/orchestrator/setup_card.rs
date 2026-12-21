@@ -164,7 +164,6 @@ impl Orchestrator {
                 open_items: vec![],
                 red_green: None,
             },
-            shots: None,
             max_turns: project.max_turns.get(Role::Onboarder.as_str()).copied().unwrap_or(onboarding::TURNS),
             spec,
             provider,
@@ -281,10 +280,26 @@ impl Orchestrator {
             && self.board.all().any(|t| roles::is_skeleton(t) && t.meta.status == Status::Done)
             && !ran.is_empty()
             && ran.iter().all(|r| r.verdict == onboarding::Verdict::Passed);
+        // Code diagnostics for agents change nothing that runs: no need to ask.
+        let tooling_only = rerun && onboarding::only_agent_tooling(&self.cfg.repo, &self.cfg.project, &draft, &ran);
         let id = self.board.next_id(Kind::Proposal);
         let card = onboarding::card(&self.cfg.repo, id.clone(), &self.cfg.project, &draft, &ran);
         self.save(card.clone(), None, "agent:onboarder", Some((&model, &usage)))?;
         self.setup_succeeded();
+        if tooling_only {
+            let mut t = card;
+            t.append_section(
+                sections::SUMMARY,
+                "Applied automatically because it only gives agents code diagnostics and changes nothing that runs.",
+            );
+            workflow::move_to(&mut t, Status::Merging)?;
+            self.apply_setup(&mut t)?;
+            self.save(t, Some(Status::Backlog), "dibber", None)?;
+            self.emit(Event::Info(format!(
+                "{id}: agents now get code diagnostics as they edit. Change this in Settings."
+            )));
+            return Ok(());
+        }
         if after_skeleton {
             let mut t = card;
             t.append_section(
@@ -316,6 +331,8 @@ impl Orchestrator {
         self.cfg.project.checks = fresh.checks;
         self.cfg.project.preview = fresh.preview;
         self.cfg.project.services = fresh.services;
+        self.cfg.project.format = fresh.format;
+        self.cfg.project.lsp = fresh.lsp;
         if onboarding::wants_agents_chore(&repo, &draft, self.board.all()) {
             let chore_id = self.board.next_id(Kind::Chore);
             self.save(onboarding::agents_chore(chore_id.clone(), &draft), None, "dibber", None)?;

@@ -18,7 +18,8 @@ reviewer checks; it skips merge review):
    step), open the doc that describes that area and check it against the
    code. Propose an update only where the doc is now wrong or silent on
    something a reader needs. Name the doc, the section and the code that
-   changed (`path:line`).
+   changed (`path:line`). The README's `## Try it` section counts: every dev
+   login the code seeds is listed there, and none it no longer seeds.
 2. **An ADR per lasting decision.** A decision that shapes future work (a
    format, a dependency, a behaviour users rely on, a rule like "never X")
    gets an Architecture Decision Record in MADR format: `docs/adr/NNNN-<slug>.md`

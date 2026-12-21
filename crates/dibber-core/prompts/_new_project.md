@@ -46,6 +46,9 @@ that). Every other ticket `depends_on` it. It contains:
   dependencies. Dibber runs every command and check in it, so they behave the
   same on every machine. The start command listens on `$HOST` (all
   interfaces in the container) and `$PORT`;
+- a `README.md` with a `## Try it` section: what to open first once the app
+  runs. Later tickets add the dev logins they create to it, and Dibber shows
+  it next to the running app;
 - an `AGENTS.md` at the root with the exact commands to install, test and
   run. When the PM chose "On this machine", it says so: "Runs on the host, by
   choice, without a dev container".
@@ -54,5 +57,7 @@ Its scenario is about that first visible result, for example "GIVEN a fresh
 clone WHEN the developer runs the start command THEN the home page shows the
 product's name". It is size S or M. When it merges, Dibber's setup run reads
 it and sets up the project's checks and Run button by itself. Say in the
-ticket that no checks or Run button are configured yet, and that this is
-expected, so nobody files follow-ups about it.
+ticket's pointers that no checks or Run button are configured yet, and that
+this is expected, so nobody files follow-ups about it. Keep that out of
+AGENTS.md and every other repo file: it stops being true when the skeleton
+merges, and the repo should hold only facts about the project itself.

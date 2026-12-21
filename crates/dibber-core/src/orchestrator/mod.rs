@@ -696,6 +696,8 @@ impl Orchestrator {
         // A ticket's branch that won't start is that ticket's business; the base's is a fix ticket.
         let trunk = ticket.is_none();
         let base_env = self.base_env();
+        // How to sign in and where to start, from the branch's own README.
+        let try_it = crate::docs::try_it(&root).unwrap_or_default();
         let stop = Arc::new(AtomicBool::new(false));
         self.app = Some(stop.clone());
         self.emit_app(AppState::Starting { what: what.clone() });
@@ -720,7 +722,7 @@ impl Orchestrator {
                         server.url
                     )));
                 }
-                let _ = tx.send(Input::App(AppState::Running { what, url: server.url.clone() }));
+                let _ = tx.send(Input::App(AppState::Running { what, url: server.url.clone(), try_it }));
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(300));
                 }

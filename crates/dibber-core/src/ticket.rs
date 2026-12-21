@@ -578,6 +578,65 @@ impl Ticket {
     }
 }
 
+/// The text's first sentence, cut at a word when longer than `max` chars.
+pub fn first_sentence(text: &str, max: usize) -> String {
+    let mut end = text.len();
+    for (i, _) in text.match_indices(". ") {
+        let before = &text[..i];
+        if !(before.ends_with("e.g") || before.ends_with("i.e") || before.ends_with("etc")) {
+            end = i + 1;
+            break;
+        }
+    }
+    let sentence = text[..end].trim();
+    if sentence.chars().count() <= max {
+        return sentence.to_string();
+    }
+    let cut: String = sentence.chars().take(max).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", cut.trim_end_matches([',', ';', ':']))
+}
+
+/// A request's title when the PM gave none: its first sentence, without the
+/// full stop, so it reads as a name and not a cut-off line.
+pub fn request_title(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = first_sentence(&flat, 60);
+    let title = title.strip_suffix('.').unwrap_or(&title).trim();
+    if title.is_empty() { "Request".into() } else { title.to_string() }
+}
+
+/// Text copied out of a terminal can carry its frame: a `│` gutter at the
+/// start of every line, and the indent under it. When every non-blank line
+/// has the same gutter, it is taken out, along with the indent they share.
+pub fn clean_pasted(text: &str) -> String {
+    const GUTTERS: [char; 4] = ['│', '┃', '║', '▏'];
+    let lines: Vec<&str> = text.lines().collect();
+    let filled: Vec<&str> = lines.iter().map(|l| l.trim_start()).filter(|l| !l.is_empty()).collect();
+    let gutter = filled.first().and_then(|l| l.chars().next()).filter(|c| GUTTERS.contains(c));
+    let lines: Vec<&str> = match gutter {
+        Some(g) if filled.iter().all(|l| l.starts_with(g)) => {
+            lines.iter().map(|l| l.trim_start().strip_prefix(g).unwrap_or("")).collect()
+        }
+        _ => lines,
+    };
+    let indent =
+        lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let mut out: Vec<&str> = lines.iter().map(|l| if l.trim().is_empty() { "" } else { &l[indent..] }).collect();
+    // A first line typed right after the gutter has less indent than the rest.
+    if indent == 0 && lines.len() > 1 {
+        let rest = lines[1..].iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min();
+        if let Some(rest) = rest.filter(|&r| r > 0) {
+            for l in out.iter_mut().skip(1) {
+                if !l.trim().is_empty() {
+                    *l = &l[rest.min(l.len() - l.trim_start().len())..];
+                }
+            }
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,5 +696,24 @@ mod tests {
     #[test]
     fn rejects_missing_frontmatter() {
         assert!(Ticket::parse("# just a doc").is_err());
+    }
+
+    /// The coffee store's request, pasted from a terminal: a `│` gutter on
+    /// every line, and a title cut off at 60 chars mid-sentence.
+    #[test]
+    fn a_pasted_request_loses_its_terminal_frame_and_gets_a_sentence_title() {
+        let pasted = "│ Build an online store for a small coffee roastery. Shoppers can browse\n \
+                      │ the catalog with filters.\n │\n │ Seed eight products.";
+        let text = clean_pasted(pasted);
+        assert_eq!(
+            text,
+            "Build an online store for a small coffee roastery. Shoppers can browse\nthe catalog with filters.\n\nSeed eight products."
+        );
+        assert_eq!(request_title(&text), "Build an online store for a small coffee roastery");
+        // The same request typed with an indented continuation, and no gutter.
+        let typed = "Build a store. Shoppers can\n   browse it.";
+        assert_eq!(clean_pasted(typed), "Build a store. Shoppers can\nbrowse it.");
+        assert_eq!(clean_pasted("Fix the | in the menu"), "Fix the | in the menu");
+        assert_eq!(request_title(&"word ".repeat(30)).chars().count(), 60);
     }
 }

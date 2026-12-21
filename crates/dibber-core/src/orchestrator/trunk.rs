@@ -206,6 +206,12 @@ impl Orchestrator {
                 report.trim()
             ),
         );
+        // The same check went red before and a fix merged: say so, or the
+        // coder repeats a fix that didn't hold.
+        let done = self.board.all().filter(|t| t.meta.trunk_fix && t.meta.status == Status::Done);
+        if let Some(note) = earlier_fix(done, report) {
+            t.append_section(sections::CONTEXT, &note);
+        }
         // A missing tool is setup's business: rerun it too. Whichever lands
         // first turns the trunk green, and the other finds nothing to do.
         let setup = onboarding::missing_tool(report) && !self.onboarding_held();
@@ -237,4 +243,55 @@ fn drift_report(files: &[String]) -> String {
          Don't add the files to .gitignore.",
         files.join(", ")
     )
+}
+
+/// The checks a trunk report says failed, as `` - `npm test`: FAILED `` lines.
+fn failed_checks(report: &str) -> Vec<&str> {
+    report.lines().filter_map(|l| l.trim().strip_prefix("- `")?.strip_suffix("`: FAILED")).collect()
+}
+
+/// A note about the latest finished trunk fix that had the same check
+/// failing, if there is one.
+fn earlier_fix<'a>(done: impl Iterator<Item = &'a Ticket>, report: &str) -> Option<String> {
+    let now = failed_checks(report);
+    let earlier = done
+        .filter(|t| {
+            let before = t.section(sections::CONTEXT).map(failed_checks).unwrap_or_default();
+            now.iter().any(|c| before.contains(c))
+        })
+        .max_by_key(|t| t.meta.created)?;
+    let id = earlier.id();
+    let summary = earlier.section(sections::SUMMARY).map(str::trim).unwrap_or_default();
+    let summary: String = summary.lines().next().unwrap_or_default().chars().take(600).collect();
+    let what = if summary.is_empty() { String::new() } else { format!(" Its summary: \"{summary}\"") };
+    Some(format!(
+        "**This check failed on the base branch before.** {id} fixed the same check failing.{what} \
+         Read {id} first. If this is the same failure, its fix didn't hold: find what it missed, such as \
+         a cause that shows only on some machines or some runs, instead of repeating it."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The coffee store's T-032 fixed a Windows-only test failure, and T-036
+    /// was filed for the very same test two merges later, with no word of T-032.
+    #[test]
+    fn a_repeat_failure_points_at_the_fix_that_didnt_hold() {
+        let report = |cmd: &str| format!("- `npm install`: passed\n- `{cmd}`: FAILED\n\n```\nEPERM\n```");
+        let mut fix = Ticket::new("T-032", "Checks fail on the base branch after T-027", Kind::Task, Status::Done);
+        fix.meta.trunk_fix = true;
+        fix.set_section(sections::CONTEXT, report("npm test"));
+        fix.set_section(sections::SUMMARY, "The test cleanup now closes the database before deleting it.");
+        let mut lint = Ticket::new("T-020", "Checks fail on the base branch after T-019", Kind::Task, Status::Done);
+        lint.meta.trunk_fix = true;
+        lint.set_section(sections::CONTEXT, report("npm run lint"));
+
+        let note = earlier_fix([&lint, &fix].into_iter(), &report("npm test")).unwrap();
+        assert!(note.contains("T-032 fixed the same check failing"), "{note}");
+        assert!(note.contains("closes the database"), "{note}");
+        assert_eq!(earlier_fix([&lint].into_iter(), &report("npm test")), None, "a different check is no repeat");
+        assert_eq!(failed_checks(&report("npm run lint")), vec!["npm run lint"]);
+    }
 }
