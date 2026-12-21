@@ -19,6 +19,9 @@ Read `docs/ROADMAP.md` first for the vision, principles and direction.
 - Don't point Dibber at its own repo, and don't commit unless asked.
 - User-facing copy is plain sentences, with no parenthetical asides.
 - Pull requests follow `.github/pull_request_template.md`: Why, What, Testing.
+- Pull requests squash-merge, so the PR title is the commit on main: imperative
+  mood, plain sentence, no type prefix. Write the changelog by hand, never
+  from commit messages.
 
 ## Plan Mode
 
