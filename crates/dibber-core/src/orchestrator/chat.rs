@@ -32,7 +32,6 @@ impl Orchestrator {
                 open_items: vec![],
                 red_green: None,
             },
-            shots: None,
             provider,
             model: model.clone(),
             ctx,

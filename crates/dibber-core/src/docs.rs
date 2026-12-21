@@ -128,9 +128,79 @@ fn next_adr_number(dir: &Path) -> u32 {
         + 1
 }
 
+/// The heading of the README section that tells the product manager how to
+/// try the app: dev logins and where to start. Dibber shows it beside the
+/// running app, so nobody has to dig through the code for a password.
+pub const TRY_IT: &str = "Try it";
+/// Longer than this is not a quick note: cut, with a pointer to the README.
+const MAX_TRY_IT: usize = 1_500;
+
+/// The README's `## Try it` section in `root`, as Markdown without its
+/// heading. None when there is no README or no such section.
+pub fn try_it(root: &Path) -> Option<String> {
+    let readme =
+        ["README.md", "Readme.md", "readme.md"].iter().find_map(|n| std::fs::read_to_string(root.join(n)).ok())?;
+    try_it_in(&readme)
+}
+
+fn try_it_in(readme: &str) -> Option<String> {
+    let mut lines: Vec<&str> = vec![];
+    let mut inside = false;
+    let mut fenced = false;
+    for line in readme.lines() {
+        fenced ^= line.trim_start().starts_with("```");
+        if !fenced && let Some(level) = heading_level(line) {
+            if inside && level <= 2 {
+                break;
+            }
+            let title = line.trim_start_matches('#').trim();
+            if level == 2 && title.to_lowercase().starts_with(&TRY_IT.to_lowercase()) {
+                inside = true;
+                continue;
+            }
+        }
+        if inside {
+            lines.push(line);
+        }
+    }
+    let text = lines.join("\n").trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() <= MAX_TRY_IT {
+        return Some(text);
+    }
+    let cut = text.char_indices().map(|(i, _)| i).take_while(|&i| i <= MAX_TRY_IT).last().unwrap_or(0);
+    let cut = text[..cut].rfind('\n').unwrap_or(cut);
+    Some(format!("{}\n…the rest is in the README.", text[..cut].trim_end()))
+}
+
+/// `## Title` is 2. Not a heading: None.
+fn heading_level(line: &str) -> Option<usize> {
+    let hashes = line.chars().take_while(|&c| c == '#').count();
+    (hashes > 0 && line[hashes..].starts_with(' ')).then_some(hashes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_readme_try_it_section_is_what_the_run_button_shows() {
+        let readme = "# Roastery\n\nIntro.\n\n## Try it\n\n- Staff: sign in at `/admin/login` with password `brew-roaster-2026`.\n- Shopper: `ada@example.com` / `coffee-lover`.\n\n### In production\n\nNone of these exist.\n\n```sh\n## not a heading\n```\n\n## Layout\n\nFiles.\n";
+        let got = try_it_in(readme).unwrap();
+        assert!(got.starts_with("- Staff: sign in at `/admin/login` with password `brew-roaster-2026`."), "{got}");
+        assert!(
+            got.contains("### In production") && got.contains("## not a heading"),
+            "subheadings and code stay: {got}"
+        );
+        assert!(!got.contains("Layout") && !got.contains("Intro"), "{got}");
+        assert_eq!(try_it_in("# App\n\n## Setup\n\nnpm i\n"), None);
+        assert_eq!(try_it_in("## Try it\n\n## Next\n"), None, "an empty section is none");
+        let long = format!("## Try it out\n\n{}", "- a line of notes\n".repeat(200));
+        let cut = try_it_in(&long).unwrap();
+        assert!(cut.len() < 1_600 && cut.ends_with("…the rest is in the README."), "{cut}");
+    }
     use crate::decisions::DecisionKind;
 
     #[test]

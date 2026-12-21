@@ -457,6 +457,61 @@ pub fn worth_a_card(repo: &Path, project: &ProjectConfig, draft: &SetupDraft, ra
         || ran.iter().any(|r| r.verdict != Verdict::Passed)
 }
 
+/// A setup run on a project that was set up before found only agent tooling
+/// to add (code diagnostics), which changes nothing that runs, and every
+/// command passed: it is applied without a card.
+pub fn only_agent_tooling(repo: &Path, project: &ProjectConfig, draft: &SetupDraft, ran: &[Ran]) -> bool {
+    let (snippet, _) = plan(project, draft);
+    let keys: Vec<&str> = snippet.as_table().iter().map(|(k, _)| k).collect();
+    !keys.is_empty()
+        && keys.iter().all(|k| *k == "lsp")
+        && new_files(repo, draft).is_empty()
+        && ran.iter().all(|r| r.verdict == Verdict::Passed)
+}
+
+/// The files a setup card would add, in plain words.
+fn new_files(repo: &Path, draft: &SetupDraft) -> Vec<&'static str> {
+    let mut out = vec![];
+    if !draft.agents_md.is_empty() && !has_agents_md(repo) {
+        out.push("AGENTS.md");
+    }
+    if !draft.devcontainer.is_empty() && !has_devcontainer(repo) {
+        out.push("a dev container");
+    }
+    if !draft.product_md.is_empty() && !crate::product::path(repo).exists() {
+        out.push("product goals");
+    }
+    out
+}
+
+/// The card's title: on a project that was set up before, what it would change.
+fn card_title(repo: &Path, project: &ProjectConfig, draft: &SetupDraft) -> String {
+    let set_up_before = !project.checks.is_empty() || project.preview.configured();
+    if !set_up_before {
+        return TITLE.to_string();
+    }
+    let (snippet, _) = plan(project, draft);
+    let mut what: Vec<&str> = snippet
+        .as_table()
+        .iter()
+        .map(|(k, _)| match k {
+            "checks" => "checks",
+            "format" => "formatting",
+            "preview" => "the Run button",
+            "services" => "services",
+            "lsp" => "code diagnostics",
+            _ => "settings",
+        })
+        .collect();
+    what.extend(new_files(repo, draft));
+    what.dedup();
+    match what.split_last() {
+        None => "Check the project setup".to_string(),
+        Some((one, [])) => format!("Update the project setup: {one}"),
+        Some((last, rest)) => format!("Update the project setup: {} and {last}", rest.join(", ")),
+    }
+}
+
 /// Does the repo already have the instructions file agents read?
 fn has_agents_md(repo: &Path) -> bool {
     repo.join("AGENTS.md").is_file()
@@ -1160,7 +1215,7 @@ fn indented(text: &str) -> String {
 /// The one backlog card: results, the exact TOML, what is kept, the draft, the notes.
 pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft, ran: &[Ran]) -> Ticket {
     let (snippet, kept) = plan(project, draft);
-    let mut t = Ticket::new(id, TITLE, Kind::Proposal, Status::Backlog);
+    let mut t = Ticket::new(id, card_title(repo, project, draft), Kind::Proposal, Status::Backlog);
     t.meta.size = Some(Size::XS);
     t.meta.priority = Some(Priority { value: 4, risk: 0, confidence: 0.8, rank_override: None, class: None });
     t.meta.setup = Some(draft.clone());
@@ -1182,9 +1237,7 @@ pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft
     );
 
     let mut body = vec![];
-    if ran.is_empty() {
-        body.push("**Nothing to run:** no setup command or checks were proposed.".to_string());
-    } else {
+    if !ran.is_empty() {
         let mut lines = vec![format!(
             "**Run by Dibber in a clean copy of `{}`** (✓ passed, ✗ failed, - not run):",
             project.base_branch
@@ -1360,6 +1413,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         crate::config::init_project(&repo).unwrap();
         repo
+    }
+
+    /// The coffee store's second setup card was titled "Set up this project"
+    /// and said the repo was already set up: all it added was a TypeScript
+    /// language server. That applies without a card now.
+    #[test]
+    fn a_rerun_that_only_adds_code_diagnostics_needs_no_card() {
+        let repo = repo("tooling");
+        let project = ProjectConfig {
+            checks: vec!["npm test".into()],
+            format: vec!["npm run format".into()],
+            ..Default::default()
+        };
+        let lsp = vec![LspServer { command: vec!["typescript-language-server".into()], ..Default::default() }];
+        // Proposes what you have (kept) plus diagnostics.
+        let draft = SetupDraft {
+            checks: vec!["npm test".into()],
+            format: vec!["npm run format".into()],
+            lsp,
+            ..Default::default()
+        };
+        assert!(only_agent_tooling(&repo, &project, &draft, &[]));
+        assert_eq!(card_title(&repo, &project, &draft), "Update the project setup: code diagnostics");
+        let failed = Ran { what: "check", command: "npm test".into(), verdict: Verdict::Failed, tail: String::new() };
+        assert!(!only_agent_tooling(&repo, &project, &draft, &[failed]), "a failure is worth a look");
+
+        // Anything that changes what runs still asks, and the title says what.
+        let with_run = SetupDraft {
+            preview: Some(PreviewDraft { start: "npm run dev".into(), ..Default::default() }),
+            ..draft.clone()
+        };
+        assert!(!only_agent_tooling(&repo, &project, &with_run, &[]));
+        assert_eq!(
+            card_title(&repo, &project, &with_run),
+            "Update the project setup: the Run button and code diagnostics"
+        );
+        // A project nobody set up gets the first-time title.
+        assert_eq!(card_title(&repo, &ProjectConfig::default(), &draft), TITLE);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// The coffee store's product.md had empty goals and said "not built

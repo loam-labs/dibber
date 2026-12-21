@@ -202,6 +202,7 @@ fn the_setup_card_keeps_what_you_already_set() {
     let mut w = World::launched("onboard-kept", S::new(vec![S::call("propose_setup", args)]), |_| {}, before, true);
     w.handle.send(Command::RunOnboarding);
     let card = w.wait_until("T-001", "the setup card", |t| t.meta.setup.is_some());
+    assert_eq!(card.meta.title, "Update the project setup: the Run button", "it says what it would change");
     let shown = card.section(sections::SETUP).unwrap();
     assert!(
         shown.contains("**Kept, because you already set it:**") && shown.contains("`checks`: you have 1 already"),

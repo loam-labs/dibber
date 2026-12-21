@@ -107,6 +107,8 @@ pub enum Harness {
     ChecksBroken,
     /// Submit refused: a merge/rebase half done, or conflict markers left.
     GitUnfinished,
+    /// Submit refused once: a named page failed on the after side.
+    ShotsBroken,
     /// The model server was unreachable; waiting before asking again.
     ModelRetry,
     /// The model server takes only so many requests at once (`max_concurrent`);
@@ -184,6 +186,7 @@ pub fn run(
     let max_output = MAX_TOOL_OUTPUT.min(window_chars / 8);
     let mut last_call = (String::new(), String::new());
     let mut repeats = 0;
+    let mut shots_refused = false;
 
     for turn in 1..=max_turns {
         if ctx.cancelled() {
@@ -263,6 +266,18 @@ pub fn run(
                     }
                     if ctx.cancelled() {
                         return Outcome::Cancelled; // stopped mid-gate: the checks didn't finish
+                    }
+                    if let Outcome::SubmitForReview { screenshots, shots, .. } = &mut outcome {
+                        *shots = take_screenshots(screenshots, ctx, on_event);
+                        if let Some(refusal) = broken_shots(shots).filter(|_| !shots_refused && !last) {
+                            shots_refused = true;
+                            on_event(AgentEvent::Harness { kind: Harness::ShotsBroken, note: String::new() });
+                            reply(&mut msgs, call, refusal, on_event);
+                            continue;
+                        }
+                    }
+                    if ctx.cancelled() {
+                        return Outcome::Cancelled;
                     }
                     // Red-green: do the new tests fail on the code from before the change?
                     if let Outcome::SubmitForReview { proof, .. } = &mut outcome {
@@ -465,6 +480,43 @@ fn budget_note(turn: u32, max_turns: u32) -> Option<String> {
 }
 
 /// A tool's result goes back to the model (and to the UI/transcript).
+/// Before/after screenshots of the pages the coder named, or on a fix round
+/// that named none, of the pages named last time. No model involved.
+fn take_screenshots(
+    named: &[crate::shots::ShotRequest],
+    ctx: &ToolCtx,
+    on_event: &mut dyn FnMut(AgentEvent),
+) -> Vec<crate::shots::Shot> {
+    let Some(plan) = &ctx.shots else { return vec![] };
+    let requests =
+        if named.is_empty() { crate::shots::last_requests(&plan.repo, &plan.ticket) } else { named.to_vec() };
+    if requests.is_empty() {
+        return vec![];
+    }
+    ctx.close_browser(); // the capture starts its own app server
+    on_event(AgentEvent::Text { text: "\n\nCapturing before/after screenshots...\n".into() });
+    let plan =
+        crate::shots::Plan { requests, env: ctx.env.clone(), toolchain: ctx.toolchain.clone(), ..(**plan).clone() };
+    crate::shots::capture(&plan, &ctx.cancel)
+}
+
+/// A screenshot that doesn't show the page as intended is no proof for the
+/// product manager: send the submission back once to fix the page or the steps.
+fn broken_shots(shots: &[crate::shots::Shot]) -> Option<String> {
+    let broken: Vec<String> =
+        shots.iter().filter(|s| s.after_failed()).map(|s| format!("- {}: {}", s.name, s.note)).collect();
+    (!broken.is_empty()).then(|| {
+        format!(
+            "error: submit refused: these screenshots didn't show the page as intended on your branch:\n{}\n\n\
+             Dibber opens each page in a fresh browser with no cookies or saved state, and does only the \
+             steps you gave. If the page itself is broken, fix it. If the steps are wrong, check them with \
+             check_page and submit again with corrected `screenshots`. If the change has nothing to show, \
+             submit again with `screenshots` naming pages that still work.",
+            broken.join("\n")
+        )
+    })
+}
+
 fn reply(msgs: &mut Vec<Msg>, call: &ToolCall, content: String, on_event: &mut dyn FnMut(AgentEvent)) {
     on_event(AgentEvent::ToolOutput { name: call.name.clone(), output: content.clone() });
     msgs.push(Msg::Tool { call_id: call.id.clone(), content });
@@ -744,6 +796,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_broken_after_screenshot_sends_the_submit_back_with_what_failed() {
+        use crate::shots::Shot;
+        let ok = Shot { name: "home".into(), after: Some("home.after.png".into()), ..Default::default() };
+        assert_eq!(broken_shots(std::slice::from_ref(&ok)), None);
+        let bad = Shot {
+            name: "checkout".into(),
+            after: Some("checkout.after.png".into()),
+            note: "after: HTTP 500".into(),
+            ..Default::default()
+        };
+        let refusal = broken_shots(&[ok, bad]).unwrap();
+        assert!(refusal.starts_with("error: submit refused"), "{refusal}");
+        assert!(refusal.contains("- checkout: after: HTTP 500") && !refusal.contains("- home"), "{refusal}");
+    }
     use crate::config::ProjectConfig;
     use crate::llm::ScriptedProvider as S;
     use crate::roles;

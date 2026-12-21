@@ -33,6 +33,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   the top of its panel. Dismissing a request closes its open tickets too,
   "Ask again" files your original words as a new request, and dismissed
   tickets show in the Done lane where you can reopen them.
+- While the app runs, Dibber shows the README's "Try it" section under the
+  header, so you can sign in without looking for the password. Coders add
+  the dev logins they create to it, and the reviewer asks for them.
 
 ### Changed
 
@@ -69,6 +72,18 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   its container, and the reviewer checks screenshots against the scenarios.
 
 ### Fixed
+
+- Before and after screenshots are taken when the coder submits. A page
+  that fails on the ticket's branch sends the work back once, and a fix
+  round takes the screenshots again, so an old error page no longer
+  reaches you as proof.
+- A setup run on a project that is already set up only asks you when it
+  would change something that runs. Agent tooling such as code diagnostics
+  applies by itself, and the card's title says what it would change.
+- When the same check fails on the base branch again, the new fix ticket
+  names the earlier fix that didn't hold.
+- A scheduled run no longer proposes a ticket that has the same title as
+  one already on the board.
 
 - A lockfile that a formatter only re-indented is put back before the
   commit, so it no longer turns a small change into a huge diff.

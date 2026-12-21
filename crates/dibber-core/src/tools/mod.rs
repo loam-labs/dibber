@@ -61,6 +61,9 @@ pub struct ToolCtx {
     pub preview: Preview,
     /// Where `check_page` saves screenshots (None = don't keep them).
     pub shots_dir: Option<PathBuf>,
+    /// Coder runs: how to take the before/after screenshots when it submits
+    /// (`requests`, `env` and `toolchain` are filled in then).
+    pub shots: Option<Arc<crate::shots::Plan>>,
     /// The run's browser, started on first `check_page` and closed with the run.
     pub browser: Arc<Mutex<Option<crate::browser::Session>>>,
     /// `web_search` / `fetch_url`: the run's budget, cache and pages read.
@@ -110,6 +113,7 @@ impl ToolCtx {
             cancel: Arc::new(AtomicBool::new(false)),
             preview: Preview::default(),
             shots_dir: None,
+            shots: None,
             browser: Arc::new(Mutex::new(None)),
             web: Arc::new(crate::web::WebRun::default()),
             services: None,

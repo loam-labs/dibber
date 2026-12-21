@@ -46,6 +46,9 @@ that). Every other ticket `depends_on` it. It contains:
   dependencies. Dibber runs every command and check in it, so they behave the
   same on every machine. The start command listens on `$HOST` (all
   interfaces in the container) and `$PORT`;
+- a `README.md` with a `## Try it` section: what to open first once the app
+  runs. Later tickets add the dev logins they create to it, and Dibber shows
+  it next to the running app;
 - an `AGENTS.md` at the root with the exact commands to install, test and
   run. When the PM chose "On this machine", it says so: "Runs on the host, by
   choice, without a dev container".

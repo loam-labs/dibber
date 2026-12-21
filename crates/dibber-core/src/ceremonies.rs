@@ -370,6 +370,23 @@ pub fn is_proposal(t: &Ticket) -> bool {
     matches!(t.meta.kind, Kind::Proposal | Kind::Chore)
 }
 
+/// The ticket a proposal repeats: any with the same title, ignoring case,
+/// spacing, quotes and end punctuation.
+pub fn same_title<'a>(tickets: impl Iterator<Item = &'a Ticket>, title: &str) -> Option<String> {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+            .to_lowercase()
+    };
+    let want = norm(title);
+    if want.is_empty() {
+        return None;
+    }
+    tickets.filter(|t| norm(&t.meta.title) == want).map(|t| t.id().to_string()).next()
+}
+
 /// The ticket kind a ceremony's proposals get: the docs gardener's are
 /// chores (built and reviewed, no merge review), everything else proposals.
 pub fn proposal_kind(ceremony: &str) -> Kind {
@@ -495,6 +512,23 @@ pub fn proposal_ticket(id: String, d: ProposalDraft, ceremony: &str) -> Ticket {
 
 #[cfg(test)]
 mod tests {
+    /// The coffee store's docs gardener proposed T-035 with T-030's exact
+    /// title while T-030 was merging; its own goal said "Already merged".
+    #[test]
+    fn a_proposal_with_a_finished_tickets_title_is_a_repeat() {
+        let done = Ticket::new(
+            "T-030",
+            "README: document customer accounts (app/accounts/, /account pages) and app/shop.ts",
+            Kind::Chore,
+            Status::Done,
+        );
+        let other = Ticket::new("T-034", "README: SESSION_SECRET now fails fast", Kind::Chore, Status::Backlog);
+        let board = [done, other];
+        let again = "readme:  document customer accounts (app/accounts/, /account pages) and app/shop.ts.";
+        assert_eq!(same_title(board.iter(), again), Some("T-030".into()));
+        assert_eq!(same_title(board.iter(), "README: document the admin area"), None);
+        assert_eq!(same_title(board.iter(), "  "), None);
+    }
     use chrono::TimeZone;
 
     use super::*;

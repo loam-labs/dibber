@@ -512,75 +512,101 @@ impl Workspace {
             Some(setup) => format!("{status} · {}", setup.summary),
             None => status,
         };
-        h_flex()
-            .px(px(space::L))
-            .py(px(space::M))
-            .gap(px(space::M))
-            .border_b_1()
-            .border_color(c.border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(space::HAIR))
-                    .child(
+        let row =
+            h_flex()
+                .px(px(space::L))
+                .py(px(space::M))
+                .gap(px(space::M))
+                .border_b_1()
+                .border_color(c.border)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(space::HAIR))
+                        .child(
+                            div()
+                                .id("project-name")
+                                .t_title()
+                                .truncate()
+                                .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                                .child(s.name.clone()),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(space::TIGHT))
+                                .child(div().flex_none().size(px(size::DOT)).rounded_full().bg(color))
+                                .child(div().min_w_0().truncate().t_secondary().text_color(c.fg2).child(sub)),
+                        ),
+                )
+                .when(attention > 0, |d| {
+                    d.child(
                         div()
-                            .id("project-name")
-                            .t_title()
-                            .truncate()
-                            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                            .child(s.name.clone()),
+                            .id("waiting-pill")
+                            .flex_none()
+                            .px(px(space::S))
+                            .py(px(space::XS))
+                            .rounded(px(radius::M))
+                            .cursor_pointer()
+                            .bg(c.tint(c.needs_you))
+                            .text_color(c.needs_you)
+                            .t_secondary()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_inbox();
+                                cx.notify();
+                            }))
+                            .child(format!("{attention} waiting on you")),
                     )
-                    .child(
-                        h_flex()
-                            .gap(px(space::TIGHT))
-                            .child(div().flex_none().size(px(size::DOT)).rounded_full().bg(color))
-                            .child(div().min_w_0().truncate().t_secondary().text_color(c.fg2).child(sub)),
-                    ),
-            )
-            .when(attention > 0, |d| {
-                d.child(
-                    div()
-                        .id("waiting-pill")
+                })
+                .child(
+                    h_flex()
                         .flex_none()
-                        .px(px(space::S))
-                        .py(px(space::XS))
-                        .rounded(px(radius::M))
-                        .cursor_pointer()
-                        .bg(c.tint(c.needs_you))
-                        .text_color(c.needs_you)
-                        .t_secondary()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_inbox();
-                            cx.notify();
-                        }))
-                        .child(format!("{attention} waiting on you")),
+                        .gap(px(space::HAIR))
+                        .child(tab(View::Board, "Board", "Ctrl+B"))
+                        .child(tab(View::Forecast, "Forecast", "Ctrl+Shift+F"))
+                        .child(tab(View::Ceremonies, "Ceremonies", "Scheduled agents")),
+                )
+                .child(run)
+                .child(self.render_run_controls(s, None, cx))
+                .child({
+                    let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ctrl+J");
+                    let b = if self.show_ask { b.selected(true) } else { b };
+                    b.on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx)))
+                })
+                .child(
+                    Button::new("new-request").small().primary().label("New request").tooltip("Ctrl+N").on_click(
+                        cx.listener(|this, _, window, cx| this.run_cmd(palette::Cmd::NewRequest, window, cx)),
+                    ),
+                );
+        // While the app runs: how to sign in and where to start, from the README.
+        let try_it = match &s.app.state {
+            AppState::Running { try_it, .. } if !try_it.trim().is_empty() => Some(try_it.clone()),
+            _ => None,
+        };
+        v_flex()
+            .child(row)
+            .when_some(try_it, |d, text| {
+                d.child(
+                    h_flex()
+                        .px(px(space::L))
+                        .py(px(space::S))
+                        .gap(px(space::M))
+                        .items_start()
+                        .bg(c.surface)
+                        .border_b_1()
+                        .border_color(c.border)
+                        .child(div().flex_none().t_secondary().font_weight(FontWeight::SEMIBOLD).child("Try it"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .t_secondary()
+                                .text_color(c.fg2)
+                                .child(TextView::markdown("try-it-md", text).selectable(true)),
+                        ),
                 )
             })
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(space::HAIR))
-                    .child(tab(View::Board, "Board", "Ctrl+B"))
-                    .child(tab(View::Forecast, "Forecast", "Ctrl+Shift+F"))
-                    .child(tab(View::Ceremonies, "Ceremonies", "Scheduled agents")),
-            )
-            .child(run)
-            .child(self.render_run_controls(s, None, cx))
-            .child({
-                let b = Button::new("ask-open").small().ghost().label("Ask").tooltip("Ctrl+J");
-                let b = if self.show_ask { b.selected(true) } else { b };
-                b.on_click(cx.listener(|this, _, window, cx| this.toggle_ask(window, cx)))
-            })
-            .child(
-                Button::new("new-request")
-                    .small()
-                    .primary()
-                    .label("New request")
-                    .tooltip("Ctrl+N")
-                    .on_click(cx.listener(|this, _, window, cx| this.run_cmd(palette::Cmd::NewRequest, window, cx))),
-            )
             .into_any_element()
     }
 }
