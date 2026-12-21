@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use super::{Tool, ToolCtx, ToolResult, arg_opt_u64, arg_str, truncate};
+use super::{Tool, ToolCtx, ToolResult, arg_opt_u64, arg_str, collapse_redraws, truncate};
 use crate::command_times::normalize;
 use crate::config::DIBBER_DIR;
 
@@ -475,8 +475,8 @@ impl Running {
         let after_kill = Instant::now() + Duration::from_secs(5);
         self.stdout.wait(after_kill);
         self.stderr.wait(after_kill);
-        let stdout = self.stdout.text();
-        let stderr = self.stderr.text();
+        let stdout = collapse_redraws(&self.stdout.text());
+        let stderr = collapse_redraws(&self.stderr.text());
 
         let mut out = head;
         if !stdout.trim().is_empty() {

@@ -54,5 +54,7 @@ Its scenario is about that first visible result, for example "GIVEN a fresh
 clone WHEN the developer runs the start command THEN the home page shows the
 product's name". It is size S or M. When it merges, Dibber's setup run reads
 it and sets up the project's checks and Run button by itself. Say in the
-ticket that no checks or Run button are configured yet, and that this is
-expected, so nobody files follow-ups about it.
+ticket's pointers that no checks or Run button are configured yet, and that
+this is expected, so nobody files follow-ups about it. Keep that out of
+AGENTS.md and every other repo file: it stops being true when the skeleton
+merges, and the repo should hold only facts about the project itself.

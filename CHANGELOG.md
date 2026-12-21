@@ -36,6 +36,17 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Changed
 
+- A new project's setup run goes before the next ticket, so the ticket after
+  the walking skeleton is built and judged with the project's checks and
+  preview.
+- A coder whose last-turn submit fails the checks hands its work to a fresh
+  run instead of sending it to review.
+- Long command output keeps more of its end, where the errors usually are,
+  and cuts on line breaks. Progress bars show only their last frame, and an
+  edit's reply shows the changed lines with their numbers.
+- The refiner reads a tool or link you name before it disagrees with you,
+  and aims for small tickets. The setup run drafts product goals from the
+  requests you approved.
 - Sampling written on a model entry in the config is no longer read. Move
   it to the roles that use the model.
 - Shorter, plainer copy across the app, the README and the guides. Settings
@@ -59,6 +70,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- A lockfile that a formatter only re-indented is put back before the
+  commit, so it no longer turns a small change into a huge diff.
+- A request's options no longer say "recommended" twice. A request without
+  a title is named after its first sentence, and text pasted from a
+  terminal loses its border.
 - An ignore rule that hides `.dibber/` no longer breaks every commit of a
   ticket. Dibber takes the rule out itself before committing and says so in
   the work log.

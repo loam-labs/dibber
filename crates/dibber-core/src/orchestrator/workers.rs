@@ -41,6 +41,17 @@ impl Orchestrator {
         if free == 0 {
             return;
         }
+        // The setup run comes before new code work. A ticket started without
+        // the project's checks and preview is built and judged blind: the
+        // coffee store's T-002 started while setup waited for its slot, so no
+        // check ran and no page could be opened. Work already in flight goes on.
+        if let Some(why) = self.onboarding_due() {
+            match self.start_onboarding(why) {
+                Ok(()) => free -= 1,
+                Err(e) => self.setup_failed(format!("it could not start: {e:#}")),
+            }
+        }
+        let setup_running = self.running.contains_key(ONBOARD) || self.onboarding_busy;
         let rank = |s: Status| match s {
             Status::Review => 0,
             Status::ChangesRequested => 1,
@@ -54,7 +65,7 @@ impl Orchestrator {
             // Refining needs no git; code work waits until git is usable.
             .filter(|t| match workflow::claim(t.meta.status) {
                 Some((Role::Refiner, _)) => true,
-                Some(_) => self.setup.code_ready,
+                Some(_) => self.setup.code_ready && !(setup_running && t.meta.status == Status::Todo),
                 None => false,
             })
             .filter(|t| !self.running.contains_key(t.id()))
@@ -69,16 +80,6 @@ impl Orchestrator {
         for id in ready.into_iter().take(tickets) {
             if let Err(e) = self.start(&id) {
                 self.emit(Event::Error(format!("{id}: could not start: {e:#}")));
-            }
-        }
-        // The setup run of a new project comes before any ceremony.
-        let mut free = free;
-        if free > 0
-            && let Some(why) = self.onboarding_due()
-        {
-            match self.start_onboarding(why) {
-                Ok(()) => free -= 1,
-                Err(e) => self.setup_failed(format!("it could not start: {e:#}")),
             }
         }
         // Ceremonies only get slots no ticket wanted.

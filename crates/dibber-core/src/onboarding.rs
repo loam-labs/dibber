@@ -491,14 +491,38 @@ pub fn brief(repo: &Path, project: &ProjectConfig) -> String {
     } else {
         "missing (propose a devcontainer draft)"
     };
-    let product =
-        if crate::product::path(repo).exists() { "exists (propose no draft)" } else { "missing (propose a draft)" };
+    let missing = !crate::product::path(repo).exists();
+    let product = if missing { "missing (propose a draft)" } else { "exists (propose no draft)" };
+    let requests = if missing { approved_requests(repo) } else { String::new() };
     format!(
         "Set up this project: find out how it is built, tested and run, then call `propose_setup`.\n\n\
          Already set in .dibber/project.toml (kept as it is):\n\
          - checks: {checks}\n- [preview]: {preview}\n- [services]: {services}\n\
          - AGENTS.md: {agents}\n- .dibber/product.md: {product}\n\
-         - .devcontainer/devcontainer.json: {container}"
+         - .devcontainer/devcontainer.json: {container}{requests}"
+    )
+}
+
+/// The user stories the PM approved, for the product.md draft: a new
+/// project's README says little, but its first request says what it is for.
+fn approved_requests(repo: &Path) -> String {
+    let Ok(board) = crate::board::Board::load(repo) else { return String::new() };
+    let stories: Vec<String> = board
+        .all()
+        .filter(|t| {
+            t.meta.kind == Kind::Request
+                && matches!(t.meta.status, Status::FannedOut | Status::Acceptance | Status::Done)
+        })
+        .filter_map(|t| t.section(sections::USER_STORY).map(|s| format!("- {}: {}", t.meta.title, s.trim())))
+        .take(5)
+        .collect();
+    if stories.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nRequests the product manager approved. They state what the product is for: \
+         draft product.md's goals from them, and describe the product as it will be.\n{}",
+        stories.join("\n")
     )
 }
 
@@ -561,7 +585,7 @@ impl Tool for ProposeSetup {
                 "language":{"type":"string","description":"The LSP languageId, when it isn't the file extension (e.g. typescript)"}
             },"required":["command","files"]},"description":"Language servers whose errors the coder sees after every edit: the project's usual one per language, only for languages it really uses"},
             "agents_md":{"type":"string","description":format!("A short AGENTS.md (under {MAX_AGENTS_MD} characters): build/test/run commands, layout, conventions you saw. Only when the repo has none")},
-            "product_md":{"type":"string","description":format!("A draft of .dibber/product.md (under {MAX_PRODUCT_MD} characters) with the sections `## Vision`, `## Users`, `## Goals`, `## Non-goals`, `## Constitution`. Fill Vision and Users from the README. Write goals (`- G1: ...`, in priority order) ONLY if the README or docs clearly state them; otherwise leave `## Goals` with a placeholder comment for the product manager. Only when .dibber/product.md doesn't exist")},
+            "product_md":{"type":"string","description":format!("A draft of .dibber/product.md (under {MAX_PRODUCT_MD} characters) with the sections `## Vision`, `## Users`, `## Goals`, `## Non-goals`, `## Constitution`. Fill Vision and Users from the README. Write goals (`- G1: ...`, in priority order) ONLY if the README, the docs or the approved requests in your brief clearly state them; otherwise leave `## Goals` with a placeholder comment for the product manager. Only when .dibber/product.md doesn't exist")},
             "devcontainer":{"type":"string","description":format!("A .devcontainer/devcontainer.json (JSON, under {MAX_DEVCONTAINER} characters) so commands run in a container, only when the repo has none. Image-based: `image` with a pinned tag whose current version you looked up on the web (cite the source in `notes`; never from memory), plus `postCreateCommand` for installing dependencies if needed. No `features`, no `build`, no Compose. Dibber parses it and runs your setup and checks inside it when Docker is available")},
             "notes":{"type":"string","description":"What you looked at, what you could not settle, and why checks are empty if they are"}
         },"required":["notes"]})
@@ -1336,6 +1360,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         crate::config::init_project(&repo).unwrap();
         repo
+    }
+
+    /// The coffee store's product.md had empty goals and said "not built
+    /// yet", though R-001's spec was approved. The brief now carries it.
+    #[test]
+    fn the_brief_carries_approved_requests_while_product_md_is_missing() {
+        let repo = repo("brief");
+        let mut board = crate::board::Board::load(&repo).unwrap();
+        let mut r = Ticket::new("R-001", "Coffee store", Kind::Request, Status::FannedOut);
+        r.append_section(sections::USER_STORY, "As a shopper, I want to buy beans online.");
+        board.save(r).unwrap();
+        board.save(Ticket::new("R-002", "Still talking", Kind::Request, Status::Refining)).unwrap();
+        let b = brief(&repo, &ProjectConfig::default());
+        assert!(b.contains("- Coffee store: As a shopper, I want to buy beans online."), "{b}");
+        assert!(!b.contains("Still talking"), "only approved ones");
+        crate::product::write_new(&repo, "## Goals\n- G1: mine").unwrap();
+        assert!(!brief(&repo, &ProjectConfig::default()).contains("Coffee store"), "not once product.md exists");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     fn err(repo: &Path, args: Value) -> String {

@@ -113,6 +113,37 @@ fn after_the_walking_skeleton_a_passing_setup_applies_by_itself() {
     w.handle.send(Command::Shutdown);
 }
 
+/// The coffee store: T-001's skeleton merged and T-002 took the only slot
+/// before the setup run, so it was built with no checks and no preview.
+/// The next ticket now waits until setup has applied.
+#[test]
+fn the_ticket_after_the_skeleton_waits_for_setup() {
+    let pass = passing_check();
+    let setup = json!({"checks": [pass], "notes": "The skeleton's test runner."});
+    let esc = json!({"summary": "s", "decision": "d", "options": [{"label": "a"}]});
+    let mut w = World::launched(
+        "onboard-first",
+        S::new(vec![S::call("propose_setup", setup), S::call("escalate", esc)]),
+        |p| p.max_parallel = 1,
+        |repo| {
+            commit_source(repo);
+            let mut board = Board::load(repo).unwrap();
+            board.save(Ticket::new("T-001", "Walking skeleton: a page", Kind::Task, Status::Done)).unwrap();
+            let mut next = Ticket::new("T-002", "Catalog", Kind::Task, Status::Todo);
+            next.meta.depends_on = vec!["T-001".into()];
+            board.save(next).unwrap();
+        },
+        true,
+    );
+    w.wait("T-002", Status::NeedsHuman);
+    let log = w.log.lock().unwrap().clone();
+    let applied = log.iter().position(|l| l == "T-003 done").expect("the setup card applied");
+    let started = log.iter().position(|l| l == "T-002 in_progress").expect("T-002 started");
+    assert!(applied < started, "setup applied before T-002 started: {log:?}");
+    assert_eq!(ProjectConfig::load(&w.repo).unwrap().checks, vec![pass]);
+    w.handle.send(Command::Shutdown);
+}
+
 /// A source file on the base branch, so setup has something to set up.
 pub(super) fn commit_source(repo: &Path) {
     std::fs::write(

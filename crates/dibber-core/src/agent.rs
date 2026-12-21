@@ -251,6 +251,12 @@ pub fn run(
                         };
                         if let Some((kind, refusal)) = refusal {
                             on_event(AgentEvent::Harness { kind, note: String::new() });
+                            // Refused on the last turn there is no turn left to fix it in:
+                            // hand the work on to a fresh run, as an out-of-turns escalation
+                            // would, instead of sending red work to review or losing it.
+                            if last && let Outcome::SubmitForReview { work_log, .. } = &outcome {
+                                return out_of_turns_handoff(spec.role, work_log, &refusal);
+                            }
                             reply(&mut msgs, call, refusal, on_event);
                             continue;
                         }
@@ -410,13 +416,31 @@ fn wait(total: Duration, ctx: &ToolCtx) -> bool {
     false
 }
 
+/// The last turn's submit was refused: the run's handoff, raised as the
+/// coder's own escalation so the orchestrator can carry it on in a fresh run.
+fn out_of_turns_handoff(role: Role, work_log: &str, refusal: &str) -> Outcome {
+    let why = refusal.trim_start_matches("error: ").lines().next().unwrap_or_default();
+    Outcome::Escalate(crate::escalation::Escalation {
+        summary: format!(
+            "Ran out of turns before the checks passed. {why}\n\nThe run's own notes: {}",
+            work_log.trim()
+        ),
+        decision: "Carry on with this ticket in a fresh run?".into(),
+        options: vec![crate::escalation::Choice::new("Carry on", "A fresh run picks up the work in progress", None)],
+        assumptions: vec![],
+        raised_by: Some(role),
+        repeats: 0,
+    })
+}
+
 /// What the model is told about its turn budget at this turn, if anything:
 /// a check-in two-thirds of the way, a wrap-up near the end, and the last turn.
 fn budget_note(turn: u32, max_turns: u32) -> Option<String> {
     if turn == max_turns && max_turns > 1 {
         return Some(
-            "Last turn: only your terminal tools are available now. Submit what you have, \
-             stating plainly what is unverified, or `escalate` with what you found."
+            "Last turn: only your terminal tools are available now. Submit only if the checks \
+             pass; state plainly what is unverified. If the work is unfinished or a check fails, \
+             call `escalate` with what is done and what is left: a fresh run carries it on."
                 .into(),
         );
     }
@@ -426,7 +450,8 @@ fn budget_note(turn: u32, max_turns: u32) -> Option<String> {
     if turn == max_turns - WRAP_UP_TURNS {
         return Some(format!(
             "Budget: only {WRAP_UP_TURNS} turns left. Stop exploring and finish now with one of your \
-             terminal tools. If you genuinely cannot decide, call `escalate` with what you found."
+             terminal tools. If the work won't pass its checks in time, call `escalate` with what is \
+             done and what is left, and a fresh run carries it on."
         ));
     }
     if turn == max_turns * 2 / 3 {
@@ -968,6 +993,23 @@ mod tests {
     fn coder_with_checks(repo: &std::path::Path, checks: Vec<String>) -> RoleSpec {
         let cfg = ProjectConfig { checks, ..ProjectConfig::default() };
         roles::build(Role::Coder, repo, &cfg).unwrap()
+    }
+
+    /// The coffee store's T-002 used its last turn to submit work it said
+    /// failed its checks. Refused then, it becomes a handoff to a fresh run.
+    #[test]
+    fn a_red_submit_on_the_last_turn_hands_the_work_on() {
+        let (repo, ctx) = setup("lastred");
+        let spec = coder_with_checks(&repo, vec![says_hi(&ctx)]);
+        let llm = S::new(vec![
+            S::call("edit_file", json!({"path":"hello.txt","old_text":"hi","new_text":"bye"})),
+            S::call("submit_for_review", json!({"work_log":"join still broken"})),
+        ]);
+        let out = run(&spec, &input(), &llm, &ctx, 2, &mut |_| {});
+        let Outcome::Escalate(e) = out else { panic!("{out:?}") };
+        assert_eq!(e.raised_by, Some(Role::Coder), "so the orchestrator carries it on");
+        assert!(e.summary.contains("checks passed") && e.summary.contains("join still broken"), "{}", e.summary);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]
