@@ -61,6 +61,9 @@ pub struct ToolCtx {
     pub preview: Preview,
     /// Where `check_page` saves screenshots (None = don't keep them).
     pub shots_dir: Option<PathBuf>,
+    /// Coder runs: how to take the before/after screenshots when it submits
+    /// (`requests`, `env` and `toolchain` are filled in then).
+    pub shots: Option<Arc<crate::shots::Plan>>,
     /// The run's browser, started on first `check_page` and closed with the run.
     pub browser: Arc<Mutex<Option<crate::browser::Session>>>,
     /// `web_search` / `fetch_url`: the run's budget, cache and pages read.
@@ -110,6 +113,7 @@ impl ToolCtx {
             cancel: Arc::new(AtomicBool::new(false)),
             preview: Preview::default(),
             shots_dir: None,
+            shots: None,
             browser: Arc::new(Mutex::new(None)),
             web: Arc::new(crate::web::WebRun::default()),
             services: None,
@@ -400,20 +404,45 @@ pub fn arg_opt_u64(args: &Value, key: &str) -> Option<u64> {
 }
 
 /// Keep the start and end of long output; models rarely need the middle.
+/// The end gets two thirds: the last error sits in the tail about twice as
+/// often as the first one sits in the head (Oppi's trajectory analysis).
+/// Cuts land on line breaks when one is near, so no line is left half shown.
 pub fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
-    let half = max / 2;
-    let mut head_end = half;
+    let mut head_end = max / 3;
     while !s.is_char_boundary(head_end) {
         head_end -= 1;
     }
-    let mut tail_start = s.len() - half;
+    let mut tail_start = s.len() - (max - max / 3);
     while !s.is_char_boundary(tail_start) {
         tail_start += 1;
     }
-    format!("{}\n\n... [{} bytes omitted] ...\n\n{}", &s[..head_end], tail_start - head_end, &s[tail_start..])
+    // Snap to a line break within the last or first quarter of each part.
+    let slack = max / 12;
+    if let Some(i) = s[..head_end].rfind('\n').filter(|&i| head_end - i <= slack) {
+        head_end = i + 1;
+    }
+    if let Some(i) = s[tail_start..].find('\n').filter(|&i| i < slack) {
+        tail_start += i + 1;
+    }
+    format!("{}\n... [{} bytes omitted] ...\n\n{}", &s[..head_end], tail_start - head_end, &s[tail_start..])
+}
+
+/// Terminal output with progress bars redraws a line with `\r`; only the last
+/// frame of each line is what a person would see.
+pub fn collapse_redraws(s: &str) -> String {
+    if !s.contains('\r') {
+        return s.to_string();
+    }
+    s.split('\n')
+        .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line.rsplit('\r').next().unwrap_or(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -485,8 +514,24 @@ mod tests {
     #[test]
     fn truncate_keeps_both_ends() {
         let s = "a".repeat(50) + &"b".repeat(50);
-        let t = truncate(&s, 20);
-        assert!(t.starts_with("aaaaaaaaaa") && t.ends_with("bbbbbbbbbb"));
-        assert!(t.contains("80 bytes omitted"));
+        let t = truncate(&s, 30);
+        assert!(t.starts_with(&"a".repeat(10)) && t.ends_with(&"b".repeat(20)));
+        assert!(t.contains("70 bytes omitted"), "{t}");
+    }
+
+    #[test]
+    fn truncate_cuts_on_line_breaks() {
+        let s: String = (0..200).map(|i| format!("line {i:03}\n")).collect();
+        let t = truncate(&s, 300);
+        let (head, tail) = t.split_once("\n... [").unwrap();
+        assert!(head.ends_with('\n') && head.lines().all(|l| l.len() == 8), "{head}");
+        let tail = tail.split_once("\n\n").unwrap().1;
+        assert!(tail.starts_with("line ") && tail.ends_with("line 199\n"), "{tail}");
+    }
+
+    #[test]
+    fn collapse_redraws_keeps_last_frame() {
+        assert_eq!(collapse_redraws("10%\r50%\r100%\ndone\r\n"), "100%\ndone\n");
+        assert_eq!(collapse_redraws("plain"), "plain");
     }
 }

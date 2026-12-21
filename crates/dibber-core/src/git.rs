@@ -287,12 +287,39 @@ pub fn commit_work(dir: &Path, message: &str) -> Result<bool> {
         git(dir, &["commit", "-q", "--no-edit"])?;
         return Ok(true);
     }
+    restore_reformatted_lockfiles(dir);
     let (clean, _, _) = git_raw(dir, &["diff", "--cached", "--quiet"])?;
     if clean {
         return Ok(false);
     }
     git(dir, &["commit", "-q", "-m", message])?;
     Ok(true)
+}
+
+/// A lockfile is written by its package manager, never by hand. A formatter
+/// run over the whole repo can still re-indent one, which turns a small
+/// change into a diff of thousands of lines with no meaning. A staged
+/// lockfile whose only change is whitespace is put back as it was.
+fn restore_reformatted_lockfiles(dir: &Path) {
+    let Ok(staged) = git(dir, &["diff", "--cached", "--name-only", "--diff-filter=M"]) else { return };
+    for path in staged.lines().filter(|p| is_lockfile(p)) {
+        let (whitespace_only, _, _) =
+            git_raw(dir, &["diff", "--cached", "--quiet", "--ignore-all-space", "--ignore-blank-lines", "--", path])
+                .unwrap_or((false, String::new(), String::new()));
+        if whitespace_only {
+            let _ = git_raw(dir, &["restore", "--staged", "--worktree", "--source=HEAD", "--", path]);
+        }
+    }
+}
+
+/// Files a package manager writes: `Cargo.lock`, `package-lock.json`,
+/// `pnpm-lock.yaml`, `packages.lock.json`, `go.sum` and the like.
+fn is_lockfile(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.ends_with(".lock")
+        || name.contains("-lock.")
+        || name.contains(".lock.")
+        || matches!(name.as_str(), "go.sum" | "npm-shrinkwrap.json")
 }
 
 /// Is a merge started and not yet committed in `dir`?
@@ -1100,6 +1127,26 @@ mod tests {
         assert!(commit_work(&wt, "T-1: app").unwrap());
         assert!(unhide_dibber(&wt).unwrap().is_empty(), "nothing left to take out");
 
+        let _ = remove_worktree(&repo, &wt, "dibber/T-1");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// The coffee store's T-002: Biome re-indented package-lock.json, an
+    /// 8,583-line diff with no meaning. A real dependency change stays.
+    #[test]
+    fn a_reformatted_lockfile_is_put_back_but_a_real_change_stays() {
+        let (repo, wt) = repo_with_ticket_branch("lockfmt");
+        std::fs::write(wt.join("package-lock.json"), "{\n  \"a\": 1\n}\n").unwrap();
+        std::fs::write(wt.join("Cargo.lock"), "a = 1\n").unwrap();
+        assert!(commit_work(&wt, "T-1: deps").unwrap());
+        std::fs::write(wt.join("package-lock.json"), "{\n\t\"a\": 1\n}\n").unwrap();
+        std::fs::write(wt.join("Cargo.lock"), "a = 2\n").unwrap();
+        std::fs::write(wt.join("app.js"), "x\n").unwrap();
+        assert!(commit_work(&wt, "T-1: app").unwrap());
+        let changed = git(&wt, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert_eq!(changed.lines().collect::<Vec<_>>(), vec!["Cargo.lock", "app.js"]);
+        assert_eq!(std::fs::read_to_string(wt.join("package-lock.json")).unwrap(), "{\n  \"a\": 1\n}\n");
+        assert!(is_lockfile("web/pnpm-lock.yaml") && is_lockfile("go.sum") && !is_lockfile("src/lock.rs"));
         let _ = remove_worktree(&repo, &wt, "dibber/T-1");
         let _ = std::fs::remove_dir_all(&repo);
     }

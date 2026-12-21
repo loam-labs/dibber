@@ -457,6 +457,61 @@ pub fn worth_a_card(repo: &Path, project: &ProjectConfig, draft: &SetupDraft, ra
         || ran.iter().any(|r| r.verdict != Verdict::Passed)
 }
 
+/// A setup run on a project that was set up before found only agent tooling
+/// to add (code diagnostics), which changes nothing that runs, and every
+/// command passed: it is applied without a card.
+pub fn only_agent_tooling(repo: &Path, project: &ProjectConfig, draft: &SetupDraft, ran: &[Ran]) -> bool {
+    let (snippet, _) = plan(project, draft);
+    let keys: Vec<&str> = snippet.as_table().iter().map(|(k, _)| k).collect();
+    !keys.is_empty()
+        && keys.iter().all(|k| *k == "lsp")
+        && new_files(repo, draft).is_empty()
+        && ran.iter().all(|r| r.verdict == Verdict::Passed)
+}
+
+/// The files a setup card would add, in plain words.
+fn new_files(repo: &Path, draft: &SetupDraft) -> Vec<&'static str> {
+    let mut out = vec![];
+    if !draft.agents_md.is_empty() && !has_agents_md(repo) {
+        out.push("AGENTS.md");
+    }
+    if !draft.devcontainer.is_empty() && !has_devcontainer(repo) {
+        out.push("a dev container");
+    }
+    if !draft.product_md.is_empty() && !crate::product::path(repo).exists() {
+        out.push("product goals");
+    }
+    out
+}
+
+/// The card's title: on a project that was set up before, what it would change.
+fn card_title(repo: &Path, project: &ProjectConfig, draft: &SetupDraft) -> String {
+    let set_up_before = !project.checks.is_empty() || project.preview.configured();
+    if !set_up_before {
+        return TITLE.to_string();
+    }
+    let (snippet, _) = plan(project, draft);
+    let mut what: Vec<&str> = snippet
+        .as_table()
+        .iter()
+        .map(|(k, _)| match k {
+            "checks" => "checks",
+            "format" => "formatting",
+            "preview" => "the Run button",
+            "services" => "services",
+            "lsp" => "code diagnostics",
+            _ => "settings",
+        })
+        .collect();
+    what.extend(new_files(repo, draft));
+    what.dedup();
+    match what.split_last() {
+        None => "Check the project setup".to_string(),
+        Some((one, [])) => format!("Update the project setup: {one}"),
+        Some((last, rest)) => format!("Update the project setup: {} and {last}", rest.join(", ")),
+    }
+}
+
 /// Does the repo already have the instructions file agents read?
 fn has_agents_md(repo: &Path) -> bool {
     repo.join("AGENTS.md").is_file()
@@ -491,14 +546,38 @@ pub fn brief(repo: &Path, project: &ProjectConfig) -> String {
     } else {
         "missing (propose a devcontainer draft)"
     };
-    let product =
-        if crate::product::path(repo).exists() { "exists (propose no draft)" } else { "missing (propose a draft)" };
+    let missing = !crate::product::path(repo).exists();
+    let product = if missing { "missing (propose a draft)" } else { "exists (propose no draft)" };
+    let requests = if missing { approved_requests(repo) } else { String::new() };
     format!(
         "Set up this project: find out how it is built, tested and run, then call `propose_setup`.\n\n\
          Already set in .dibber/project.toml (kept as it is):\n\
          - checks: {checks}\n- [preview]: {preview}\n- [services]: {services}\n\
          - AGENTS.md: {agents}\n- .dibber/product.md: {product}\n\
-         - .devcontainer/devcontainer.json: {container}"
+         - .devcontainer/devcontainer.json: {container}{requests}"
+    )
+}
+
+/// The user stories the PM approved, for the product.md draft: a new
+/// project's README says little, but its first request says what it is for.
+fn approved_requests(repo: &Path) -> String {
+    let Ok(board) = crate::board::Board::load(repo) else { return String::new() };
+    let stories: Vec<String> = board
+        .all()
+        .filter(|t| {
+            t.meta.kind == Kind::Request
+                && matches!(t.meta.status, Status::FannedOut | Status::Acceptance | Status::Done)
+        })
+        .filter_map(|t| t.section(sections::USER_STORY).map(|s| format!("- {}: {}", t.meta.title, s.trim())))
+        .take(5)
+        .collect();
+    if stories.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nRequests the product manager approved. They state what the product is for: \
+         draft product.md's goals from them, and describe the product as it will be.\n{}",
+        stories.join("\n")
     )
 }
 
@@ -561,7 +640,7 @@ impl Tool for ProposeSetup {
                 "language":{"type":"string","description":"The LSP languageId, when it isn't the file extension (e.g. typescript)"}
             },"required":["command","files"]},"description":"Language servers whose errors the coder sees after every edit: the project's usual one per language, only for languages it really uses"},
             "agents_md":{"type":"string","description":format!("A short AGENTS.md (under {MAX_AGENTS_MD} characters): build/test/run commands, layout, conventions you saw. Only when the repo has none")},
-            "product_md":{"type":"string","description":format!("A draft of .dibber/product.md (under {MAX_PRODUCT_MD} characters) with the sections `## Vision`, `## Users`, `## Goals`, `## Non-goals`, `## Constitution`. Fill Vision and Users from the README. Write goals (`- G1: ...`, in priority order) ONLY if the README or docs clearly state them; otherwise leave `## Goals` with a placeholder comment for the product manager. Only when .dibber/product.md doesn't exist")},
+            "product_md":{"type":"string","description":format!("A draft of .dibber/product.md (under {MAX_PRODUCT_MD} characters) with the sections `## Vision`, `## Users`, `## Goals`, `## Non-goals`, `## Constitution`. Fill Vision and Users from the README. Write goals (`- G1: ...`, in priority order) ONLY if the README, the docs or the approved requests in your brief clearly state them; otherwise leave `## Goals` with a placeholder comment for the product manager. Only when .dibber/product.md doesn't exist")},
             "devcontainer":{"type":"string","description":format!("A .devcontainer/devcontainer.json (JSON, under {MAX_DEVCONTAINER} characters) so commands run in a container, only when the repo has none. Image-based: `image` with a pinned tag whose current version you looked up on the web (cite the source in `notes`; never from memory), plus `postCreateCommand` for installing dependencies if needed. No `features`, no `build`, no Compose. Dibber parses it and runs your setup and checks inside it when Docker is available")},
             "notes":{"type":"string","description":"What you looked at, what you could not settle, and why checks are empty if they are"}
         },"required":["notes"]})
@@ -1136,7 +1215,7 @@ fn indented(text: &str) -> String {
 /// The one backlog card: results, the exact TOML, what is kept, the draft, the notes.
 pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft, ran: &[Ran]) -> Ticket {
     let (snippet, kept) = plan(project, draft);
-    let mut t = Ticket::new(id, TITLE, Kind::Proposal, Status::Backlog);
+    let mut t = Ticket::new(id, card_title(repo, project, draft), Kind::Proposal, Status::Backlog);
     t.meta.size = Some(Size::XS);
     t.meta.priority = Some(Priority { value: 4, risk: 0, confidence: 0.8, rank_override: None, class: None });
     t.meta.setup = Some(draft.clone());
@@ -1158,9 +1237,7 @@ pub fn card(repo: &Path, id: String, project: &ProjectConfig, draft: &SetupDraft
     );
 
     let mut body = vec![];
-    if ran.is_empty() {
-        body.push("**Nothing to run:** no setup command or checks were proposed.".to_string());
-    } else {
+    if !ran.is_empty() {
         let mut lines = vec![format!(
             "**Run by Dibber in a clean copy of `{}`** (✓ passed, ✗ failed, - not run):",
             project.base_branch
@@ -1336,6 +1413,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         crate::config::init_project(&repo).unwrap();
         repo
+    }
+
+    /// The coffee store's second setup card was titled "Set up this project"
+    /// and said the repo was already set up: all it added was a TypeScript
+    /// language server. That applies without a card now.
+    #[test]
+    fn a_rerun_that_only_adds_code_diagnostics_needs_no_card() {
+        let repo = repo("tooling");
+        let project = ProjectConfig {
+            checks: vec!["npm test".into()],
+            format: vec!["npm run format".into()],
+            ..Default::default()
+        };
+        let lsp = vec![LspServer { command: vec!["typescript-language-server".into()], ..Default::default() }];
+        // Proposes what you have (kept) plus diagnostics.
+        let draft = SetupDraft {
+            checks: vec!["npm test".into()],
+            format: vec!["npm run format".into()],
+            lsp,
+            ..Default::default()
+        };
+        assert!(only_agent_tooling(&repo, &project, &draft, &[]));
+        assert_eq!(card_title(&repo, &project, &draft), "Update the project setup: code diagnostics");
+        let failed = Ran { what: "check", command: "npm test".into(), verdict: Verdict::Failed, tail: String::new() };
+        assert!(!only_agent_tooling(&repo, &project, &draft, &[failed]), "a failure is worth a look");
+
+        // Anything that changes what runs still asks, and the title says what.
+        let with_run = SetupDraft {
+            preview: Some(PreviewDraft { start: "npm run dev".into(), ..Default::default() }),
+            ..draft.clone()
+        };
+        assert!(!only_agent_tooling(&repo, &project, &with_run, &[]));
+        assert_eq!(
+            card_title(&repo, &project, &with_run),
+            "Update the project setup: the Run button and code diagnostics"
+        );
+        // A project nobody set up gets the first-time title.
+        assert_eq!(card_title(&repo, &ProjectConfig::default(), &draft), TITLE);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// The coffee store's product.md had empty goals and said "not built
+    /// yet", though R-001's spec was approved. The brief now carries it.
+    #[test]
+    fn the_brief_carries_approved_requests_while_product_md_is_missing() {
+        let repo = repo("brief");
+        let mut board = crate::board::Board::load(&repo).unwrap();
+        let mut r = Ticket::new("R-001", "Coffee store", Kind::Request, Status::FannedOut);
+        r.append_section(sections::USER_STORY, "As a shopper, I want to buy beans online.");
+        board.save(r).unwrap();
+        board.save(Ticket::new("R-002", "Still talking", Kind::Request, Status::Refining)).unwrap();
+        let b = brief(&repo, &ProjectConfig::default());
+        assert!(b.contains("- Coffee store: As a shopper, I want to buy beans online."), "{b}");
+        assert!(!b.contains("Still talking"), "only approved ones");
+        crate::product::write_new(&repo, "## Goals\n- G1: mine").unwrap();
+        assert!(!brief(&repo, &ProjectConfig::default()).contains("Coffee store"), "not once product.md exists");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     fn err(repo: &Path, args: Value) -> String {

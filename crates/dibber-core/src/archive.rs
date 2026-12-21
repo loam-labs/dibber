@@ -16,7 +16,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::board::Board;
 use crate::config::DIBBER_DIR;
-use crate::ticket::{Kind, LeadStatus, Status, Ticket, sections};
+use crate::ticket::{Kind, LeadStatus, Status, Ticket, first_sentence, sections};
 
 /// Days a finished ticket stays on the board before it is archived.
 pub const ARCHIVE_AFTER_DAYS: i64 = 7;
@@ -102,7 +102,7 @@ pub fn index_line(t: &Ticket) -> String {
         if let Some(m) = l.strip_prefix("Merged:") {
             merged = m.split_whitespace().next().map(str::to_string);
         } else if prose.is_empty() {
-            prose = first_sentence(l);
+            prose = first_sentence(l, MAX_SUMMARY);
         }
     }
     if !prose.is_empty() {
@@ -115,25 +115,6 @@ pub fn index_line(t: &Ticket) -> String {
     }
     line.push('.');
     line
-}
-
-/// The summary's first sentence, cut at a word to keep the line short.
-fn first_sentence(text: &str) -> String {
-    let mut end = text.len();
-    for (i, _) in text.match_indices(". ") {
-        let before = &text[..i];
-        if !(before.ends_with("e.g") || before.ends_with("i.e") || before.ends_with("etc")) {
-            end = i + 1;
-            break;
-        }
-    }
-    let sentence = text[..end].trim();
-    if sentence.chars().count() <= MAX_SUMMARY {
-        return sentence.to_string();
-    }
-    let cut: String = sentence.chars().take(MAX_SUMMARY).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", cut.trim_end_matches([',', ';', ':']))
 }
 
 /// The index text for a batch of newly archived tickets: requests with their
@@ -283,10 +264,10 @@ mod tests {
             "T-031 2026-12-06 Per-hole scorecard. The course-complete screen now shows a scorecard. Merged dc687b2."
         );
         assert_eq!(
-            first_sentence("Players can press two keys (e.g. up then left) now. More."),
+            first_sentence("Players can press two keys (e.g. up then left) now. More.", MAX_SUMMARY),
             "Players can press two keys (e.g. up then left) now."
         );
-        let long = first_sentence(&"word ".repeat(60));
+        let long = first_sentence(&"word ".repeat(60), MAX_SUMMARY);
         assert!(long.ends_with("word…") && long.chars().count() <= MAX_SUMMARY + 1, "{long}");
         let mut d = Ticket::new("T-006", "Root gitignore", Kind::Task, Status::Dismissed);
         d.meta.updated = t.meta.updated;

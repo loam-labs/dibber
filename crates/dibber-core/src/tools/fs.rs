@@ -167,9 +167,36 @@ impl Tool for EditFile {
             1 => {}
             n => bail!("old_text appears {n} times; include more surrounding lines"),
         }
-        std::fs::write(&path, text.replacen(&old, &new, 1))?;
-        Ok(ctx.after_edit(&path, format!("edited{note}")))
+        let at = text.find(&old).unwrap_or(0);
+        let edited = text.replacen(&old, &new, 1);
+        std::fs::write(&path, &edited)?;
+        let shown = changed_lines(&edited, at, new.len());
+        Ok(ctx.after_edit(&path, format!("edited{note}. The changed lines now:\n{shown}")))
     }
+}
+
+/// The lines a replacement at byte `at` of `len` bytes now covers, with one
+/// line of context each side and their numbers, so the model need not read
+/// the file back to check the edit. Capped: a huge edit shows only its start.
+fn changed_lines(text: &str, at: usize, len: usize) -> String {
+    const MAX: usize = 3000;
+    let first = text[..at].matches('\n').count();
+    let last = first + text[at..at + len].trim_end_matches('\n').matches('\n').count();
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return "(the file is now empty)\n".into();
+    }
+    let (a, b) = (first.saturating_sub(1), (last + 1).min(lines.len() - 1));
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate().take(b + 1).skip(a) {
+        let row = format!("{:>4}| {}\n", i + 1, line.trim_end_matches('\r'));
+        if out.len() + row.len() > MAX {
+            out.push_str(&format!("... {} more lines\n", b - i + 1));
+            break;
+        }
+        out.push_str(&row);
+    }
+    out
 }
 
 pub(super) const LOSSY_NOTE: &str = "this file isn't valid UTF-8, maybe from a script that wrote it in another \
@@ -477,6 +504,16 @@ mod tests {
         std::fs::write(c.root.join("w.txt"), "a\r\nb\r\nc\r\n").unwrap();
         out(EditFile.run(json!({"path":"w.txt","old_text":"a\nb","new_text":"a\nB"}), &c));
         assert_eq!(std::fs::read_to_string(c.root.join("w.txt")).unwrap(), "a\r\nB\r\nc\r\n");
+        let _ = std::fs::remove_dir_all(&c.root);
+    }
+
+    #[test]
+    fn edit_reply_shows_changed_lines_numbered() {
+        let c = ctx("shown");
+        std::fs::write(c.root.join("s.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        let r = out(EditFile.run(json!({"path":"s.txt","old_text":"three","new_text":"THREE\nthree-b"}), &c));
+        assert!(r.contains("   2| two\n   3| THREE\n   4| three-b\n   5| four\n"), "{r}");
+        assert!(!r.contains("one") && !r.contains("five"), "{r}");
         let _ = std::fs::remove_dir_all(&c.root);
     }
 }

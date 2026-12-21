@@ -918,6 +918,14 @@ impl Workspace {
                     .gap_1()
                     .child(div().t_secondary().font_weight(FontWeight::BOLD).child(shot.name.clone()))
                     .when(!shot.caption.is_empty(), |d| d.child(div().t_secondary().child(shot.caption.clone())))
+                    .when(shot.after_failed(), |d| {
+                        d.child(
+                            div()
+                                .t_tertiary()
+                                .text_color(c.broken)
+                                .child("This screenshot failed on the ticket's branch, so it doesn't show the change."),
+                        )
+                    })
                     .child(
                         h_flex()
                             .gap_2()

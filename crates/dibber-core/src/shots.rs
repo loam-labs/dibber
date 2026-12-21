@@ -7,8 +7,11 @@
 //! `.dibber/shots/<ticket>/r<round>/` (local, git-ignored); the ticket's
 //! Screenshots section, the reviewer, the UI and the PR all read from there.
 //!
-//! Runs on the worker thread after the coder finishes. Failures become notes
-//! on the shot and never block the ticket.
+//! Runs when the coder submits, after the checks pass. A page that fails on
+//! the after side sends the submission back once, so the coder fixes the page
+//! or the steps; after that, failures stay as notes on the shot. A fix round
+//! that names no pages re-takes the ones named last time, so the product
+//! manager never sees screenshots from before the fix.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +52,7 @@ pub struct Shot {
 }
 
 /// Everything the capture needs, as owned data for the worker thread.
+#[derive(Clone)]
 pub struct Plan {
     pub requests: Vec<ShotRequest>,
     pub repo: PathBuf,
@@ -73,6 +77,33 @@ pub struct Plan {
     pub toolchain: Option<Arc<crate::toolchain::Toolchain>>,
 }
 
+impl Shot {
+    /// The after side couldn't be shown as intended: an HTTP error, a step
+    /// that failed, or no capture at all. Such a shot proves nothing.
+    pub fn after_failed(&self) -> bool {
+        self.after.is_none() || self.note.split("; ").any(|n| n.starts_with("after:"))
+    }
+}
+
+/// The pages named for a ticket last time it was captured, if any.
+pub fn last_requests(repo: &Path, ticket: &str) -> Vec<ShotRequest> {
+    std::fs::read_to_string(requests_file(repo, ticket))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Keep the pages named, for a later round that names none.
+fn remember(repo: &Path, ticket: &str, requests: &[ShotRequest]) {
+    if let Ok(json) = serde_json::to_string_pretty(requests) {
+        let _ = std::fs::write(requests_file(repo, ticket), json);
+    }
+}
+
+fn requests_file(repo: &Path, ticket: &str) -> PathBuf {
+    repo.join(DIBBER_DIR).join("shots").join(ticket).join("requests.json")
+}
+
 /// `.dibber/shots/<ticket>/r<round>`, relative to the repo.
 pub fn round_dir(ticket: &str, round: u32) -> String {
     format!("{DIBBER_DIR}/shots/{ticket}/r{round}")
@@ -95,6 +126,7 @@ pub fn capture(plan: &Plan, cancel: &AtomicBool) -> Vec<Shot> {
         }
         return shots;
     }
+    remember(&plan.repo, &plan.ticket, &plan.requests);
 
     // After: the ticket's worktree.
     let after = capture_side(plan, &plan.after_root, plan.toolchain.as_ref(), cancel);
@@ -253,6 +285,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(problems(&r).unwrap(), "section#play cuts off its content: 848px of content in 350px");
+    }
+
+    #[test]
+    fn a_shot_that_failed_on_the_branch_proves_nothing() {
+        let shot = |after: Option<&str>, note: &str| Shot {
+            name: "checkout".into(),
+            after: after.map(String::from),
+            note: note.into(),
+            ..Default::default()
+        };
+        let png = Some("x.after.png");
+        assert!(!shot(png, "").after_failed());
+        assert!(!shot(png, "new page (not on the base branch)").after_failed());
+        assert!(shot(png, "after: HTTP 500").after_failed());
+        assert!(shot(png, "new page (not on the base branch); after: step 1: no element found").after_failed());
+        assert!(shot(None, "after: the app didn't start").after_failed());
+        // Survives the trip through the ticket's Markdown, which is what the UI reads.
+        let back =
+            parse_section(&section_markdown(1, &[shot(png, "after: HTTP 500; before: the steps don't apply yet")]));
+        assert!(back[0].1[0].after_failed());
+    }
+
+    #[test]
+    fn a_later_round_can_retake_the_pages_named_before() {
+        let repo = std::env::temp_dir().join(format!("dibber-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join(DIBBER_DIR).join("shots").join("T-006")).unwrap();
+        assert!(last_requests(&repo, "T-006").is_empty());
+        let named = vec![ShotRequest {
+            name: "checkout".into(),
+            target: "/checkout".into(),
+            steps: vec![],
+            caption: "The register form".into(),
+        }];
+        remember(&repo, "T-006", &named);
+        assert_eq!(last_requests(&repo, "T-006"), named);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

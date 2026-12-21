@@ -928,10 +928,8 @@ impl Workspace {
         if text.is_empty() {
             return;
         }
-        let mut title = self.intake_title.read(cx).value().trim().to_string();
-        if title.is_empty() {
-            title = text.lines().next().unwrap_or("Request").chars().take(60).collect();
-        }
+        // Left empty, the orchestrator names it from the request's first sentence.
+        let title = self.intake_title.read(cx).value().trim().to_string();
         if let Some(s) = self.session() {
             s.send(Command::NewRequest { title, text });
         }

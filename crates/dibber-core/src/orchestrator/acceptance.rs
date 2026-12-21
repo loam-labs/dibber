@@ -41,7 +41,6 @@ impl Orchestrator {
                 open_items: vec![],
                 red_green: None,
             },
-            shots: None,
             max_turns: project.turns_for(Role::Demo),
             spec,
             provider,

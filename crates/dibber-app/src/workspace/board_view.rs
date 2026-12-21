@@ -658,7 +658,7 @@ impl Workspace {
         let run_label = if ticket.is_some() { "▶ Run this branch" } else { "▶ Run app" };
         let mut row = h_flex().flex_none().gap_1();
         row = match &s.app.state {
-            AppState::Running { what, url } if mine(what) => {
+            AppState::Running { what, url, .. } if mine(what) => {
                 let url = url.clone();
                 row.child(
                     Button::new(SharedString::from(format!("app-open-{key}")))
