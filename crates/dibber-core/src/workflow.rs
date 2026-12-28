@@ -9,6 +9,8 @@
 //! `Effect` for the orchestrator to carry out (create tickets, merge, ...).
 //! No I/O, no threads, so it is trivial to test and to change.
 
+mod render;
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +18,9 @@ use crate::escalation::{Answer, Choice, Escalation, Question};
 use crate::shots::{Shot, ShotRequest};
 use crate::tdd::Proof;
 use crate::ticket::{Kind, Lead, LeadKind, LeadStatus, PriorityClass, Size, Status, Ticket, sections};
+
+pub use render::{follow_up_text, render_follow_ups, render_human_review};
+use render::{render_feedback, render_proposal};
 
 /// The agent roles on the rails.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -397,27 +402,6 @@ pub fn add_leads(t: &mut Ticket, follow_ups: Vec<FollowUp>, from: &str) {
     render_follow_ups(t);
 }
 
-/// The Follow-ups section, rendered from the leads in the frontmatter.
-pub fn render_follow_ups(t: &mut Ticket) {
-    if t.meta.follow_ups.is_empty() {
-        return;
-    }
-    let lines: Vec<String> = t
-        .meta
-        .follow_ups
-        .iter()
-        .map(|l| {
-            let state = match l.status {
-                LeadStatus::Open => "Not on the backlog yet.".to_string(),
-                LeadStatus::Proposed => format!("Proposed as {}.", l.resolution),
-                LeadStatus::Skipped => format!("Skipped: {}", l.resolution),
-            };
-            format!("- **{}** {} {state}", l.id, l.line())
-        })
-        .collect();
-    t.set_section(sections::FOLLOW_UPS, lines.join("\n"));
-}
-
 /// How serious a review finding is.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -459,38 +443,6 @@ impl ReviewComment {
             (l, None) => format!("`{}:{l}`", self.file),
         }
     }
-}
-
-/// Your review as a Review log block. With `blocking`, every comment (and
-/// the note, if any) is an open item `P1`... for the coder; returns their ids.
-pub fn render_human_review(
-    heading: &str,
-    comments: &[ReviewComment],
-    note: &str,
-    blocking: bool,
-) -> (String, Vec<String>) {
-    let mut block = format!("**{heading}**\n");
-    let mut open = vec![];
-    let mut item = |at: String, body: &str, block: &mut String| {
-        let tag = if blocking {
-            open.push(format!("P{}", open.len() + 1));
-            format!("**{}** [BLOCKING] ", open.last().unwrap())
-        } else {
-            String::new()
-        };
-        block.push_str(&format!("- {tag}{at}{}\n", body.trim()));
-    };
-    if !note.trim().is_empty() {
-        if blocking {
-            item(String::new(), note, &mut block);
-        } else {
-            block.push_str(&format!("\n{}\n\n", note.trim()));
-        }
-    }
-    for c in comments.iter().filter(|c| !c.body.trim().is_empty()) {
-        item(format!("{} ", c.place()), &c.body, &mut block);
-    }
-    (block, open)
 }
 
 /// A click (or typed answer) from the human product manager.
@@ -852,42 +804,6 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
     Ok(Effect::None)
 }
 
-/// A review round for the Review log. Blocking items are numbered `B1`...
-/// so the coder can answer each; their ids are returned.
-fn render_feedback(round: u32, feedback: &[Feedback]) -> (String, Vec<String>) {
-    let mut block = format!("**Round {round}: changes requested**\n");
-    let mut open = vec![];
-    for f in feedback {
-        let tag = match f.severity {
-            Severity::Blocking => {
-                open.push(format!("B{}", open.len() + 1));
-                format!("**{}** [BLOCKING]", open.last().unwrap())
-            }
-            Severity::Suggestion => "[suggestion]".to_string(),
-        };
-        let at = match (&f.file, f.line) {
-            (Some(p), Some(l)) => format!(" `{p}:{l}`"),
-            (Some(p), None) => format!(" `{p}`"),
-            _ => String::new(),
-        };
-        let mut item = format!("- {tag}{at}");
-        if !f.scenario.trim().is_empty() {
-            item.push_str(&format!(" (scenario: {})", f.scenario.trim()));
-        }
-        if f.failure.trim().is_empty() {
-            item.push_str(&format!(" {}\n", f.note.trim()));
-        } else {
-            item.push_str(&format!(" {}\n", f.failure.trim()));
-            if !f.evidence.trim().is_empty() {
-                item.push_str(&format!("  - Evidence: {}\n", f.evidence.trim()));
-            }
-            item.push_str(&format!("  - Fix: {}\n", f.note.trim()));
-        }
-        block.push_str(&item);
-    }
-    (block, open)
-}
-
 /// Put a ticket in Needs Human. `resume` is where "carry on" sends it back.
 /// The same problem raised again on this ticket is counted (`repeats`), so
 /// nobody, human or agent, mistakes a loop for a new question.
@@ -903,29 +819,6 @@ pub fn escalate(t: &mut Ticket, resume: Status, mut e: Escalation) -> Result<()>
 
 /// What a request closed with an empty spec says.
 pub const NOTHING_TO_BUILD: &str = "Closed as done: the spec found nothing left to build.";
-
-fn render_proposal(p: &SpecProposal) -> Result<String> {
-    let mut md = String::new();
-    if p.tickets.is_empty() {
-        md.push_str("No tickets: nothing is left to build. Approving closes this request as done.\n");
-    }
-    for (i, d) in p.tickets.iter().enumerate() {
-        let deps = if d.depends_on.is_empty() {
-            String::new()
-        } else {
-            format!(" (after #{})", d.depends_on.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", #"))
-        };
-        md.push_str(&format!("{i}. **{}** [{:?}]{deps}: {}\n", d.title, d.size, d.goal));
-        if let Some(why) = d.why_not_split.as_deref().filter(|w| !w.trim().is_empty()) {
-            md.push_str(&format!("   Not split because: {why}\n"));
-        }
-    }
-    // Machine-readable copy so approval can create exactly these tickets.
-    md.push_str("\n```json\n");
-    md.push_str(&serde_json::to_string_pretty(&p.tickets)?);
-    md.push_str("\n```");
-    Ok(md)
-}
 
 /// The tickets a spec in review would create.
 pub fn parse_proposal(t: &Ticket) -> Result<Vec<TicketDraft>> {
@@ -1091,26 +984,6 @@ pub fn auto_accept(t: &mut Ticket, rules: &Rules) -> Result<()> {
     apply_human(t, HumanAction::Accept, rules)?;
     t.append_section(sections::DEMO, &format!("**Accepted automatically:** all {n} scenarios passed (autonomy)."));
     Ok(())
-}
-
-/// The follow-up request a reply files: your words, the original and the
-/// scenarios that failed, so the refiner starts from what you saw.
-pub fn follow_up_text(original: &Ticket, reply: &str) -> String {
-    let mut text = format!(
-        "{}\n\nThis follows up {} \"{}\": its tickets are done, but you said it didn't work out. \
-         Its spec, conversation and demo are in `.dibber/tickets/{}-*.md`.",
-        reply.trim(),
-        original.id(),
-        original.meta.title,
-        original.id()
-    );
-    if let Some(d) = original.meta.demo.as_ref().filter(|d| !d.failed.is_empty()) {
-        text.push_str("\n\nScenarios that failed in the demo:\n");
-        for f in &d.failed {
-            text.push_str(&format!("- {f}\n"));
-        }
-    }
-    text
 }
 
 /// The autonomy dial (`autonomy.rs`) passed a gate for you: approve the spec
