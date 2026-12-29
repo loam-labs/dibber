@@ -146,7 +146,7 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
 
     let mut msgs = vec![Msg::System(prompt.to_string()), Msg::UserImages { text, images }];
     let mut wrong = String::new();
-    let mut doubted = false;
+    let (mut doubted, mut reworded) = (false, false);
     for _ in 0..3 {
         let reply = ask(&msgs, &[tool()])?;
         let read = reply.tool_calls.first().ok_or("no `judge_image` call".to_string()).and_then(|c| {
@@ -163,6 +163,15 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
                     "you accepted a picture with letters on it: {}. That is only right if they were asked for",
                     j.letters.trim()
                 ));
+            }
+            let same = |old: &str| j.instruction.trim().eq_ignore_ascii_case(old.trim());
+            if j.verdict == Verdict::Redo && (j.instruction.trim().is_empty() || same(&a.prompt)) && !reworded {
+                reworded = true; // once: the first drawing may have been bad luck
+                return Err(
+                    "the same description gives the same drawing. Write a new one in `instruction`, naming the \
+                            visible features that make the subject what it is"
+                        .into(),
+                );
             }
             Ok(j)
         });
@@ -370,6 +379,23 @@ mod tests {
     }
 
     #[test]
+    fn a_redo_needs_a_new_description() {
+        let redo = |words: &str| {
+            verdict(json!({ "best": 1, "saw": "A pigeon", "letters": "none", "noticed": "yes", "verdict": "redo",
+                            "defect": "Not an owl", "instruction": words }))
+        };
+        let mut set = made();
+        let same = set.items[0].prompt.clone();
+        let asked = run(&mut set, true, vec![redo(&same), redo("A big round head")]);
+        assert!(asked[1].contains("the same description gives the same drawing"), "{asked:?}");
+        assert_eq!(set.items[0].change.as_ref().unwrap().instruction, "A big round head");
+        // It insists: draw it again as it is.
+        let mut set = made();
+        run(&mut set, true, vec![redo(""), redo("")]);
+        assert_eq!(set.items[0].state, State::Wanted);
+    }
+
+    #[test]
     fn a_difference_nobody_would_notice_is_left_alone() {
         let fix = |noticed: &str, letters: &str| {
             verdict(json!({ "best": 1, "saw": "A scarecrow.", "letters": letters, "noticed": noticed, "verdict": "fix",
@@ -433,7 +459,9 @@ mod tests {
         set.items.retain(|a| !a.made.is_empty());
         for _ in 0..5 {
             let mut ask = |m: &[Msg], t: &[ToolSpec]| Ok(llm.chat(m, t, &mut |_| {}).unwrap());
-            judge(&mut set.clone(), &folder, prompt, llm.vision(), &mut ask, &mut |s| print!("{s}")).unwrap();
+            let mut now = set.clone();
+            judge(&mut now, &folder, prompt, llm.vision(), &mut ask, &mut |s| print!("{s}")).unwrap();
+            now.items.iter().filter_map(|a| a.change.as_ref()).for_each(|c| println!("  next: {}", c.instruction));
             println!();
         }
     }

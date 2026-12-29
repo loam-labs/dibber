@@ -13,7 +13,7 @@ Call `judge_image` once.
   - `fix` when it is right except for one clear thing that can be changed without drawing it again.
   - `redo` when the subject, view or style is wrong, or the picture is broken.
 - `defect`: what is wrong, precisely. Empty only with `accept`.
-- `instruction`: for `fix`, the one change to make, as an instruction, such as "Remove the text in the corner". For `redo`, a complete new description of the picture that avoids the defect. Empty with `accept`.
+- `instruction`: for `fix`, the one change to make, as an instruction, such as "Remove the text in the corner". For `redo`, a complete new description of the picture. The old words led to this drawing, so never repeat them: name the visible features that make the subject what it is, such as "a huge round head, a flat heart-shaped face and big yellow eyes" for an owl. Say what to draw, not what to avoid. Empty with `accept`.
 
 Letters nobody asked for are always a defect, however good the rest is.
 
