@@ -232,18 +232,30 @@ pub fn placeholder(width: u32, height: u32, transparent: bool) -> Result<Vec<u8>
     png(&DynamicImage::ImageRgba8(img))
 }
 
-/// A picture for the model that judges it: on plain grey, large, with the
-/// size it is used at beside it.
+/// A picture for the model that judges it: large, on plain grey.
 pub fn for_judging(finished: &[u8]) -> Result<Vec<u8>> {
-    let img = image::load_from_memory(finished)?.to_rgba8();
-    let large = DynamicImage::ImageRgba8(img.clone()).resize(512, 512, FilterType::Lanczos3).to_rgba8();
-    let small = if img.width().max(img.height()) < 256 { Some(img) } else { None };
-    let width = large.width() + 48 + small.as_ref().map_or(0, |s| s.width() + 24);
-    let height = large.height().max(small.as_ref().map_or(0, |s| s.height())) + 48;
+    let img = image::load_from_memory(finished)?;
+    on_grey(&[img.resize(512, 512, FilterType::Lanczos3).to_rgba8()])
+}
+
+/// Small art at the size it is used, side by side. A picture of its own: next
+/// to the large one, the model took the small copy for part of the drawing.
+pub fn at_real_size(finished: &[Vec<u8>]) -> Result<Option<Vec<u8>>> {
+    let all: Vec<RgbaImage> =
+        finished.iter().map(|b| Ok(image::load_from_memory(b)?.to_rgba8())).collect::<Result<_>>()?;
+    let small = !all.is_empty() && all.iter().all(|i| i.width().max(i.height()) < 256);
+    small.then(|| on_grey(&all)).transpose()
+}
+
+fn on_grey(row: &[RgbaImage]) -> Result<Vec<u8>> {
+    const GAP: u32 = 24;
+    let width = row.iter().map(|i| i.width() + GAP).sum::<u32>() + GAP;
+    let height = row.iter().map(|i| i.height()).max().unwrap_or(0) + 2 * GAP;
     let mut canvas = RgbaImage::from_pixel(width, height, Rgba([128, 128, 128, 255]));
-    imageops::overlay(&mut canvas, &large, 24, 24);
-    if let Some(s) = small {
-        imageops::overlay(&mut canvas, &s, i64::from(large.width()) + 48, 24);
+    let mut x = GAP;
+    for img in row {
+        imageops::overlay(&mut canvas, img, i64::from(x), i64::from(GAP));
+        x += img.width() + GAP;
     }
     png(&DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(canvas).to_rgb8()))
 }

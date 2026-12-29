@@ -147,17 +147,21 @@ impl AssetMaker for ImageServer {
         // Which of the two a model takes depends on its family: FLUX.2 klein
         // refuses `edit` and follows the same instruction as `reference`.
         for workflow in ["edit", "reference"] {
-            let answer = self.post(
-                "/api/inference/images/generate",
-                json!({
-                    "prompt": ask.prompt,
-                    "init_image": BASE64.encode(source),
-                    "workflow": workflow,
-                    "width": ask.width,
-                    "height": ask.height,
-                    "seed": ask.seed,
-                }),
-            );
+            let body = json!({
+                "prompt": ask.prompt,
+                "init_image": BASE64.encode(source),
+                "workflow": workflow,
+                "width": ask.width,
+                "height": ask.height,
+                "seed": ask.seed,
+            });
+            let mut answer = self.post("/api/inference/images/generate", body.clone());
+            // Only the OpenAI route loads the model by itself, so the smallest
+            // image it makes comes first when a pass starts with an edit.
+            if matches!(&answer, Err(MakeError::Refused(m)) if m.contains("model is loaded")) {
+                self.make(&Ask { prompt: "A plain grey square".into(), width: 256, height: 256, seed: 1 })?;
+                answer = self.post("/api/inference/images/generate", body);
+            }
             match answer {
                 Ok(v) => return self.picture(&v["images"][0]).map(Some),
                 Err(MakeError::Refused(m)) if m.contains("not supported") => {}
@@ -295,6 +299,26 @@ mod tests {
         let s = ImageServer::new(server(&http.url));
         assert_eq!(s.edit(b"before", &ask()).unwrap().unwrap(), b"after");
         assert!(s.unload().unwrap());
+    }
+
+    #[test]
+    fn an_edit_loads_the_model_first_when_it_must() {
+        let loaded = std::sync::atomic::AtomicBool::new(false);
+        let http = FakeHttp::start(move |_, path, _| match path {
+            "/v1/models" => unsloth_models(),
+            "/v1/images/generations" => {
+                loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+                Reply::json(json!({ "data": [{ "b64_json": BASE64.encode("warm-up") }] }))
+            }
+            "/api/inference/images/generate" if !loaded.load(std::sync::atomic::Ordering::SeqCst) => {
+                Reply::status(409, r#"{"detail": "No diffusion model is loaded."}"#)
+            }
+            "/api/inference/images/generate" => {
+                Reply::json(json!({ "images": [{ "b64_json": BASE64.encode("after") }] }))
+            }
+            _ => Reply::status(404, ""),
+        });
+        assert_eq!(ImageServer::new(server(&http.url)).edit(b"before", &ask()).unwrap().unwrap(), b"after");
     }
 
     #[test]

@@ -94,11 +94,14 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     let mut names = a.made.clone();
     let earlier = a.best.clone().filter(|b| !names.contains(b));
     names.extend(earlier.clone());
-    let mut images = vec![];
+    let (mut images, mut finished) = (vec![], vec![]);
     names.retain(|n| {
-        let shown =
-            std::fs::read(folder.join(format!("{n}.png"))).map_err(Into::into).and_then(|b| picture::for_judging(&b));
-        shown.map(|p| images.push(p)).is_ok()
+        let Ok(bytes) = std::fs::read(folder.join(format!("{n}.png"))) else { return false };
+        let shown = picture::for_judging(&bytes).map(|p| images.push(p)).is_ok();
+        if shown {
+            finished.push(bytes);
+        }
+        shown
     });
 
     let mut text = format!("What it should show: {}\nStyle: {style}\nUsed at: {}\n", a.prompt.trim(), a.size());
@@ -108,6 +111,11 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     text.push_str(&format!("\n{} candidates, in order: 1 to {}.", names.len(), names.len()));
     if earlier.is_some_and(|e| names.last() == Some(&e)) {
         text.push_str(&format!(" Number {} is the best one from before.", names.len()));
+    }
+
+    if let Ok(Some(row)) = picture::at_real_size(&finished) {
+        images.push(row);
+        text.push_str(" The picture after them shows all candidates side by side at their real size.");
     }
 
     let mut msgs = vec![Msg::System(prompt.to_string()), Msg::UserImages { text, images }];
@@ -209,7 +217,7 @@ mod tests {
         let reply =
             json!({ "saw": "a crow", "best": 2, "verdict": "fix", "defect": "one wing", "instruction": "Add a wing" });
         let asked = run(&mut set, true, vec![verdict(reply)]);
-        assert!(asked[0].contains("[2 images]") && asked[0].contains("found this defect: no beak"), "{}", asked[0]);
+        assert!(asked[0].contains("[3 images]") && asked[0].contains("found this defect: no beak"), "{}", asked[0]);
         let a = &set.items[0];
         assert_eq!((a.best.as_deref(), a.state, a.round), (Some("old"), State::Wanted, 2));
         assert_eq!(a.change.as_ref().unwrap().how, How::Edit);
@@ -243,5 +251,36 @@ mod tests {
         run(&mut set, true, vec![]);
         assert_eq!((set.items[0].state, set.items[0].round), (State::Wanted, 1));
         assert_eq!(set.items[0].looks[0].defect, "it is blank");
+    }
+
+    /// Look again at images a real run made, five times each, with the chat
+    /// model in your own config. `DIBBER_TEST_LOOK` is an asset ticket's file
+    /// and the look to repeat: `<ticket.md>|1`. Its images are read from
+    /// `.dibber/assets/`.
+    #[test]
+    #[ignore = "needs a real chat model and a finished asset ticket"]
+    fn live_look() {
+        use crate::llm::Provider;
+        let picked = std::env::var("DIBBER_TEST_LOOK").expect("DIBBER_TEST_LOOK");
+        let (file, round) = picked.split_once('|').expect("ticket|look");
+        let t = crate::ticket::Ticket::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let folder = Path::new(file).ancestors().nth(2).unwrap().join("assets").join(t.id());
+        let g = crate::config::GlobalConfig::load_or_init().unwrap();
+        let llm = crate::llm::openai::OpenAiCompat::new(g.resolve_tier("local", None).unwrap());
+        assert!(llm.vision());
+        let prompt = include_str!("../../prompts/asset_reviewer.md");
+        let mut set = t.meta.assets.unwrap();
+        for (i, a) in set.items.iter_mut().enumerate() {
+            let all = (0..4).map(|n| format!("{i}-r{round}-{n}"));
+            a.made = all.filter(|n| folder.join(format!("{n}.png")).exists()).collect();
+            (a.state, a.round, a.best) = (State::Made, 0, None);
+            a.looks.clear();
+        }
+        set.items.retain(|a| !a.made.is_empty());
+        for _ in 0..5 {
+            let mut ask = |m: &[Msg], t: &[ToolSpec]| Ok(llm.chat(m, t, &mut |_| {}).unwrap());
+            judge(&mut set.clone(), &folder, prompt, llm.vision(), &mut ask, &mut |s| print!("{s}")).unwrap();
+            println!();
+        }
     }
 }
