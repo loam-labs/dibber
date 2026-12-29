@@ -136,12 +136,20 @@ impl Orchestrator {
                 return true; // let them finish, and start nothing new
             }
         }
-        self.start_pass(images);
+        if self.start_pass(images) {
+            // No worker will report back about those, so nothing else would
+            // wake the scheduler for their review.
+            self.schedule();
+            return true;
+        }
         batch
     }
 
-    fn start_pass(&mut self, ids: Vec<String>) {
+    /// True = no pass is needed, and tickets with nothing left to draw moved
+    /// on to their review.
+    fn start_pass(&mut self, ids: Vec<String>) -> bool {
         let mut work = vec![];
+        let mut moved_on = false;
         let mut runs: HashMap<String, u64> = HashMap::new();
         for id in ids {
             match self.claim_images(&id) {
@@ -149,12 +157,12 @@ impl Orchestrator {
                     runs.insert(id, run);
                     work.push(w);
                 }
-                Ok(None) => {}
+                Ok(None) => moved_on = true,
                 Err(e) => self.emit(Event::Error(format!("{id}: could not start: {e:#}"))),
             }
         }
         if work.is_empty() {
-            return;
+            return moved_on;
         }
         let Some(source) = self.cfg.assets.clone() else {
             for id in runs.into_keys() {
@@ -163,7 +171,7 @@ impl Orchestrator {
                     self.emit(Event::Error(format!("{id}: {e:#}")));
                 }
             }
-            return;
+            return false;
         };
         let logs: HashMap<String, Transcript> =
             runs.keys().map(|id| (id.clone(), Transcript::open(&self.transcript_path(id, Role::Artist)))).collect();
@@ -217,6 +225,7 @@ impl Orchestrator {
             Ok(thread) => self.pass_thread = Some(thread),
             Err(e) => self.emit(Event::Error(format!("the images could not start: {e}"))), // the watchdog frees the tickets
         }
+        false
     }
 
     /// Take an asset ticket for the pass. None = there is nothing left to
