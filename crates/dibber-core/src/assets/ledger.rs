@@ -379,7 +379,8 @@ impl AssetSet {
 /// git's or Dibber's own folders, in a format it can write.
 pub fn usable_path(path: &str) -> bool {
     let p = Path::new(path);
-    let plain = p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    // A colon is a drive on Windows and a plain letter elsewhere: refused on both.
+    let plain = !path.contains(':') && p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
     let ours = path.split(['/', '\\']).next().is_some_and(|f| f == ".git" || f == ".dibber");
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     !path.is_empty() && plain && !ours && ["png", "jpg", "jpeg", "webp"].contains(&ext.as_str())
