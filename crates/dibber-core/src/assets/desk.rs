@@ -62,6 +62,27 @@ impl Desk {
         self.known.values().filter(move |(_, a, merged)| *merged && open(a)).map(|(_, a, _)| a)
     }
 
+    /// The files that are placeholders for now, for the coder and the reviewer.
+    /// Without this a reviewer blocks on the grey box, and the coder can't fix it.
+    pub fn placeholders(&self) -> Option<String> {
+        let mut list = String::new();
+        for (path, (ticket, a, merged)) in &self.known {
+            if !merged {
+                list.push_str(&format!("- `{path}`: {ticket} makes the real one\n"));
+            } else if a.state != State::Accepted {
+                list.push_str(&format!("- `{path}`: the product manager chose to keep the placeholder\n"));
+            }
+        }
+        (!list.is_empty()).then(|| {
+            format!(
+                "These image files are grey placeholders of the right size, on purpose, whatever the ticket says about \
+                 placeholder art. Dibber puts the real image at the same path, with no change to the code. So a grey \
+                 box from one of these files is never a problem to fix, block on or escalate. Check that the code \
+                 loads the file and shows it in the right place and size.\n\n{list}"
+            )
+        })
+    }
+
     /// Ask for a correction of a merged image. Err says why it can't be.
     pub fn send_back(&self, path: &str, problem: &str, change: &str, new_prompt: Option<&str>) -> Result<()> {
         let Some((ticket, asset, merged)) = self.known.get(path) else {
@@ -205,6 +226,15 @@ mod tests {
             assert!(ask(bad, 32).is_err(), "{bad}");
         }
         std::fs::remove_dir_all(&ctx.root).unwrap();
+    }
+
+    #[test]
+    fn agents_are_told_which_files_are_placeholders() {
+        let (mut d, _) = desk("standing");
+        let said = d.placeholders().unwrap();
+        assert!(said.contains("- `later.png`: T-9 makes") && !said.contains("crow.png"), "{said}");
+        d.known.remove("later.png");
+        assert_eq!(d.placeholders(), None);
     }
 
     #[test]

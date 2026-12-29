@@ -337,6 +337,9 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
     let seen = format!("{:?}", model.seen.lock().unwrap().last().unwrap());
     assert!(seen.contains("Lost on the dark sky"), "{seen:.900}");
     assert!(!w.repo.join(DIBBER_DIR).join("assets/T-002/asked.json").exists());
+    let told =
+        model.seen.lock().unwrap().iter().filter(|m| format!("{m:?}").contains("`gem.png`: T-003 makes")).count();
+    assert!(told > 0, "the reviewer knows the gem is still to come");
 
     let tickets: Vec<Ticket> = w.board.values().cloned().collect();
     let report = crate::retro::report(&w.repo, &tickets, None, Utc::now());

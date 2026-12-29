@@ -227,6 +227,9 @@ impl Orchestrator {
         let mut step = (role == Role::Refiner).then(|| self.image_planning(t)).flatten().map(ImageStep::Plan);
         let mut spec = roles::build_with_skeleton(role, &repo, project, skeleton.as_deref())?;
         if let Some(desk) = code_role.then(|| self.desk(t.id())).flatten() {
+            if let Some(list) = desk.placeholders() {
+                attachments.push(("Images still to come".to_string(), list));
+            }
             if role == Role::Coder {
                 spec.toolbox = spec.toolbox.with(RequestAsset(desk.clone()));
             }
