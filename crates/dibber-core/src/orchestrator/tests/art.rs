@@ -290,3 +290,54 @@ fn a_batch_waits_for_code_unless_code_waits_for_it() {
     assert!(at("T-002 merge_review") < at("T-001 in_progress"), "{log:?}");
     w.handle.send(Command::Shutdown);
 }
+
+#[test]
+fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
+    let gem = json!({ "path": "gem.png", "width": 32, "height": 32, "transparent": true, "prompt": "A gem" });
+    let script = vec![
+        verdict(1, "accept", ""), // T-001, the crow
+        S::call("write_file", json!({ "path": "a.txt", "content": "code\n" })),
+        S::call("request_asset", gem),
+        S::call("submit_for_review", json!({ "work_log": "done" })),
+        S::call(
+            "send_back_asset",
+            json!({ "path": "crow.png", "problem": "Lost on the dark sky", "change": "Make it lighter" }),
+        ),
+        S::call("approve", json!({ "notes": "ok", "summary": "ok" })),
+        verdict(1, "accept", ""), // the gem
+        verdict(3, "accept", ""), // the crow: the first one was better after all
+    ];
+    let p = Painter::good();
+    let (mut w, model) = world("art-late", script, p.clone(), |r| {
+        asset_ticket(r, &["crow.png"], Status::Todo);
+        let mut b = Board::load(r).unwrap();
+        let mut t = b.create(Kind::Task, "Code", Status::Todo).unwrap();
+        t.meta.depends_on = vec!["T-001".into()];
+        b.save(t).unwrap();
+    });
+    for id in ["T-001", "T-002"] {
+        w.wait(id, Status::MergeReview);
+        w.human(id, HumanAction::ApproveMerge);
+        w.wait(id, Status::Done);
+    }
+    assert!(w.repo.join("gem.png").exists(), "the placeholder came with the code");
+    // No request ties these together, so each hand-in is a ticket of its own.
+    for id in ["T-003", "T-004"] {
+        let t = w.wait(id, Status::MergeReview);
+        assert_eq!(t.meta.depends_on, ["T-002"]);
+        w.human(id, HumanAction::ApproveMerge);
+        w.wait(id, Status::Done);
+    }
+    let crow = &set(&w.board["T-004"]).items[0];
+    assert_eq!((crow.best.as_deref(), crow.round), (Some("0-sent"), 2), "counts toward the same limit");
+    assert_eq!(made(&p, "edit: Make it lighter"), 2);
+    let seen = format!("{:?}", model.seen.lock().unwrap().last().unwrap());
+    assert!(seen.contains("Lost on the dark sky"), "{seen:.900}");
+    assert!(!w.repo.join(DIBBER_DIR).join("assets/T-002/asked.json").exists());
+
+    let tickets: Vec<Ticket> = w.board.values().cloned().collect();
+    let report = crate::retro::report(&w.repo, &tickets, None, Utc::now());
+    assert!(report.contains("## Images") && report.contains("made 3 images"), "{report}");
+    assert!(report.contains("`crow.png` was looked at 3 times: Lost on the dark sky"), "{report}");
+    w.handle.send(Command::Shutdown);
+}

@@ -5,14 +5,12 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::ledger::{Asset, AssetSet, Needed, State, usable_path};
+use super::ledger::{Asset, AssetSet, Needed};
 use crate::llm::{ChatResponse, Msg, ToolSpec};
 use crate::workflow::{Outcome, SpecProposal};
 
 /// More than this is a sign of a model listing variations.
 const MAX_IMAGES: usize = 20;
-const MIN_SIDE: u32 = 16;
-const MAX_SIDE: u32 = 2048;
 
 /// One call to the chat model, waiting for its turn and retrying as usual.
 pub type AskModel<'a> = dyn FnMut(&[Msg], &[ToolSpec]) -> Result<ChatResponse, Box<Outcome>> + 'a;
@@ -109,34 +107,13 @@ fn read(arguments: &str, tickets: usize) -> Result<AssetSet, String> {
     }
     let mut items: Vec<Asset> = vec![];
     for p in plan.images {
-        let path = p.path.trim().trim_start_matches("./").trim_start_matches('/').replace('\\', "/");
-        if !usable_path(&path) {
-            return Err(format!("`{}` must be a .png, .jpg or .webp file inside the project", p.path));
-        }
-        if p.prompt.trim().is_empty() {
-            return Err(format!("`{path}` has no prompt"));
-        }
-        if p.transparent && path.to_lowercase().ends_with("jpg") {
-            return Err(format!("`{path}` is transparent, so it must be a .png"));
-        }
-        if items.iter().any(|a| a.path == path) {
+        let mut asset = Asset::new(&p.path, p.width, p.height, p.transparent, &p.prompt)?;
+        if items.iter().any(|a| a.path == asset.path) {
             continue;
         }
-        items.push(Asset {
-            path,
-            width: p.width.clamp(MIN_SIDE, MAX_SIDE),
-            height: p.height.clamp(MIN_SIDE, MAX_SIDE),
-            transparent: p.transparent,
-            prompt: p.prompt.trim().to_string(),
-            needed: p.needed,
-            used_by: p.used_by.into_iter().filter(|i| *i < tickets).collect(),
-            state: State::Wanted,
-            round: 0,
-            made: vec![],
-            best: None,
-            change: None,
-            looks: vec![],
-        });
+        asset.needed = p.needed;
+        asset.used_by = p.used_by.into_iter().filter(|i| *i < tickets).collect();
+        items.push(asset);
     }
     Ok(AssetSet { style: plan.style.trim().to_string(), items, unseen: false })
 }

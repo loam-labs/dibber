@@ -6,8 +6,10 @@
 //! left to do, and then makes every image that is ready.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use super::*;
+use crate::assets::desk::{Asked, Desk};
 use crate::assets::ledger::{Asset, AssetSet, Needed, State, TRY_AGAIN, USE_PLACEHOLDERS};
 use crate::assets::pass::{self, Stop, Told, Work};
 use crate::assets::picture;
@@ -142,6 +144,7 @@ impl Orchestrator {
         };
         let logs: HashMap<String, Transcript> =
             runs.keys().map(|id| (id.clone(), Transcript::open(&self.transcript_path(id, Role::Artist)))).collect();
+        let repo = self.cfg.repo.clone();
         let tx = self.tx.clone();
         let spawned = std::thread::Builder::new().name("dibber-images".into()).spawn(move || {
             let logs = RefCell::new(logs);
@@ -179,7 +182,11 @@ impl Orchestrator {
                 }
             };
             match (source.connect)() {
-                Ok(setup) => pass::run(&setup, work, source.retry_secs, &tell),
+                Ok(setup) => {
+                    if let Some(cost) = pass::run(&setup, work, source.retry_secs, &tell) {
+                        let _ = cost.append(&repo); // only the retro misses it
+                    }
+                }
                 Err(e) => work.iter().for_each(|w| tell(&w.ticket, Told::Done(Err(Stop::Trouble(format!("{e:#}")))))),
             }
         });
@@ -327,6 +334,81 @@ impl Orchestrator {
                 self.save(task, Some(status), "dibber", None)?;
             }
         }
+        Ok(())
+    }
+
+    /// What a ticket's agent may ask for (`assets/desk.rs`), if anyone can make it.
+    pub(super) fn desk(&self, id: &str) -> Option<Desk> {
+        self.cfg.assets.as_ref()?;
+        let mut known = BTreeMap::new();
+        // In ticket order: the last ticket to make an image is the one that knows it.
+        for t in self.board.all().filter(|t| t.meta.kind == Kind::Asset && t.meta.status != Status::Dismissed) {
+            for a in t.meta.assets.iter().flat_map(|s| &s.items) {
+                known.insert(a.path.clone(), (t.id().to_string(), a.clone(), t.meta.status == Status::Done));
+            }
+        }
+        Some(Desk { file: self.asset_folder(id).join("asked.json"), known })
+    }
+
+    /// The agent on `id` handed in its work: the images it asked for become an
+    /// asset ticket that follows it, or join one that hasn't started.
+    pub(super) fn file_asked(&mut self, id: &str) -> Result<()> {
+        let Some(desk) = self.desk(id) else { return Ok(()) };
+        let mut asked = desk.asked()?;
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let from = self.board.get(id).cloned().context("ticket vanished")?;
+        let parent = from.meta.parent.as_ref().and_then(|p| self.board.get(p)).cloned();
+        let open = |t: &&Ticket| {
+            t.meta.kind == Kind::Asset
+                && t.meta.status == Status::Todo
+                && t.meta.parent.is_some()
+                && t.meta.parent == from.meta.parent
+                && !self.running.contains_key(t.id())
+                && !self.board.all().any(|x| x.meta.depends_on.iter().any(|d| d == t.id()))
+        };
+        let open = self.board.all().find(open).cloned();
+        let is_new = open.is_none();
+        let mut t = open.unwrap_or_else(|| {
+            let what = parent.as_ref().map_or(from.meta.title.as_str(), |p| p.meta.title.as_str());
+            let title = format!("Make the images {id} asked for, for {what}");
+            let mut t = Ticket::new(self.board.next_id(Kind::Asset), title, Kind::Asset, Status::Todo);
+            t.meta.parent = from.meta.parent.clone();
+            t.meta.size = Some(crate::ticket::Size::S);
+            t.meta.priority = from.meta.priority.clone();
+            t.meta.goal = from.meta.goal.clone();
+            t.set_section(sections::GOAL, "Make these images in one shared style.");
+            t.set_section(sections::CONTEXT, format!("Asked for while working on {id}: {}", from.meta.title));
+            t
+        });
+        let style = parent.and_then(|p| p.meta.assets).map(|s| s.style).unwrap_or_default();
+        let mut set = t.meta.assets.take().unwrap_or(AssetSet { style, items: vec![], unseen: false });
+        asked.retain(|a| !set.items.iter().any(|b| b.path == a.asset.path));
+        let folder = self.asset_folder(t.id());
+        for Asked { mut asset, from } in asked {
+            // Its best version comes along: an edit starts from it.
+            if let (Some(maker), Some(best)) = (from, asset.best.take()) {
+                let name = format!("{}-sent", set.items.len());
+                std::fs::create_dir_all(&folder)?;
+                for ext in ["png", "raw"] {
+                    let source = self.asset_folder(&maker).join(format!("{best}.{ext}"));
+                    std::fs::copy(&source, folder.join(format!("{name}.{ext}")))
+                        .with_context(|| format!("copying {}", source.display()))?;
+                }
+                asset.best = Some(name);
+            }
+            set.items.push(asset);
+        }
+        if !t.meta.depends_on.iter().any(|d| d == id) {
+            t.meta.depends_on.push(id.to_string());
+        }
+        t.set_section(sections::IMAGES, set.render());
+        t.meta.assets = Some(set);
+        let art = t.id().to_string();
+        self.save(t, (!is_new).then_some(Status::Todo), "dibber", None)?;
+        std::fs::remove_file(&desk.file)?;
+        self.emit(Event::Info(format!("{id} asked for images. {art} makes them once {id} is merged.")));
         Ok(())
     }
 

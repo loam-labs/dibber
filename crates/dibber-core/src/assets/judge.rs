@@ -64,7 +64,7 @@ pub fn judge(
             say(format!("`{}`: {defect}\n", a.path));
             let instruction = a.prompt.clone();
             a.judge(
-                Look { number: a.next_look(), verdict: Verdict::Redo, saw: String::new(), defect },
+                Look { number: a.next_look(), verdict: Verdict::Redo, saw: String::new(), defect, image: None },
                 None,
                 instruction,
             );
@@ -74,7 +74,7 @@ pub fn judge(
             let best = a.made[0].clone();
             let saw = "It passed the checks code can do. The chat model can't see images.".to_string();
             a.judge(
-                Look { number: a.next_look(), verdict: Verdict::Accept, saw, defect: String::new() },
+                Look { number: a.next_look(), verdict: Verdict::Accept, saw, defect: String::new(), image: None },
                 Some(best),
                 String::new(),
             );
@@ -128,7 +128,13 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
             Ok(j) => {
                 let accepted = j.verdict == Verdict::Accept;
                 let defect = if accepted { String::new() } else { j.defect.trim().to_string() };
-                let look = Look { number: a.next_look(), verdict: j.verdict, saw: j.saw.trim().to_string(), defect };
+                let look = Look {
+                    number: a.next_look(),
+                    verdict: j.verdict,
+                    saw: j.saw.trim().to_string(),
+                    defect,
+                    image: None,
+                };
                 a.judge(look, Some(names[j.best - 1].clone()), j.instruction);
                 return Ok(());
             }
@@ -139,7 +145,13 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     // No clear verdict twice: that is for you to look at, not for a loop.
     a.best = a.best.take().or(names.first().cloned());
     let defect = format!("the reviewer gave no clear verdict: {wrong}");
-    a.looks.push(Look { number: a.next_look(), verdict: Verdict::Redo, saw: String::new(), defect });
+    a.looks.push(Look {
+        number: a.next_look(),
+        verdict: Verdict::Redo,
+        saw: String::new(),
+        defect,
+        image: a.best.clone(),
+    });
     a.made.clear();
     a.state = State::Stuck;
     Ok(())
@@ -193,7 +205,7 @@ mod tests {
         set.items[0].best = Some("old".into());
         set.items[0].round = 1;
         set.items[0].looks =
-            vec![Look { number: 1, verdict: Verdict::Fix, saw: String::new(), defect: "no beak".into() }];
+            vec![Look { number: 1, verdict: Verdict::Fix, saw: String::new(), defect: "no beak".into(), image: None }];
         let reply =
             json!({ "saw": "a crow", "best": 2, "verdict": "fix", "defect": "one wing", "instruction": "Add a wing" });
         let asked = run(&mut set, true, vec![verdict(reply)]);

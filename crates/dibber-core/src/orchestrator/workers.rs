@@ -3,6 +3,7 @@
 use super::art::{ImageStep, Look};
 use super::*;
 use crate::assets;
+use crate::assets::desk::{RequestAsset, SendBackAsset};
 use crate::llm::{ChatResponse, Msg, ToolSpec};
 
 impl Orchestrator {
@@ -220,8 +221,17 @@ impl Orchestrator {
         let skeleton = (role == Role::Refiner)
             .then(|| roles::open_skeleton(self.board.all()).map(roles::skeleton_summary))
             .flatten();
+        let mut spec = roles::build_with_skeleton(role, &repo, project, skeleton.as_deref())?;
+        if let Some(desk) = code_role.then(|| self.desk(t.id())).flatten() {
+            if role == Role::Coder {
+                spec.toolbox = spec.toolbox.with(RequestAsset(desk.clone()));
+            }
+            if desk.known.values().any(|(_, _, merged)| *merged) {
+                spec.toolbox = spec.toolbox.with(SendBackAsset(desk));
+            }
+        }
         Ok(Job {
-            spec: roles::build_with_skeleton(role, &repo, project, skeleton.as_deref())?,
+            spec,
             input: RunInput {
                 ticket_markdown: t.to_markdown(),
                 attachments,
@@ -362,8 +372,15 @@ impl Orchestrator {
             }
         };
         let effect = self.autonomy_gate(&mut next, effect);
+        let handed_in = matches!(role, Some(Role::Coder | Role::Reviewer))
+            && t.meta.kind != Kind::Asset
+            && matches!(summary.as_str(), "submit_for_review" | "approve" | "request_changes");
         let actor = role.map_or("dibber".to_string(), |r| format!("agent:{}", r.as_str()));
         self.save(next, Some(from), &actor, Some((&model, &usage)))?;
+        // Before the effect, which may merge this and finish its request.
+        if handed_in && let Err(e) = self.file_asked(id) {
+            self.emit(Event::Error(format!("{id}: the images it asked for could not be filed: {e:#}")));
+        }
         if let Some(role) = role {
             self.emit(Event::RunFinished { ticket: id.to_string(), role, outcome: summary });
         }

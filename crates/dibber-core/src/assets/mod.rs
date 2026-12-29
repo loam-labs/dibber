@@ -6,11 +6,14 @@
 //! 3. `judge`: the chat model looks at them and accepts, edits or redraws
 //! 4. `ledger`: what a ticket remembers about each image, and the limits
 //!
+//! While agents work, they can ask for more or send one back (`desk`).
+//!
 //! Underneath: `maker` (asks a server for one image), `swap` (one turn of the
 //! graphics card, with `llm::gpu` and `llm::residency`) and `picture` (what
 //! code can check and fix without a model). The orchestrator's `art.rs`
 //! schedules it all.
 
+pub mod desk;
 pub mod judge;
 pub mod ledger;
 pub mod maker;

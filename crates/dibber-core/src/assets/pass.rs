@@ -6,15 +6,20 @@
 //! renamed. A pass that starts again after a crash finds the files and only
 //! makes what is missing. That is all the durability this needs.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
 use super::ledger::{Asset, AssetSet, CANDIDATES, Change, How, State};
 use super::maker::{Ask, AssetMaker, MakeError};
 use super::picture;
 use super::swap::{AssetSetup, Swap};
+use crate::config::DIBBER_DIR;
 
 /// Drawings per image and round at most, when some fail the code checks.
 const TRIES: u32 = 4;
@@ -46,12 +51,49 @@ pub enum Told {
     Done(Result<AssetSet, Stop>),
 }
 
+/// What one pass cost: a line of `.dibber/assets/passes.jsonl`, for the retro.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct PassCost {
+    pub at: DateTime<Utc>,
+    pub images: usize,
+    /// Were the chat model and the image model swapped?
+    pub swapped: bool,
+    /// Seconds until the graphics card was free, for making the images, and
+    /// until the chat model was back.
+    pub free_secs: f64,
+    pub make_secs: f64,
+    pub back_secs: f64,
+}
+
+impl PassCost {
+    fn log(repo: &Path) -> PathBuf {
+        repo.join(DIBBER_DIR).join("assets").join("passes.jsonl")
+    }
+
+    pub fn append(&self, repo: &Path) -> anyhow::Result<()> {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(Self::log(repo))?;
+        writeln!(f, "{}", serde_json::to_string(self)?)?;
+        Ok(())
+    }
+
+    /// Every pass since `since`. Lines that don't parse are skipped.
+    pub fn load(repo: &Path, since: Option<DateTime<Utc>>) -> Vec<Self> {
+        let text = std::fs::read_to_string(Self::log(repo)).unwrap_or_default();
+        let all = text.lines().filter_map(|l| serde_json::from_str::<Self>(l).ok());
+        all.filter(|c| since.is_none_or(|s| c.at >= s)).collect()
+    }
+}
+
 /// Make everything `work` wants. Every ticket gets exactly one `Done`.
-pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&str, Told)) {
+/// None = it didn't get to start.
+pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&str, Told)) -> Option<PassCost> {
     let all: Vec<(String, Arc<AtomicBool>)> = work.iter().map(|w| (w.ticket.clone(), w.cancel.clone())).collect();
     let cancelled = || all.iter().all(|(_, c)| c.load(Ordering::Relaxed));
     let say_all = |text: &str| all.iter().for_each(|(id, _)| tell(id, Told::Say(format!("{text}\n"))));
-    let stop_all = |why: Stop| all.iter().for_each(|(id, _)| tell(id, Told::Done(Err(why.clone()))));
+    let stop_all = |why: Stop| {
+        all.iter().for_each(|(id, _)| tell(id, Told::Done(Err(why.clone()))));
+        None
+    };
 
     let started = Instant::now();
     let swap = match Swap::begin(setup, &cancelled, &mut |note| say_all(note)) {
@@ -59,8 +101,9 @@ pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&st
         Ok(None) => return stop_all(Stop::Cancelled),
         Err(e) => return stop_all(Stop::Trouble(format!("{e:#}"))),
     };
+    let free_secs = started.elapsed().as_secs_f64();
     if setup.batch {
-        say_all(&format!("The graphics card is free after {:.0} seconds.", started.elapsed().as_secs_f64()));
+        say_all(&format!("The graphics card is free after {free_secs:.0} seconds."));
     }
     let total: usize = work.iter().map(|w| w.set.items.iter().filter(|a| a.state == State::Wanted).count()).sum();
     let (mut done, making) = (0, Instant::now());
@@ -105,6 +148,17 @@ pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&st
         }
         tell(&ticket, Told::Done(end));
     }
+    let make_secs = making.elapsed().as_secs_f64();
+    let back = Instant::now();
+    drop(swap); // brings the chat model back
+    Some(PassCost {
+        at: Utc::now(),
+        images: done,
+        swapped: setup.batch,
+        free_secs,
+        make_secs,
+        back_secs: back.elapsed().as_secs_f64(),
+    })
 }
 
 struct Maker<'a> {
@@ -374,7 +428,13 @@ pub(crate) mod tests {
             std::fs::write(w.folder.join("0-r1-0.raw"), b"before").unwrap();
             let a = &mut w.set.items[0];
             (a.round, a.best) = (1, Some("0-r1-0".into()));
-            a.looks = vec![Look { number: 1, verdict: Verdict::Fix, saw: String::new(), defect: "no beak".into() }];
+            a.looks = vec![Look {
+                number: 1,
+                verdict: Verdict::Fix,
+                saw: String::new(),
+                defect: "no beak".into(),
+                image: None,
+            }];
             a.change = Some(Change { how: How::Edit, defect: "no beak".into(), instruction: "Add a beak".into() });
             let p = Arc::new(Painter { make: Box::new(|_, _| Ok(drawn([250; 3]))), asked: Mutex::default(), edits });
             let done = go(&setup(p.clone()), vec![w]);

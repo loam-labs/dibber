@@ -354,7 +354,9 @@ impl Session {
                     push_tail(&mut p.thinking, text);
                 }
                 AgentEvent::Text { text } => {
-                    p.activity = "writing".into();
+                    // A pass says which image it is making; a model just writes.
+                    let artist = p.role == dibber_core::workflow::Role::Artist;
+                    p.activity = if artist { text.trim().to_string() } else { "writing".into() };
                     push_tail(&mut p.text, text);
                 }
                 AgentEvent::ToolCall { name, .. } => {

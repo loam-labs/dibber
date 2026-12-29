@@ -19,6 +19,9 @@ pub const MAX_ROUNDS: u32 = 3;
 /// second round costs another swap.
 pub const CANDIDATES: u32 = 2;
 
+const MIN_SIDE: u32 = 16;
+const MAX_SIDE: u32 = 2048;
+
 /// The images of a request's plan, or the ones an asset ticket makes.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct AssetSet {
@@ -134,6 +137,20 @@ pub struct Look {
     pub saw: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub defect: String,
+    /// The best version at that point, named like `Asset::best`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl Look {
+    /// The verdict in words.
+    pub fn said(&self) -> &'static str {
+        match self.verdict {
+            Verdict::Accept => "accepted",
+            Verdict::Fix => "sent back for an edit",
+            Verdict::Redo => "sent back to draw again",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +167,35 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const USE_PLACEHOLDERS: &str = "Keep the placeholders";
 
 impl Asset {
+    /// A wanted image. Small slips are corrected; Err says what can't work.
+    pub fn new(path: &str, width: u32, height: u32, transparent: bool, prompt: &str) -> Result<Self, String> {
+        let clean = path.trim().trim_start_matches("./").trim_start_matches('/').replace('\\', "/");
+        if !usable_path(&clean) {
+            return Err(format!("`{path}` must be a .png, .jpg or .webp file inside the project"));
+        }
+        if prompt.trim().is_empty() {
+            return Err(format!("`{clean}` has no prompt"));
+        }
+        if transparent && [".jpg", ".jpeg"].iter().any(|e| clean.to_lowercase().ends_with(e)) {
+            return Err(format!("`{clean}` is transparent, so it must be a .png"));
+        }
+        Ok(Self {
+            path: clean,
+            width: width.clamp(MIN_SIDE, MAX_SIDE),
+            height: height.clamp(MIN_SIDE, MAX_SIDE),
+            transparent,
+            prompt: prompt.trim().to_string(),
+            needed: Needed::default(),
+            used_by: vec![],
+            state: State::Wanted,
+            round: 0,
+            made: vec![],
+            best: None,
+            change: None,
+            looks: vec![],
+        })
+    }
+
     /// The number of the next look. Unlike `round` it never starts over, so
     /// a file name is never used twice.
     pub fn next_look(&self) -> u32 {
@@ -171,7 +217,9 @@ impl Asset {
             None => self.prompt.clone(),
         };
         let backdrop = if self.transparent { BACKDROP } else { "No text, no watermark." };
-        let prompt = format!("{}. {}. {backdrop}", subject.trim_end_matches('.'), style.trim_end_matches('.'));
+        let say =
+            |s: &str| if s.trim().is_empty() { String::new() } else { format!("{}. ", s.trim().trim_end_matches('.')) };
+        let prompt = format!("{}{}{backdrop}", say(subject.as_str()), say(style));
         Ask { prompt, width, height, seed: seed(&format!("{ticket}/{index}/{}/{n}", self.next_look())) }
     }
 
@@ -208,7 +256,7 @@ impl Asset {
                 State::Wanted
             }
         };
-        self.looks.push(look);
+        self.looks.push(Look { image: self.best.clone(), ..look });
     }
 
     /// Start over with what you asked for: your word resets the count.
@@ -227,8 +275,39 @@ impl Asset {
         });
     }
 
+    /// An agent saw a flaw where the image is used. Unlike your word, this
+    /// counts toward the limit.
+    pub fn fix(&mut self, problem: &str, change: &str, new_prompt: Option<&str>) {
+        let redraw = new_prompt.map(str::trim).filter(|p| !p.is_empty());
+        self.looks.push(Look {
+            number: self.next_look(),
+            verdict: if redraw.is_some() { Verdict::Redo } else { Verdict::Fix },
+            saw: "Seen in place".into(),
+            defect: problem.trim().to_string(),
+            image: self.best.clone(),
+        });
+        self.change = Some(Change {
+            how: if redraw.is_some() { How::Redo } else { How::Edit },
+            defect: problem.trim().to_string(),
+            instruction: redraw.unwrap_or(change.trim()).to_string(),
+        });
+        self.state = State::Wanted;
+    }
+
     fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    /// Where it stands, in a few words.
+    pub fn standing(&self) -> &'static str {
+        match self.state {
+            State::Wanted if self.round > 0 => "being corrected",
+            State::Wanted => "not made yet",
+            State::Made => "made, waiting for a look",
+            State::Accepted => "accepted",
+            State::Stuck => "waiting for you",
+            State::Placeholder => "placeholder",
+        }
     }
 
     /// "64x64, transparent".
@@ -286,23 +365,10 @@ impl AssetSet {
     pub fn render(&self) -> String {
         let mut out = format!("Style: {}\n\n", self.style.trim());
         for a in &self.items {
-            let state = match a.state {
-                State::Wanted if a.round > 0 => "being corrected",
-                State::Wanted => "not made yet",
-                State::Made => "made, waiting for a look",
-                State::Accepted => "accepted",
-                State::Stuck => "waiting for you",
-                State::Placeholder => "placeholder",
-            };
-            out.push_str(&format!("- `{}` {}, {state}. {}\n", a.path, a.size(), a.prompt.trim()));
+            out.push_str(&format!("- `{}` {}, {}. {}\n", a.path, a.size(), a.standing(), a.prompt.trim()));
             for l in &a.looks {
-                let verdict = match l.verdict {
-                    Verdict::Accept => "accepted",
-                    Verdict::Fix => "sent back for an edit",
-                    Verdict::Redo => "sent back to draw again",
-                };
                 let why = if l.defect.is_empty() { &l.saw } else { &l.defect };
-                out.push_str(&format!("  - Look {}: {verdict}. {}\n", l.number, why.trim()));
+                out.push_str(&format!("  - Look {}: {}. {}\n", l.number, l.said(), why.trim()));
             }
         }
         out
@@ -329,25 +395,11 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn asset(path: &str) -> Asset {
-        Asset {
-            path: path.into(),
-            width: 64,
-            height: 64,
-            transparent: true,
-            prompt: "A crow".into(),
-            needed: Needed::BeforeCode,
-            used_by: vec![],
-            state: State::Wanted,
-            round: 0,
-            made: vec![],
-            best: None,
-            change: None,
-            looks: vec![],
-        }
+        Asset { needed: Needed::BeforeCode, ..Asset::new(path, 64, 64, true, "A crow").unwrap() }
     }
 
     fn look(verdict: Verdict, defect: &str) -> Look {
-        Look { number: 1, verdict, saw: "a crow".into(), defect: defect.into() }
+        Look { number: 1, verdict, saw: "a crow".into(), defect: defect.into(), image: None }
     }
 
     #[test]
