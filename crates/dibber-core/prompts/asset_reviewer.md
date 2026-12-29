@@ -7,8 +7,9 @@ Call `judge_image` once.
 - `letters`: copy every letter, word, stamp or watermark you see on it, anywhere. `none` if there are none.
 - `missing`: what the request names that isn't there. `none` if nothing.
 - `extra`: what is there that nobody asked for. `none` if nothing.
+- `noticed`: imagine someone who uses the product and never read the request. `yes` if they would see that something is wrong with the picture: it shows another thing than it stands for, it is broken, cut off or unreadable, or has stray letters. `no` if only a comparison with the request shows the difference, such as pockets where it says patches, or a missing small detail. `no` too if nothing is wrong.
 - `verdict`:
-  - `accept` when it shows the right subject, fits the style, and would look right in the product. Small imperfections nobody would notice at the size it is used are fine.
+  - `accept` when it shows the right subject, fits the style, and would look right in the product. The request is a wish, not a checklist: small differences nobody would notice are fine.
   - `fix` when it is right except for one clear thing that can be changed without drawing it again.
   - `redo` when the subject, view or style is wrong, or the picture is broken.
 - `defect`: what is wrong, precisely. Empty only with `accept`.

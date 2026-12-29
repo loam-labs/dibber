@@ -21,6 +21,11 @@ struct Judged {
     /// the model accepted a drawing with a word stamped across it.
     #[serde(default)]
     letters: String,
+    /// Would a user see that something is wrong, without the request to compare
+    /// with? Left out of it, a good scarecrow went back three times for having
+    /// pockets instead of patches.
+    #[serde(default)]
+    noticed: String,
     verdict: Verdict,
     #[serde(default)]
     defect: String,
@@ -40,7 +45,7 @@ fn tool() -> ToolSpec {
         description: "Your verdict on this image.".into(),
         parameters: json!({
             "type": "object",
-            "required": ["best", "saw", "letters", "missing", "extra", "verdict", "defect", "instruction"],
+            "required": ["best", "saw", "letters", "missing", "extra", "noticed", "verdict", "defect", "instruction"],
             "properties": {
                 "best": { "type": "integer", "description": "The number of the best candidate" },
                 "saw": { "type": "string", "description": "What the best candidate really shows" },
@@ -50,6 +55,11 @@ fn tool() -> ToolSpec {
                 },
                 "missing": { "type": "string", "description": "What was asked for and isn't there, or none" },
                 "extra": { "type": "string", "description": "What is there and wasn't asked for, or none" },
+                "noticed": {
+                    "type": "string",
+                    "enum": ["yes", "no"],
+                    "description": "Would a user who never read the request see that something is wrong?"
+                },
                 "verdict": { "type": "string", "enum": ["accept", "fix", "redo"] },
                 "defect": { "type": "string", "description": "What is wrong with it. Empty when accepted" },
                 "instruction": {
@@ -157,7 +167,11 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
             Ok(j)
         });
         match read {
-            Ok(j) => {
+            Ok(mut j) => {
+                if j.verdict != Verdict::Accept && is_none(&j.noticed) && !j.noticed.is_empty() && is_none(&j.letters) {
+                    j.verdict = Verdict::Accept;
+                    j.saw = format!("{} Left as it is, since nobody would notice: {}", j.saw.trim(), j.defect.trim());
+                }
                 let accepted = j.verdict == Verdict::Accept;
                 let defect = if accepted { String::new() } else { j.defect.trim().to_string() };
                 let look = Look {
@@ -353,6 +367,24 @@ mod tests {
         assert_eq!(set.items[0].state, State::Accepted, "a shop sign");
         let mut set = made();
         assert_eq!(run(&mut set, true, vec![with("None.", "accept")]).len(), 1);
+    }
+
+    #[test]
+    fn a_difference_nobody_would_notice_is_left_alone() {
+        let fix = |noticed: &str, letters: &str| {
+            verdict(json!({ "best": 1, "saw": "A scarecrow.", "letters": letters, "noticed": noticed, "verdict": "fix",
+                            "defect": "Pockets, not patches", "instruction": "Sew on patches" }))
+        };
+        for (noticed, letters, state) in [
+            ("no", "none", State::Accepted),
+            ("yes", "none", State::Wanted),
+            ("no", "SAMPLE", State::Wanted),
+            ("", "none", State::Wanted),
+        ] {
+            let mut set = made();
+            run(&mut set, true, vec![fix(noticed, letters)]);
+            assert_eq!(set.items[0].state, state, "{noticed} {letters}");
+        }
     }
 
     #[test]
