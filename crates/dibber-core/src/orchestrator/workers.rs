@@ -1,9 +1,10 @@
 //! Scheduling, starting and finishing worker runs, and the worker side (`Job`, `Transcript`).
 
-use super::art::{ImageStep, Look, PICTURES};
+use super::art::{ImageStep, Look, PICTURES, choosing};
 use super::*;
 use crate::assets;
 use crate::assets::desk::{RequestAsset, SendBackAsset};
+use crate::assets::ledger::State;
 use crate::llm::{ChatResponse, Msg, ToolSpec};
 
 impl Orchestrator {
@@ -74,7 +75,7 @@ impl Orchestrator {
                 None => false,
             })
             .filter(|t| !self.running.contains_key(t.id()))
-            .filter(|t| self.board.deps_done(t))
+            .filter(|t| self.board.deps_done(t) || choosing(t))
             .map(|t| (rank(t.meta.status), t))
             .collect();
         ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| priority::order(a.1, b.1, prio)));
@@ -588,7 +589,20 @@ impl Job {
         }
         on_event(AgentEvent::Text { text: "\nPlanning the images it needs...\n".into() });
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
-        match assets::plan::plan(&p.prompt, &p.request, spec, &p.project, &mut ask) {
+        let planned = assets::plan::plan(&p.prompt, &p.request, spec, &p.project, &mut ask).and_then(|images| {
+            let Some(mut set) = images else { return Ok(None) };
+            match &p.style {
+                Some(style) => set.style = style.clone(),
+                None => match assets::styles::offer(&mut set, &p.styles_prompt, &p.request, &mut ask) {
+                    Ok(()) => {}
+                    // The plan is fine without looks to choose from.
+                    Err(e) if matches!(*e, Outcome::Failed { .. }) => {}
+                    Err(e) => return Err(e),
+                },
+            }
+            Ok(Some(set))
+        });
+        match planned {
             Ok(images) => spec.images = images,
             Err(e) => match *e {
                 Outcome::Failed { error } => {
@@ -628,14 +642,31 @@ impl Job {
     }
 
     fn look_at_images(&mut self, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
-        let Some(ImageStep::Look(Look { mut set, folder, prompt })) = self.images.take() else {
+        let Some(ImageStep::Look(look)) = self.images.take() else {
             return Outcome::Cancelled;
         };
+        let Look { mut set, folder, prompt, set_prompt, others, styles_prompt, request } = look;
         let sees = self.provider.vision();
         let events = std::cell::RefCell::new(on_event);
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, &mut |e| (events.borrow_mut())(e));
         let mut say = |text: String| (events.borrow_mut())(AgentEvent::Text { text });
-        match assets::judge::judge(&mut set, &folder, &prompt, sees, &mut ask, &mut say) {
+        if set.choosing().is_some() {
+            say("Writing other looks...\n".into());
+            return match assets::styles::offer(&mut set, &styles_prompt, &request, &mut ask) {
+                Ok(()) => Outcome::Images(Box::new(set)),
+                Err(outcome) => *outcome,
+            };
+        }
+        let made: Vec<String> = set.items.iter().filter(|a| a.state == State::Made).map(|a| a.path.clone()).collect();
+        let looked = assets::judge::judge(&mut set, &folder, &prompt, sees, &mut ask, &mut say).and_then(|()| {
+            if !sees {
+                return Ok(());
+            }
+            let others: Vec<(String, Vec<u8>)> =
+                others.into_iter().filter_map(|(path, file)| Some((path, std::fs::read(file).ok()?))).collect();
+            assets::judge::compare(&mut set, &made, &others, &folder, &set_prompt, &mut ask, &mut say)
+        });
+        match looked {
             Ok(()) => Outcome::Images(Box::new(set)),
             Err(outcome) => *outcome,
         }

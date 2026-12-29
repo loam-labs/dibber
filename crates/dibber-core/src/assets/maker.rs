@@ -1,8 +1,9 @@
 //! Asks a server to make one asset: a request in, a file's bytes out.
 //!
 //! Images use the OpenAI images API (`POST /v1/images/generations`), which
-//! most local image servers speak. That API can't say "change this one thing",
-//! so editing is an extra some servers have; the others make a new image.
+//! most local image servers speak. Changing an image goes through its edits
+//! route or Unsloth Studio's own API. Not every server or model can; for those
+//! it is drawn again from its description.
 
 use std::fmt;
 use std::time::Duration;
@@ -94,6 +95,50 @@ impl ImageServer {
         }
     }
 
+    /// `POST /v1/images/edits`, which takes a form with a file. Servers without
+    /// it answer in many ways, so any refusal means "can't".
+    fn standard_edit(&self, source: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
+        const LINE: &str = "dibber-form-7d1f0c52a94e";
+        let mut form = vec![];
+        let size = format!("{}x{}", ask.width, ask.height);
+        for (name, value) in
+            [("model", self.server.model.as_str()), ("prompt", &ask.prompt), ("size", &size), ("n", "1")]
+        {
+            let head = format!("--{LINE}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+            form.extend(head.into_bytes());
+        }
+        let head = format!(
+            "--{LINE}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"image.png\"\r\n\
+             Content-Type: image/png\r\n\r\n"
+        );
+        form.extend(head.into_bytes());
+        form.extend(source);
+        form.extend(format!("\r\n--{LINE}--\r\n").into_bytes());
+        let mut req = ureq::AgentBuilder::new()
+            .timeout(MAKE_TIMEOUT)
+            .build()
+            .post(&format!("{}/v1/images/edits", self.host))
+            .set("Content-Type", &format!("multipart/form-data; boundary={LINE}"));
+        if let Some(k) = self.server.api_key.as_deref() {
+            req = req.set("Authorization", &format!("Bearer {k}"));
+        }
+        match req.send_bytes(&form) {
+            Ok(r) => {
+                let v: Value = r.into_json().unwrap_or_default();
+                Ok(self.picture(&v["data"][0]).ok())
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let said = r.into_string().unwrap_or_default();
+                let body = serde_json::from_str(&said).unwrap_or(Value::String(said));
+                match classify(code, &body, &self.server) {
+                    MakeError::Refused(_) => Ok(None),
+                    e => Err(e),
+                }
+            }
+            Err(e) => Err(MakeError::Down(format!("The image server at {} didn't answer: {e}", self.host))),
+        }
+    }
+
     /// The picture in an answer: inline, or behind a url.
     fn picture(&self, v: &Value) -> Result<Vec<u8>, MakeError> {
         if let Some(b64) = v["b64_json"].as_str() {
@@ -146,7 +191,7 @@ impl AssetMaker for ImageServer {
 
     fn edit(&self, source: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
         if !self.unsloth {
-            return Ok(None);
+            return self.standard_edit(source, ask);
         }
         // Which of the two a model takes depends on its family: FLUX.2 klein
         // refuses `edit` and follows the same instruction as `reference`.
@@ -280,8 +325,17 @@ mod tests {
         });
         let s = ImageServer::new(server(&http.url));
         assert_eq!(s.make(&ask()).unwrap(), b"png");
-        assert_eq!(s.edit(b"x", &ask()).unwrap(), None, "the standard API has no edit");
+        assert_eq!(s.edit(b"x", &ask()).unwrap(), None, "a server without the edits route");
         assert!(!s.unload().unwrap());
+    }
+
+    #[test]
+    fn edits_through_the_standard_route_where_there_is_one() {
+        let http = FakeHttp::start(|_, path, _| match path {
+            "/v1/images/edits" => Reply::json(json!({ "data": [{ "b64_json": BASE64.encode("after") }] })),
+            _ => Reply::status(404, ""),
+        });
+        assert_eq!(ImageServer::new(server(&http.url)).edit(b"before", &ask()).unwrap().unwrap(), b"after");
     }
 
     #[test]

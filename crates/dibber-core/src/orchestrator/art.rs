@@ -13,6 +13,7 @@ use crate::assets::desk::{Asked, Desk};
 use crate::assets::ledger::{Asset, AssetSet, Needed, State, TRY_AGAIN, USE_PLACEHOLDERS};
 use crate::assets::pass::{self, Stop, Told, Work};
 use crate::assets::picture;
+use crate::assets::styles;
 use crate::assets::swap::{AssetSetup, Swap};
 
 /// How long to leave the chat model to another program that took it back.
@@ -69,6 +70,9 @@ pub(super) struct PlanImages {
     pub(super) prompt: String,
     pub(super) request: String,
     pub(super) project: String,
+    /// The look the project has already. None = you pick one (`styles.rs`).
+    pub(super) style: Option<String>,
+    pub(super) styles_prompt: String,
 }
 
 /// What the look at an asset ticket's images needs.
@@ -76,7 +80,16 @@ pub(super) struct Look {
     pub(super) set: AssetSet,
     pub(super) folder: PathBuf,
     pub(super) prompt: String,
+    /// For the look at all of them together, with finished ones from before.
+    pub(super) set_prompt: String,
+    pub(super) others: Vec<(String, PathBuf)>,
+    /// For writing other looks, when you asked for them.
+    pub(super) styles_prompt: String,
+    pub(super) request: String,
 }
+
+/// Finished images from earlier tickets that new ones are compared with.
+const MAX_OTHERS: usize = 5;
 
 impl Orchestrator {
     pub(super) fn asset_folder(&self, id: &str) -> PathBuf {
@@ -98,7 +111,8 @@ impl Orchestrator {
             .board
             .all()
             .filter(|t| matches!(workflow::claim_for(t), Some((Role::Artist, _))))
-            .filter(|t| !self.running.contains_key(t.id()) && self.board.deps_done(t))
+            // Looks to choose from touch no code: the sooner you see them, the better.
+            .filter(|t| !self.running.contains_key(t.id()) && (self.board.deps_done(t) || choosing(t)))
             .map(|t| t.id().to_string())
             .collect();
         if images.is_empty() || !self.setup.code_ready {
@@ -210,7 +224,14 @@ impl Orchestrator {
     fn claim_images(&mut self, id: &str) -> Result<Option<(Work, u64)>> {
         let mut t = self.board.get(id).cloned().context("no such ticket")?;
         let from = t.meta.status;
-        let set = t.meta.assets.clone().context("the ticket lists no images")?;
+        let mut set = t.meta.assets.clone().context("the ticket lists no images")?;
+        // The art guide counts, also when you edited it since the plan.
+        if set.choosing().is_none()
+            && let Some(style) = self.art_guide()
+        {
+            set.style = style;
+            t.meta.assets = Some(set.clone());
+        }
         workflow::start_claim(&mut t)?;
         self.save(t, Some(from), "dibber", None)?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -245,8 +266,72 @@ impl Orchestrator {
                 set: t.meta.assets.clone().context("the ticket lists no images")?,
                 folder: self.asset_folder(t.id()),
                 prompt: roles::load_prompt("asset_reviewer", &repo)?,
+                set_prompt: roles::load_prompt("asset_set", &repo)?,
+                others: self.finished_images(t),
+                styles_prompt: roles::load_prompt("asset_styles", &repo)?,
+                request: self.request_of(t),
             })),
         })
+    }
+
+    /// The style in the project's art guide, as merged.
+    fn art_guide(&self) -> Option<String> {
+        let file = format!("{}:.agents/skills/{}/{}", self.base_ref(), styles::GUIDE, crate::skills::SKILL_FILE);
+        git::git(&self.cfg.repo, &["show", &file]).ok().as_deref().and_then(styles::read_guide)
+    }
+
+    /// What the images share already: the art guide's style, or the one of
+    /// the latest images in a project from before there were guides.
+    fn known_style(&self) -> Option<String> {
+        self.art_guide().or_else(|| {
+            let made = |t: &&Ticket| t.meta.kind == Kind::Asset && t.meta.status == Status::Done;
+            let style = |t: &Ticket| t.meta.assets.as_ref().map(|s| s.style.clone()).filter(|s| !s.is_empty());
+            self.board.all().filter(made).filter_map(style).last()
+        })
+    }
+
+    /// Merged images from other tickets, the latest first, to compare with.
+    fn finished_images(&self, t: &Ticket) -> Vec<(String, PathBuf)> {
+        let mine = |path: &str| t.meta.assets.iter().flat_map(|s| &s.items).any(|a| a.path == path);
+        let mut found: Vec<(String, String, PathBuf)> = self
+            .desk(t.id())
+            .into_iter()
+            .flat_map(|d| d.known)
+            .filter(|(path, (_, a, merged))| *merged && a.state == State::Accepted && !mine(path))
+            .filter_map(|(path, (id, a, _))| {
+                let file = self.asset_folder(&id).join(format!("{}.png", a.best?));
+                Some((id, path, file))
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.into_iter().take(MAX_OTHERS).map(|(_, path, file)| (path, file)).collect()
+    }
+
+    /// What was asked for, for whoever writes the looks.
+    fn request_of(&self, t: &Ticket) -> String {
+        let parent = t.meta.parent.as_ref().and_then(|p| self.board.get(p)).unwrap_or(t);
+        let text = [sections::USER_STORY, sections::CONVERSATION].iter().filter_map(|s| parent.section(s));
+        format!("{}\n\n{}", parent.meta.title, text.collect::<Vec<_>>().join("\n\n"))
+    }
+
+    /// A variant of an image that an earlier ticket made needs that drawing
+    /// in its own folder. Without it, it is drawn from its description.
+    fn bring_base(&self, a: &mut Asset, inside: &[String], folder: &Path, n: usize) {
+        let Some(on) = a.based_on.as_mut().filter(|b| !inside.contains(&b.path)) else { return };
+        let known = self.desk("").and_then(|mut d| d.known.remove(&on.path));
+        let best = known.filter(|(_, a, _)| a.state == State::Accepted).and_then(|(id, a, _)| Some((id, a.best?)));
+        let name = format!("{n}-base");
+        let copied = best.is_some_and(|(id, best)| {
+            let from = self.asset_folder(&id).join(format!("{best}.raw"));
+            std::fs::create_dir_all(folder)
+                .and_then(|()| std::fs::copy(from, folder.join(format!("{name}.raw"))))
+                .is_ok()
+        });
+        if copied {
+            on.file = Some(name);
+        } else {
+            a.based_on = None;
+        }
     }
 
     pub(super) fn transcript_path(&self, id: &str, role: Role) -> PathBuf {
@@ -270,10 +355,27 @@ impl Orchestrator {
         folders.dedup();
         folders.truncate(60);
         let list = |of: &[&str]| if of.is_empty() { "none".to_string() } else { of.join(", ") };
+        let style = self.known_style();
+        let mut project = format!("Folders: {}\nImages it already has: {}", list(&folders), list(&images));
+        if let Some(style) = &style {
+            project.push_str(&format!("\nIts art style: {style}"));
+        }
+        let bases: String = self
+            .desk(t.id())
+            .into_iter()
+            .flat_map(|d| d.known.into_values())
+            .filter(|(_, a, merged)| *merged && a.state == State::Accepted && a.based_on.is_none())
+            .map(|(_, a, _)| format!("- `{}` {}: {}\n", a.path, a.size(), a.prompt))
+            .collect();
+        if !bases.is_empty() {
+            project.push_str(&format!("\nPossible bases for variants:\n{bases}"));
+        }
         Some(PlanImages {
+            style,
+            styles_prompt: roles::load_prompt("asset_styles", repo).ok()?,
             prompt: roles::load_prompt("asset_planner", repo).ok()?,
             request: format!("{}\n\n{}", t.meta.title, t.section(sections::CONVERSATION).unwrap_or("")),
-            project: format!("Folders: {}\nImages it already has: {}", list(&folders), list(&images)),
+            project,
         })
     }
 
@@ -284,6 +386,7 @@ impl Orchestrator {
         let Some(plan) = parent.meta.assets.clone() else { return Ok(()) };
         let skeleton = roles::open_skeleton(self.board.all()).map(|t| t.id().to_string());
         let can_wait: Vec<String> = tasks.iter().filter(|id| Some(*id) != skeleton.as_ref()).cloned().collect();
+        let mut first = None;
         for needed in [Needed::BeforeCode, Needed::PlaceholderOk] {
             let mut items: Vec<Asset> = plan.items.iter().filter(|a| a.needed == needed).cloned().collect();
             if items.is_empty() {
@@ -311,10 +414,19 @@ impl Orchestrator {
                 Needed::BeforeCode => skeleton.iter().cloned().collect(),
                 Needed::PlaceholderOk => users.clone(),
             };
+            let samples = plan.samples.clone().filter(|s| items.iter().any(|a| s.shows.contains(&a.path)));
+            if samples.is_some() {
+                first = Some(id.clone());
+            } else {
+                t.meta.depends_on.extend(first.clone()); // it has the look the others follow
+            }
+            let inside: Vec<String> = items.iter().map(|a| a.path.clone()).collect();
+            let folder = self.asset_folder(&id);
+            items.iter_mut().enumerate().for_each(|(n, a)| self.bring_base(a, &inside, &folder, n));
             t.set_section(sections::GOAL, "Make these images in one shared style.");
             t.set_section(sections::CONTEXT, format!("Part of {}: {}", parent.id(), parent.meta.title));
             let files: String = items.iter().map(|a| format!("- `{}` {}. {}\n", a.path, a.size(), a.prompt)).collect();
-            let set = AssetSet { style: plan.style.clone(), items, unseen: false };
+            let set = AssetSet { style: plan.style.clone(), samples, items, unseen: false };
             t.set_section(sections::IMAGES, set.render());
             t.meta.assets = Some(set);
             self.save(t, None, "dibber", None)?;
@@ -395,7 +507,7 @@ impl Orchestrator {
         let maker = asked.iter().find_map(|a| a.from.as_ref()).and_then(|id| self.board.get(id));
         let latest = || self.board.all().filter(|t| t.meta.kind == Kind::Asset).filter_map(style_of).last();
         let style = parent.as_ref().and_then(style_of).or(maker.and_then(style_of)).or_else(latest).unwrap_or_default();
-        let mut set = t.meta.assets.take().unwrap_or(AssetSet { style, items: vec![], unseen: false });
+        let mut set = t.meta.assets.take().unwrap_or(AssetSet { style, ..Default::default() });
         asked.retain(|a| !set.items.iter().any(|b| b.path == a.asset.path));
         let folder = self.asset_folder(t.id());
         for Asked { mut asset, from } in asked {
@@ -409,6 +521,10 @@ impl Orchestrator {
                         .with_context(|| format!("copying {}", source.display()))?;
                 }
                 asset.best = Some(name);
+            }
+            let inside: Vec<String> = set.items.iter().map(|a| a.path.clone()).collect();
+            if asset.based_on.as_ref().is_some_and(|b| b.file.is_none()) {
+                self.bring_base(&mut asset, &inside, &folder, set.items.len());
             }
             set.items.push(asset);
         }
@@ -458,8 +574,28 @@ impl Orchestrator {
                 _ => write_placeholder(a, &worktree)?,
             }
         }
+        self.write_guide(set, &folder, &worktree)?;
         git::commit_work(&worktree, &format!("{id}: {}\n\nAssisted-by: Dibber", t.meta.title))?;
         Ok(())
+    }
+
+    /// The look you picked goes in the repo with its first images, for every
+    /// image and agent that comes later. A guide that is there is yours.
+    fn write_guide(&self, set: &AssetSet, folder: &Path, worktree: &Path) -> Result<()> {
+        let Some((samples, picked)) = set.samples.as_ref().and_then(|s| Some((s, s.options.get(s.picked?)?))) else {
+            return Ok(());
+        };
+        let dir = crate::skills::project_dir(worktree).join(styles::GUIDE);
+        let file = dir.join(crate::skills::SKILL_FILE);
+        if file.exists() {
+            return Ok(());
+        }
+        let shown = set.items.iter().filter(|a| samples.shows.contains(&a.path) && a.state == State::Accepted);
+        let pngs: Vec<Vec<u8>> =
+            shown.filter_map(|a| std::fs::read(folder.join(format!("{}.png", a.best.as_ref()?))).ok()).collect();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&file, styles::guide(&picked.name, &picked.style, &picture::palette(&pngs)))
+            .with_context(|| format!("writing {}", file.display()))
     }
 
     /// Dibber closed in the middle of a pass: the image model may still be in
@@ -496,6 +632,11 @@ impl Orchestrator {
         self.images_hold = Some(Instant::now() + CHAT_CAME_BACK);
         self.emit(Event::Info(why));
     }
+}
+
+/// Does this ticket have looks to draw for you?
+pub(super) fn choosing(t: &Ticket) -> bool {
+    t.meta.kind == Kind::Asset && t.meta.assets.as_ref().is_some_and(|s| s.choosing().is_some())
 }
 
 fn write_placeholder(a: &Asset, worktree: &Path) -> Result<()> {

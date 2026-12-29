@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::ledger::{Asset, MAX_ROUNDS, State};
+use super::ledger::{Asset, BasedOn, MAX_ROUNDS, State};
 use super::picture;
 use crate::tools::{Tool, ToolCtx, ToolResult, arg_opt_u64, arg_str};
 
@@ -125,7 +125,9 @@ impl Tool for RequestAsset {
             "path":{"type":"string","description":"Where it goes, e.g. a .png beside the project's other images."},
             "width":{"type":"integer"},"height":{"type":"integer"},
             "transparent":{"type":"boolean","description":"True for things drawn over a background."},
-            "prompt":{"type":"string","description":"What it shows and in which style, in one or two sentences."}
+            "prompt":{"type":"string","description":"What it shows, in one or two sentences. The project's art style is added to it."},
+            "based_on":{"type":"string","description":"Only for the same character or object in another state: the path of the generated image it is a changed version of."},
+            "change":{"type":"string","description":"With based_on: what is different, as an instruction."}
         },"required":["path","width","height","transparent","prompt"]})
     }
     fn run(&self, args: Value, ctx: &ToolCtx) -> Result<ToolResult> {
@@ -140,7 +142,16 @@ impl Tool for RequestAsset {
         let side = |key: &str| arg_opt_u64(&args, key).with_context(|| format!("missing number '{key}'"));
         let clear = args.get("transparent").and_then(Value::as_bool).unwrap_or(false);
         let (w, h) = (side("width")?.min(9999) as u32, side("height")?.min(9999) as u32);
-        let asset = Asset::new(&path, w, h, clear, &arg_str(&args, "prompt")?).map_err(anyhow::Error::msg)?;
+        let mut asset = Asset::new(&path, w, h, clear, &arg_str(&args, "prompt")?).map_err(anyhow::Error::msg)?;
+        if let Some(on) = args.get("based_on").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let on = on.trim_start_matches("./").replace('\\', "/");
+            if !self.0.known.get(&on).is_some_and(|(_, a, merged)| *merged && a.state == State::Accepted) {
+                bail!(
+                    "`{on}` isn't a finished image Dibber made, so nothing can be based on it. Leave `based_on` out."
+                );
+            }
+            asset.based_on = Some(BasedOn { path: on, change: arg_str(&args, "change")?, file: None });
+        }
         let png = picture::placeholder(asset.width, asset.height, clear)?;
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
@@ -219,6 +230,13 @@ mod tests {
         ask("art/gem.png", 64).unwrap(); // changed its mind: still one image
         let asked = d.asked().unwrap();
         assert_eq!((asked.len(), asked[0].asset.width), (1, 64));
+        let variant = |on: &str| {
+            let args = json!({"path": "sad.png", "width": 32, "height": 32, "transparent": true, "prompt": "A sad crow",
+                              "based_on": on, "change": "Make it sad"});
+            RequestAsset(d.clone()).run(args, &ctx)
+        };
+        assert!(variant("later.png").is_err() && variant("crow.png").is_ok());
+        assert_eq!(d.asked().unwrap()[1].asset.based_on.as_ref().unwrap().change, "Make it sad");
         let png = std::fs::read(ctx.root.join("art/gem.png")).unwrap();
         assert_eq!(png, picture::placeholder(64, 32, true).unwrap());
         std::fs::write(ctx.root.join("mine.png"), "x").unwrap();

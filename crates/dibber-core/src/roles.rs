@@ -58,6 +58,8 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "asset_planner" => include_str!("../prompts/asset_planner.md"),
         "asset_in_place" => include_str!("../prompts/asset_in_place.md"),
         "asset_reviewer" => include_str!("../prompts/asset_reviewer.md"),
+        "asset_set" => include_str!("../prompts/asset_set.md"),
+        "asset_styles" => include_str!("../prompts/asset_styles.md"),
         _ => return None,
     })
 }

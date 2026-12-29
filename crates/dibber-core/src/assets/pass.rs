@@ -23,6 +23,9 @@ use crate::config::DIBBER_DIR;
 
 /// Drawings per image and round at most, when some fail the code checks.
 const TRIES: u32 = 4;
+/// Drawings per sample at most, when some fail the code checks.
+const SAMPLE_TRIES: u32 = 3;
+const NO_SAMPLES: &str = "None of the looks could be drawn";
 /// Seconds before each retry when the image server doesn't answer.
 pub const RETRY_SECS: &[u64] = &[5, 15];
 
@@ -105,14 +108,45 @@ pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&st
     if setup.batch {
         say_all(&format!("The graphics card is free after {free_secs:.0} seconds."));
     }
-    let total: usize = work.iter().map(|w| w.set.items.iter().filter(|a| a.state == State::Wanted).count()).sum();
+    let count = |set: &AssetSet| match set.choosing() {
+        Some(s) => s.options.len() * s.shows.len(),
+        None => set.items.iter().filter(|a| set.ready(a)).count(),
+    };
+    let total: usize = work.iter().map(|w| count(&w.set)).sum();
     let (mut done, making) = (0, Instant::now());
     let mut stopped: Option<Stop> = None;
     for w in work {
         let Work { ticket, mut set, folder, cancel } = w;
         let maker = Maker { maker: setup.maker.as_ref(), swap: &swap, retry, cancel: &cancel };
         let style = set.style.clone();
-        for (i, a) in set.items.iter_mut().enumerate().filter(|(_, a)| a.state == State::Wanted) {
+        if set.choosing().is_some() && stopped.is_none() && !cancel.load(Ordering::Relaxed) {
+            say_all("Drawing the main image in a few looks");
+            swap.note(format!("{done} of {total} images"));
+            let t = Instant::now();
+            match maker.samples(&mut set, &ticket, &folder) {
+                Ok(n) => {
+                    done += n;
+                    tell(&ticket, Told::Say(format!("{n} samples in {:.0} seconds\n", t.elapsed().as_secs_f64())));
+                }
+                Err(Stop::Cancelled) => {}
+                Err(why) => stopped = Some(why),
+            }
+            let end = match &stopped {
+                _ if cancel.load(Ordering::Relaxed) => Err(Stop::Cancelled),
+                Some(why) => Err(why.clone()),
+                None => Ok(set),
+            };
+            tell(&ticket, Told::Done(end));
+            // Samples that didn't work out are this ticket's trouble only.
+            if matches!(&stopped, Some(Stop::Trouble(why)) if why.starts_with(NO_SAMPLES)) {
+                stopped = None;
+            }
+            continue;
+        }
+        let ready: Vec<(usize, Option<String>)> =
+            set.items.iter().enumerate().filter(|(_, a)| set.ready(a)).map(|(i, a)| (i, set.base_file(a))).collect();
+        for (i, base) in ready {
+            let a = &mut set.items[i];
             if stopped.is_some() || cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -124,7 +158,7 @@ pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&st
             // Everyone hears it: a ticket waiting its turn isn't stuck.
             say_all(&format!("Making image {} of {total}: `{}`", done + 1, a.path));
             let t = Instant::now();
-            match maker.make(a, &style, &ticket, i, &folder) {
+            match maker.make(a, base.as_deref(), &style, &ticket, i, &folder) {
                 Ok(()) => {
                     let n = a.made.len();
                     let took = t.elapsed().as_secs_f64();
@@ -169,13 +203,63 @@ struct Maker<'a> {
 }
 
 impl Maker<'_> {
+    /// Draw the looks you choose from. Returns how many samples there are.
+    fn samples(&self, set: &mut AssetSet, ticket: &str, folder: &Path) -> Result<usize, Stop> {
+        std::fs::create_dir_all(folder).map_err(|e| Stop::Trouble(format!("{}: {e}", folder.display())))?;
+        let AssetSet { samples: Some(samples), items, .. } = set else { return Ok(0) };
+        let (mut drawn, mut wrong) = (0, String::new());
+        for (o, option) in samples.options.iter_mut().enumerate() {
+            let mut made = vec![];
+            for (s, path) in samples.shows.iter().enumerate() {
+                let Some((i, a)) = items.iter().enumerate().find(|(_, a)| a.path == *path) else { continue };
+                let name = format!("look{}-{o}-{s}", samples.round);
+                let mut found = folder.join(format!("{name}.png")).exists();
+                for n in 0..SAMPLE_TRIES {
+                    if found {
+                        break;
+                    }
+                    if let Some(chat) = self.swap.chat_came_back() {
+                        return Err(Stop::ChatCameBack(chat.to_string()));
+                    }
+                    // The same seed for every look, so that only the look differs.
+                    let raw = self.draw(&a.ask(&option.style, ticket, i, samples.round * SAMPLE_TRIES + n))?;
+                    match raw.and_then(|r| picture::finish(&r, a.width, a.height, a.transparent).map(|p| (r, p))) {
+                        Ok((raw, png)) => {
+                            save(folder, &name, &raw, &png)?;
+                            found = true;
+                        }
+                        Err(e) => wrong = e,
+                    }
+                }
+                drawn += usize::from(found);
+                made.push(found.then_some(name));
+            }
+            option.made = made;
+        }
+        if drawn == 0 {
+            return Err(Stop::Trouble(format!("{NO_SAMPLES}: {wrong}.")));
+        }
+        Ok(drawn)
+    }
+
     /// Make this round's candidates for one image. A bad image is the next
     /// look's business; Err is only for what stops the whole pass.
-    fn make(&self, a: &mut Asset, style: &str, ticket: &str, index: usize, folder: &Path) -> Result<(), Stop> {
+    /// `base` is the drawing a variant starts from.
+    fn make(
+        &self,
+        a: &mut Asset,
+        base: Option<&str>,
+        style: &str,
+        ticket: &str,
+        index: usize,
+        folder: &Path,
+    ) -> Result<(), Stop> {
         std::fs::create_dir_all(folder).map_err(|e| Stop::Trouble(format!("{}: {e}", folder.display())))?;
         let mut made = vec![];
         let mut wrong = String::new();
         let mut can_edit = true;
+        let raw_of = |name: &str| std::fs::read(folder.join(format!("{name}.raw"))).ok();
+        let base_raw = base.and_then(raw_of).filter(|_| a.transparent);
         for n in 0..TRIES {
             if made.len() as u32 == CANDIDATES {
                 break;
@@ -186,8 +270,8 @@ impl Maker<'_> {
                 made.push(name); // from a pass that didn't get to finish
                 continue;
             }
-            let edit = a.edit(ticket, index, n).filter(|_| can_edit);
-            let edit = edit.and_then(|(src, ask)| Some((std::fs::read(folder.join(format!("{src}.raw"))).ok()?, ask)));
+            let edit = a.edit(base, ticket, index, n).filter(|_| can_edit);
+            let edit = edit.and_then(|(src, ask)| Some((raw_of(&src)?, ask)));
             let drawn = match edit {
                 Some((source, ask)) => match self.call(|| self.maker.edit(&source, &ask))? {
                     Ok(None) => {
@@ -200,14 +284,15 @@ impl Maker<'_> {
                 None => self.draw(&a.ask(style, ticket, index, n))?,
             };
             let finished = drawn.and_then(|raw| {
-                let png = picture::finish(&raw, a.width, a.height, a.transparent)?;
+                let png = match &base_raw {
+                    Some(base) if can_edit => picture::finish_like(&raw, base, a.width, a.height)?,
+                    _ => picture::finish(&raw, a.width, a.height, a.transparent)?,
+                };
                 Ok((raw, png))
             });
             match finished {
                 Ok((raw, png)) => {
-                    // The drawing first: the finished file is what says "done".
-                    write(&folder.join(format!("{name}.raw")), &raw)?;
-                    write(&file, &png)?;
+                    save(folder, &name, &raw, &png)?;
                     made.push(name);
                 }
                 Err(e) => wrong = e,
@@ -258,6 +343,12 @@ impl Maker<'_> {
     }
 }
 
+/// The drawing first: the finished file is what says "done".
+fn save(folder: &Path, name: &str, raw: &[u8], png: &[u8]) -> Result<(), Stop> {
+    write(&folder.join(format!("{name}.raw")), raw)?;
+    write(&folder.join(format!("{name}.png")), png)
+}
+
 fn write(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)
@@ -268,8 +359,9 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::ledger::tests::asset;
-    use super::super::ledger::{Look, Verdict};
+    use super::super::ledger::{BasedOn, Look, Verdict};
     use super::super::picture::tests::drawn;
+    use super::super::styles::{Samples, StyleOption};
     use super::*;
     use std::sync::Mutex;
 
@@ -339,7 +431,7 @@ pub(crate) mod tests {
         let items = paths.iter().map(|p| asset(p)).collect();
         Work {
             ticket: ticket.into(),
-            set: AssetSet { style: "Flat".into(), items, unseen: false },
+            set: AssetSet { style: "Flat".into(), items, ..Default::default() },
             folder: folder.join(ticket),
             cancel: Default::default(),
         }
@@ -405,6 +497,60 @@ pub(crate) mod tests {
         let always = Painter::new(move |_, _| full());
         let done = go(&setup(always), vec![work("T-2", &["a.png"], &dir)]);
         assert_eq!(done[0].1, Err(Stop::Trouble("full".into())));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn with_looks(ticket: &str, folder: &Path) -> Work {
+        let mut w = work(ticket, &["crow.png", "gem.png"], folder);
+        let option = |n: &str| StyleOption { name: n.into(), style: format!("{n} style"), made: vec![] };
+        let options = vec![option("Ink"), option("Paper")];
+        w.set.samples = Some(Samples { options, shows: vec!["crow.png".into()], ..Default::default() });
+        w
+    }
+
+    #[test]
+    fn only_the_looks_are_drawn_until_you_pick_one() {
+        let dir = folder("looks");
+        let p = Painter::new(|n, _| if n == 0 { Err(MakeError::Refused("no".into())) } else { Ok(drawn([250; 3])) });
+        let done = go(&setup(p.clone()), vec![with_looks("T-1", &dir)]);
+        let set = done[0].1.as_ref().unwrap();
+        assert!(set.items.iter().all(|a| a.state == State::Wanted && a.made.is_empty()));
+        let made: Vec<_> = set.samples.as_ref().unwrap().options.iter().map(|o| o.made[0].clone().unwrap()).collect();
+        assert_eq!(made, ["look0-0-0", "look0-1-0"]);
+        let asked = p.asked.lock().unwrap().clone();
+        assert!(asked.len() == 4 && asked[2].starts_with("make: A crow. Paper style."), "{asked:?}");
+        // Started again after a crash, it finds them.
+        let again = Painter::good();
+        assert!(go(&setup(again.clone()), vec![with_looks("T-1", &dir)])[0].1.is_ok());
+        assert_eq!(*again.asked.lock().unwrap(), ["unload"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn looks_that_fail_are_a_card_and_do_not_stop_the_others() {
+        let dir = folder("looks-fail");
+        let p = Painter::new(|n, _| if n < 6 { Err(MakeError::Refused("no".into())) } else { Ok(drawn([250; 3])) });
+        let done = go(&setup(p), vec![with_looks("T-1", &dir), work("T-2", &["a.png"], &dir)]);
+        assert!(matches!(&done[0].1, Err(Stop::Trouble(why)) if why.contains("None of the looks")));
+        assert!(done[1].1.is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_variant_is_an_edit_of_its_base() {
+        let dir = folder("variant");
+        let mut w = work("T-1", &["crow.png", "dizzy.png"], &dir);
+        w.set.items[1].based_on = Some(BasedOn { path: "crow.png".into(), change: "Make it dizzy".into(), file: None });
+        let p = Painter::good();
+        let mut set = go(&setup(p.clone()), vec![w]).remove(0).1.unwrap();
+        assert_eq!((set.items[0].made.len(), set.items[1].state), (2, State::Wanted), "it waits for the crow");
+        let crow = &mut set.items[0];
+        (crow.state, crow.best) = (State::Accepted, crow.made.pop());
+        let w = Work { ticket: "T-1".into(), set, folder: dir.join("T-1"), cancel: Default::default() };
+        let set = go(&setup(p.clone()), vec![w]).remove(0).1.unwrap();
+        assert_eq!(set.items[1].made.len(), 2);
+        let edits = p.asked.lock().unwrap().iter().filter(|a| a.starts_with("edit: Make it dizzy. Keep")).count();
+        assert_eq!(edits, 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

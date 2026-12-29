@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::maker::{Ask, render_size};
 use super::picture::BACKDROP;
+use super::styles::Samples;
 
 /// First try plus two corrections, then you decide.
 pub const MAX_ROUNDS: u32 = 3;
@@ -27,6 +28,9 @@ const MAX_SIDE: u32 = 2048;
 pub struct AssetSet {
     /// The one look they share.
     pub style: String,
+    /// The looks you choose from, before anything else is made (`styles.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<Samples>,
     pub items: Vec<Asset>,
     /// The chat model can't read images, so nobody has looked at these yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -44,6 +48,10 @@ pub struct Asset {
     pub transparent: bool,
     /// What it shows.
     pub prompt: String,
+    /// The same thing as another image, in another state: made by changing
+    /// that one, because a new drawing is never quite the same crow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<BasedOn>,
     #[serde(default)]
     pub needed: Needed,
     /// In a plan: the proposed tickets that use it, counted from 0.
@@ -67,6 +75,18 @@ pub struct Asset {
     /// What each look said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<Look>,
+}
+
+/// The image a variant starts from.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct BasedOn {
+    pub path: String,
+    /// What is different, as an instruction: "Make the crow dizzy: ...".
+    pub change: String,
+    /// Its drawing, when an earlier ticket made it: a file name like
+    /// `Asset::best`. None = it is in the same set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// Does code wait for the image, or can a stand-in take its place?
@@ -185,6 +205,7 @@ impl Asset {
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             transparent,
             prompt: prompt.trim().to_string(),
+            based_on: None,
             needed: Needed::default(),
             used_by: vec![],
             state: State::Wanted,
@@ -223,14 +244,19 @@ impl Asset {
         Ask { prompt, width, height, seed: seed(&format!("{ticket}/{index}/{}/{n}", self.next_look())) }
     }
 
-    /// The same for an edit of the best version so far, if that is what's next.
-    pub fn edit(&self, ticket: &str, index: usize, n: u32) -> Option<(String, Ask)> {
-        let change = self.change.as_ref().filter(|c| c.how == How::Edit)?;
-        let source = self.best.clone()?;
+    /// The same for an edit, if that is what's next: of the best version so
+    /// far, or of `base`, the drawing a variant starts from.
+    pub fn edit(&self, base: Option<&str>, ticket: &str, index: usize, n: u32) -> Option<(String, Ask)> {
+        let (source, what) = match (&self.change, &self.best, &self.based_on) {
+            (Some(c), Some(best), _) if c.how == How::Edit => (best.as_str(), c.instruction.clone()),
+            (Some(c), _, Some(_)) => (base?, format!("Change it to show this: {}", c.instruction)),
+            (None, _, Some(b)) => (base?, b.change.clone()),
+            _ => return None,
+        };
         let backdrop = if self.transparent { " Keep the flat plain magenta background." } else { "" };
-        let prompt =
-            format!("{}. Keep everything else exactly the same.{backdrop}", change.instruction.trim_end_matches('.'));
-        Some((source, Ask { prompt, ..self.ask("", ticket, index, n) }))
+        let what = what.trim().trim_end_matches('.');
+        let prompt = format!("{what}. Keep everything else exactly the same.{backdrop}");
+        Some((source.to_string(), Ask { prompt, ..self.ask("", ticket, index, n) }))
     }
 
     /// Record a look. `best` is the candidate it picked.
@@ -294,6 +320,26 @@ impl Asset {
         self.state = State::Wanted;
     }
 
+    /// It was accepted alone, but doesn't belong with the others.
+    pub fn odd_one_out(&mut self, why: &str, description: &str) {
+        self.looks.push(Look {
+            number: self.next_look(),
+            verdict: Verdict::Redo,
+            saw: "Seen beside the others".into(),
+            defect: why.trim().to_string(),
+            image: self.best.clone(),
+        });
+        let new = if description.trim().is_empty() { &self.prompt } else { description.trim() };
+        self.change = Some(Change { how: How::Redo, defect: why.trim().to_string(), instruction: new.to_string() });
+        self.state = State::Wanted;
+    }
+
+    /// The image it starts from was changed, so it is made again from the new one.
+    fn start_over(&mut self) {
+        (self.state, self.round, self.best, self.change) = (State::Wanted, 0, None, None);
+        self.made.clear();
+    }
+
     fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
@@ -320,7 +366,26 @@ impl Asset {
 impl AssetSet {
     /// Anything left for a pass?
     pub fn wants(&self) -> bool {
-        self.items.iter().any(|a| a.state == State::Wanted)
+        self.items.iter().any(|a| self.ready(a))
+    }
+
+    /// Can a pass make it now? A variant waits until its base is decided.
+    pub fn ready(&self, a: &Asset) -> bool {
+        a.state == State::Wanted && self.base(a).is_none_or(|b| matches!(b.state, State::Accepted | State::Placeholder))
+    }
+
+    /// The image in this set that `a` is a variant of.
+    fn base(&self, a: &Asset) -> Option<&Asset> {
+        let on = a.based_on.as_ref()?;
+        self.items.iter().find(|b| b.path == on.path)
+    }
+
+    /// The drawing a variant starts from: a file name like `Asset::best`.
+    pub fn base_file(&self, a: &Asset) -> Option<String> {
+        match self.base(a) {
+            Some(b) => b.best.clone().filter(|_| b.state == State::Accepted),
+            None => a.based_on.as_ref()?.file.clone(),
+        }
     }
 
     /// Every image is decided, one way or the other.
@@ -334,9 +399,18 @@ impl AssetSet {
 
     /// Your answer to the card about images that are stuck or couldn't be made.
     pub fn answered(&mut self, label: &str, note: &str) {
+        // The same looks with other seeds: the last ones may have failed.
+        if label == TRY_AGAIN
+            && self.choosing().is_some()
+            && let Some(s) = &mut self.samples
+        {
+            s.round += 1;
+        }
         for a in self.items.iter_mut().filter(|a| matches!(a.state, State::Stuck | State::Wanted)) {
             match label {
                 TRY_AGAIN if a.state == State::Stuck => a.send_back(note),
+                // A variant may still wait for the image this is about.
+                USE_BEST if a.state == State::Wanted => {}
                 USE_BEST if a.best.is_some() => a.state = State::Accepted,
                 USE_BEST | USE_PLACEHOLDERS => a.state = State::Placeholder,
                 _ => {}
@@ -359,13 +433,32 @@ impl AssetSet {
                 a.send_back(&words.join(" "));
             }
         }
+        let changed: Vec<String> =
+            self.items.iter().filter(|a| a.state == State::Wanted).map(|a| a.path.clone()).collect();
+        for a in self.items.iter_mut().filter(|a| a.state == State::Accepted) {
+            if a.based_on.as_ref().is_some_and(|b| changed.contains(&b.path)) {
+                a.start_over();
+            }
+        }
     }
 
     /// The Images section of a ticket.
     pub fn render(&self) -> String {
-        let mut out = format!("Style: {}\n\n", self.style.trim());
+        let mut out = match self.choosing() {
+            Some(s) => {
+                let mut out =
+                    "You pick the style from pictures before anything else is drawn. The looks:\n\n".to_string();
+                s.options.iter().for_each(|o| out.push_str(&format!("- **{}**: {}\n", o.name, o.style)));
+                let shows: Vec<String> = s.shows.iter().map(|p| format!("`{p}`")).collect();
+                format!("{out}\nEach is shown with {}.\n\n", shows.join(" and "))
+            }
+            None => format!("Style: {}\n\n", self.style.trim()),
+        };
         for a in &self.items {
             out.push_str(&format!("- `{}` {}, {}. {}\n", a.path, a.size(), a.standing(), a.prompt.trim()));
+            if let Some(b) = &a.based_on {
+                out.push_str(&format!("  - Made from `{}`: {}\n", b.path, b.change.trim()));
+            }
             for l in &a.looks {
                 let why = if l.defect.is_empty() { &l.saw } else { &l.defect };
                 out.push_str(&format!("  - Look {}: {}. {}\n", l.number, l.said(), why.trim()));
@@ -408,13 +501,13 @@ pub(crate) mod tests {
         let mut a = asset("crow.png");
         a.judge(look(Verdict::Fix, "no beak"), Some("0-r1-0".into()), "Add a yellow beak".into());
         assert_eq!(a.state, State::Wanted);
-        let (source, ask) = a.edit("T-1", 0, 0).unwrap();
+        let (source, ask) = a.edit(None, "T-1", 0, 0).unwrap();
         assert_eq!(source, "0-r1-0");
         assert!(ask.prompt.starts_with("Add a yellow beak. Keep everything else"));
         // The fix made it worse: the reviewer still prefers the first.
         a.judge(look(Verdict::Redo, "a blob"), Some("0-r1-0".into()), "A black crow, side view".into());
         assert_eq!(a.best.as_deref(), Some("0-r1-0"));
-        assert!(a.edit("T-1", 0, 0).is_none());
+        assert!(a.edit(None, "T-1", 0, 0).is_none());
         assert!(a.ask("Flat", "T-1", 0, 0).prompt.starts_with("A black crow, side view. Flat. "));
         a.judge(look(Verdict::Fix, "still odd"), None, "Fix it".into());
         assert_eq!((a.state, a.best.as_deref()), (State::Stuck, Some("0-r1-0")));
@@ -433,7 +526,7 @@ pub(crate) mod tests {
         (with.state, with.best, with.round) = (State::Stuck, Some("0-r3-1".into()), 3);
         let mut without = asset("b.png");
         without.state = State::Stuck;
-        let set = AssetSet { style: "Flat".into(), items: vec![with, without], unseen: false };
+        let set = AssetSet { style: "Flat".into(), items: vec![with, without], ..Default::default() };
         let states = |label: &str| {
             let mut s = set.clone();
             s.answered(label, "make it blue");
@@ -464,6 +557,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_variant_waits_for_its_base_and_starts_from_it() {
+        let mut dizzy = asset("dizzy.png");
+        dizzy.based_on = Some(BasedOn { path: "crow.png".into(), change: "Make it dizzy".into(), file: None });
+        let mut set = AssetSet { items: vec![dizzy, asset("crow.png")], ..Default::default() };
+        let ready = |s: &AssetSet| (s.ready(&s.items[0]), s.wants());
+        assert_eq!(ready(&set), (false, true));
+        (set.items[1].state, set.items[1].best) = (State::Stuck, Some("1-r3-0".into()));
+        assert_eq!(ready(&set), (false, false), "your answer about the crow comes first");
+        set.answered(USE_BEST, "");
+        assert_eq!((set.items[0].state, ready(&set)), (State::Wanted, (true, true)));
+        let base = set.base_file(&set.items[0]);
+        let (source, ask) = set.items[0].edit(base.as_deref(), "T-1", 0, 0).unwrap();
+        assert_eq!(source, "1-r3-0");
+        assert!(ask.prompt.starts_with("Make it dizzy. Keep everything else"), "{}", ask.prompt);
+        // Drawn wrong: again from the crow, not from nothing.
+        set.items[0].judge(look(Verdict::Redo, "a penguin"), Some("0-r1-0".into()), "A crow with stars".into());
+        let (source, ask) = set.items[0].edit(base.as_deref(), "T-1", 0, 0).unwrap();
+        assert!(source == "1-r3-0" && ask.prompt.starts_with("Change it to show this: A crow with stars."));
+        // Another crow means another dizzy crow.
+        (set.items[0].state, set.items[0].round) = (State::Accepted, 2);
+        set.send_back(&[("crow.png".into(), "rounder".into())], "");
+        let d = &set.items[0];
+        assert_eq!((d.state, d.round, d.best.as_ref(), set.ready(d)), (State::Wanted, 0, None, false));
+    }
+
+    #[test]
     fn only_image_files_inside_the_project() {
         assert!(usable_path("public/art/crow.png") && usable_path("a.JPG"));
         for bad in ["", "../a.png", "/a.png", "C:/a.png", ".git/a.png", ".dibber/a.png", "a.svg", "a"] {
@@ -473,7 +592,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_ticket_round_trips() {
-        let set = AssetSet { style: "Flat".into(), items: vec![asset("a.png")], unseen: false };
+        let set = AssetSet { style: "Flat".into(), items: vec![asset("a.png")], ..Default::default() };
         let yaml = serde_yaml::to_string(&set).unwrap();
         assert!(!yaml.contains("looks") && !yaml.contains("state"), "nothing to say yet:\n{yaml}");
         assert_eq!(serde_yaml::from_str::<AssetSet>(&yaml).unwrap(), set);

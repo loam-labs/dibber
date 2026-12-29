@@ -771,8 +771,13 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
 
         // Made by a pass: the reviewer looks at them next.
         (InProgress, Outcome::Images(set)) => {
+            // Looks to choose from are yours to judge, not the reviewer's.
+            let card = set.choosing().map(|s| s.card());
             keep_images(t, *set);
-            move_to(t, Review)?;
+            match card {
+                Some(card) => escalate(t, Todo, card)?,
+                None => move_to(t, Review)?,
+            }
         }
         (InReview, Outcome::Images(set)) => {
             keep_images(t, *set);
@@ -1114,6 +1119,7 @@ fn resolve_escalation(
     let esc = t.meta.escalation.take();
     let picked = choice.and_then(|i| esc.as_ref().and_then(|e| e.options.get(i)).cloned());
     let label = picked.as_ref().map_or(no_choice.to_string(), |c| c.label.clone());
+    let mut looks_wanted = false;
     let mut block = format!("**Resolved by {by}:** {label}");
     if !note.trim().is_empty() {
         block.push_str(&format!("\n\n{}", note.trim()));
@@ -1125,13 +1131,18 @@ fn resolve_escalation(
     if t.meta.kind == Kind::Asset
         && let Some(mut set) = t.meta.assets.take()
     {
-        let answer = if picked.is_none() && set.stuck().next().is_some() { USE_BEST } else { label.as_str() };
-        set.answered(answer, note);
+        if set.answer_looks(picked.as_ref().map(|c| c.label.as_str()), note) {
+            looks_wanted = set.choosing().is_some();
+        } else {
+            let answer = if picked.is_none() && set.stuck().next().is_some() { USE_BEST } else { label.as_str() };
+            set.answered(answer, note);
+        }
         keep_images(t, set);
     }
     let resume = t.meta.resume_status.take();
     let to = picked.and_then(|c| c.resume).or(resume).unwrap_or(Status::Backlog);
-    move_to(t, to)
+    // Your words about the looks go to the chat model first, which writes new ones.
+    move_to(t, if looks_wanted { Status::Review } else { to })
 }
 
 /// Dibber closes an escalation of its own about a failed merge, because it now

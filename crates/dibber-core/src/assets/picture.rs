@@ -33,7 +33,7 @@ pub fn finish(raw: &[u8], width: u32, height: u32, transparent: bool) -> Result<
         return Err("it is blank".into());
     }
     let out = if transparent {
-        let cut = cut_out(&img)?;
+        let (cut, _) = cut_out(&img)?;
         let mut canvas = RgbaImage::new(width, height);
         let fitted = scale_down(cut, width, height);
         let (x, y) = ((width - fitted.width()) / 2, (height - fitted.height()) / 2);
@@ -45,8 +45,35 @@ pub fn finish(raw: &[u8], width: u32, height: u32, transparent: bool) -> Result<
     png(&out).map_err(|e| format!("{e:#}"))
 }
 
-/// The subject alone, cropped, with everything else transparent.
-fn cut_out(img: &RgbImage) -> Result<RgbaImage, String> {
+/// `finish` for a cut-out that was made by changing `base`: placed and scaled
+/// like it, so the subject doesn't jump or shrink when code swaps the two.
+pub fn finish_like(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let alone = || finish(raw, width, height, true);
+    let read = |b: &[u8]| image::load_from_memory(b).map(|i| i.to_rgb8());
+    let (Ok(img), Ok(base)) = (read(raw), read(base)) else { return alone() };
+    let ((cut, at), Ok((like, from))) = (cut_out(&img)?, cut_out(&base)) else { return alone() };
+    if img.dimensions() != base.dimensions() {
+        return alone();
+    }
+    let (w, h) = (width as f32, height as f32);
+    let (lw, lh) = (like.width() as f32, like.height() as f32);
+    let scale = (w / lw).min(h / lh);
+    let place =
+        |at: u32, from: u32, side: f32, like: f32| (side - like * scale) / 2.0 + (at as f32 - from as f32) * scale;
+    let (x, y) = (place(at.0, from.0, w, lw), place(at.1, from.1, h, lh));
+    let (cw, ch) = (cut.width() as f32 * scale, cut.height() as f32 * scale);
+    if x < -1.0 || y < -1.0 || x + cw > w + 1.0 || y + ch > h + 1.0 {
+        return alone(); // something was added around it that needs the room
+    }
+    let mut canvas = RgbaImage::new(width, height);
+    let fitted = scale_down(cut, (cw.round() as u32).max(1), (ch.round() as u32).max(1));
+    imageops::overlay(&mut canvas, &fitted, x.round() as i64, y.round() as i64);
+    png(&DynamicImage::ImageRgba8(canvas)).map_err(|e| format!("{e:#}"))
+}
+
+/// The subject alone, cropped, with everything else transparent, and where
+/// its corner was.
+fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
     let (w, h) = img.dimensions();
     let (wu, hu) = (w as usize, h as usize);
     let at = |x: usize, y: usize| y * wu + x;
@@ -120,7 +147,7 @@ fn cut_out(img: &RgbImage) -> Result<RgbaImage, String> {
     if x1 < x0 {
         return Err("there is nothing in it but background".into());
     }
-    Ok(imageops::crop_imm(&cut, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
+    Ok((imageops::crop_imm(&cut, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image(), (x0, y0)))
 }
 
 /// Scale to fit, weighing colours by how solid they are, so what is clear
@@ -290,6 +317,58 @@ fn on_grey(row: &[RgbaImage]) -> Result<Vec<u8>> {
     png(&DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(canvas).to_rgb8()))
 }
 
+/// Several finished images on one sheet, all the same height, numbered from 1.
+pub fn sheet(finished: &[Vec<u8>]) -> Result<Vec<u8>> {
+    const CELL: u32 = 300;
+    const PER_ROW: u32 = 4;
+    let n = finished.len() as u32;
+    let rows = n.div_ceil(PER_ROW).max(1);
+    let mut canvas = RgbaImage::from_pixel(n.clamp(1, PER_ROW) * CELL, rows * CELL, Rgba([128, 128, 128, 255]));
+    for (i, bytes) in (0u32..).zip(finished) {
+        let img = image::load_from_memory(bytes)?.resize(CELL - 24, CELL - 48, FilterType::Lanczos3).to_rgba8();
+        let (x, y) = (i % PER_ROW * CELL, i / PER_ROW * CELL);
+        imageops::overlay(&mut canvas, &img, i64::from(x + (CELL - img.width()) / 2), i64::from(y + 40));
+        write_number(&mut canvas, i + 1, x + 12, y + 8);
+    }
+    png(&DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(canvas).to_rgb8()))
+}
+
+/// White digits on black. Each digit is 3x5 dots, one row per three bits.
+fn write_number(canvas: &mut RgbaImage, number: u32, x: u32, y: u32) {
+    const DOT: u32 = 4;
+    const DIGITS: [u16; 10] =
+        [0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71111, 0o75757, 0o75717];
+    let digits: Vec<usize> = number.to_string().bytes().map(|b| usize::from(b - b'0')).collect();
+    let on = |dx: u32, dy: u32| {
+        // One dot of black around every digit.
+        let (col, row) = (dx / DOT, dy / DOT);
+        let (digit, col) = (digits.get((col / 4) as usize), col % 4);
+        (1..=5).contains(&row) && col > 0 && digit.is_some_and(|d| DIGITS[*d] >> (3 * (5 - row) + (3 - col)) & 1 == 1)
+    };
+    for dy in 0..7 * DOT {
+        for dx in 0..(4 * digits.len() as u32 + 1) * DOT {
+            let shade = if on(dx, dy) { 255 } else { 0 };
+            canvas.put_pixel(x + dx, y + dy, Rgba([shade, shade, shade, 255]));
+        }
+    }
+}
+
+/// The main colours of some finished images, as `#rrggbb`, most used first.
+pub fn palette(finished: &[Vec<u8>]) -> Vec<String> {
+    let mut found: std::collections::BTreeMap<[u8; 3], [u64; 4]> = Default::default();
+    for img in finished.iter().filter_map(|b| image::load_from_memory(b).ok()) {
+        // Every image counts the same, whatever its size.
+        for p in img.thumbnail(96, 96).to_rgba8().pixels().filter(|p| p.0[3] > 200) {
+            let sum = found.entry([p.0[0] / 48, p.0[1] / 48, p.0[2] / 48]).or_default();
+            (0..3).for_each(|i| sum[i] += u64::from(p.0[i]));
+            sum[3] += 1;
+        }
+    }
+    let mut all: Vec<[u64; 4]> = found.into_values().collect();
+    all.sort_by_key(|s| std::cmp::Reverse(s[3]));
+    all.iter().take(6).map(|[r, g, b, n]| format!("#{:02x}{:02x}{:02x}", r / n, g / n, b / n)).collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -320,6 +399,45 @@ pub(crate) mod tests {
         assert_eq!(img.get_pixel(32, 5).0, [250, 250, 250, 255], "the subject fills the size");
         let pink = img.pixels().filter(|p| p.0[3] > 20 && p.0[0] > p.0[1].saturating_add(40)).count();
         assert_eq!(pink, 0);
+    }
+
+    #[test]
+    fn a_variant_keeps_the_place_and_size_of_its_base() {
+        let art = |extra: Option<(u32, u32)>| {
+            let img = RgbImage::from_fn(256, 256, |x, y| {
+                let body = (60..200).contains(&x) && (100..170).contains(&y);
+                let more = extra.is_some_and(|(top, end)| (180..200).contains(&x) && (top..end).contains(&y));
+                if body || more { Rgb([20, 60, 20]) } else { Rgb([255, 0, 255]) }
+            });
+            png(&DynamicImage::ImageRgb8(img)).unwrap()
+        };
+        let solid = |b: Vec<u8>| {
+            let img = image::load_from_memory(&b).unwrap().to_rgba8();
+            let row = |y: u32| (0..70).filter(|x| img.get_pixel(*x, y).0[3] > 128).count();
+            (row(35), row(12))
+        };
+        let base = art(None);
+        assert_eq!(solid(finish(&base, 70, 70, true).unwrap()), (70, 0));
+        let (body, hat) = solid(finish_like(&art(Some((80, 100))), &base, 70, 70).unwrap());
+        assert!(body == 70 && hat > 5, "the hat fits above the same body: {body} {hat}");
+        // A pole too tall for the picture: then all of it shows, smaller.
+        assert!(solid(finish_like(&art(Some((10, 100))), &base, 70, 70).unwrap()).0 < 70);
+    }
+
+    #[test]
+    fn a_sheet_numbers_its_images() {
+        let one = placeholder(64, 64, true).unwrap();
+        let img = image::load_from_memory(&sheet(&vec![one; 5]).unwrap()).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (1200, 600));
+        // A 1 has no dot at its top left, a 5 has.
+        assert_eq!((img.get_pixel(18, 14).0[0], img.get_pixel(18, 314).0[0]), (0, 255));
+    }
+
+    #[test]
+    fn a_palette_lists_the_most_used_colours_first() {
+        let img = RgbImage::from_fn(90, 90, |x, _| if x < 60 { Rgb([200, 20, 20]) } else { Rgb([10, 10, 100]) });
+        let colours = palette(&[png(&DynamicImage::ImageRgb8(img)).unwrap()]);
+        assert_eq!(colours[..2], ["#c81414", "#0a0a64"]);
     }
 
     #[test]

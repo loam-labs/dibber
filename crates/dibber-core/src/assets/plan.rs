@@ -5,7 +5,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::ledger::{Asset, AssetSet, Needed};
+use super::ledger::{Asset, AssetSet, BasedOn, Needed};
 use crate::llm::{ChatResponse, Msg, ToolSpec};
 use crate::workflow::{Outcome, SpecProposal};
 
@@ -35,6 +35,10 @@ struct Planned {
     needed: Needed,
     #[serde(default)]
     used_by: Vec<usize>,
+    #[serde(default)]
+    based_on: String,
+    #[serde(default)]
+    change: String,
 }
 
 fn tool() -> ToolSpec {
@@ -56,7 +60,9 @@ fn tool() -> ToolSpec {
                         "transparent": { "type": "boolean" },
                         "needed": { "type": "string", "enum": ["before_code", "placeholder_ok"] },
                         "used_by": { "type": "array", "items": { "type": "integer" } },
-                        "prompt": { "type": "string" }
+                        "prompt": { "type": "string" },
+                        "based_on": { "type": "string", "description": "Only for a variant: the path of the image it is a changed version of" },
+                        "change": { "type": "string", "description": "Only for a variant: what is different, as an instruction" }
                     }
                 } }
             }
@@ -113,9 +119,33 @@ fn read(arguments: &str, tickets: usize) -> Result<AssetSet, String> {
         }
         asset.needed = p.needed;
         asset.used_by = p.used_by.into_iter().filter(|i| *i < tickets).collect();
+        let (path, change) = (p.based_on.trim().trim_start_matches('/'), p.change.trim());
+        if !path.is_empty() && path != asset.path {
+            if change.is_empty() {
+                return Err(format!("`{}` is based on `{path}`, so say in `change` what is different", asset.path));
+            }
+            asset.based_on = Some(BasedOn { path: path.to_string(), change: change.to_string(), file: None });
+        }
         items.push(asset);
     }
-    Ok(AssetSet { style: plan.style.trim().to_string(), items, unseen: false })
+    settle_variants(&mut items);
+    Ok(AssetSet { style: plan.style.trim().to_string(), items, ..Default::default() })
+}
+
+/// A variant and its base are made by the same ticket, and nothing is a
+/// variant of a variant: each edit moves a little further from the original.
+fn settle_variants(items: &mut [Asset]) {
+    let on: Vec<Option<String>> = items.iter().map(|a| a.based_on.as_ref().map(|b| b.path.clone())).collect();
+    let find = |path: &str, items: &[Asset]| items.iter().position(|a| a.path == path);
+    for i in 0..items.len() {
+        let Some(first) = &on[i] else { continue };
+        let Some(b) = find(first, items) else { continue }; // an image from before
+        if on[b].is_some() {
+            items[i].based_on = None;
+        } else if [items[i].needed, items[b].needed].contains(&Needed::BeforeCode) {
+            (items[i].needed, items[b].needed) = (Needed::BeforeCode, Needed::BeforeCode);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -157,6 +187,23 @@ mod tests {
         assert_eq!(set.items.len(), 1, "listed twice");
         let a = &set.items[0];
         assert_eq!((a.path.as_str(), a.width, a.used_by.clone()), ("art/crow.png", 2048, vec![0]));
+    }
+
+    #[test]
+    fn variants_stay_with_the_image_they_start_from() {
+        let plan = |change: &str| {
+            let mut dizzy = image("dizzy.png");
+            (dizzy["based_on"], dizzy["change"]) = (json!("/crow.png"), json!(change));
+            let (mut crow, mut dizzier) = (image("crow.png"), image("dizzier.png"));
+            crow["needed"] = json!("placeholder_ok");
+            (dizzier["based_on"], dizzier["change"]) = (json!("dizzy.png"), json!("More stars"));
+            read(&json!({ "style": "Flat", "images": [dizzy, crow, dizzier] }).to_string(), 1)
+        };
+        assert!(plan("").unwrap_err().contains("say in `change`"));
+        let set = plan("Add stars").unwrap();
+        assert_eq!(set.items[0].based_on.as_ref().unwrap().path, "crow.png");
+        assert_eq!(set.items[1].needed, Needed::BeforeCode, "one ticket makes both");
+        assert_eq!(set.items[2].based_on, None, "no variants of variants");
     }
 
     #[test]

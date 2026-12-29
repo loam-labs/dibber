@@ -18,6 +18,17 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Dibber looks at each image it made. A chat model that reads images accepts
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
+- You pick the look of a project's images from pictures. Right after you
+  approve the spec, Dibber draws the main image in a few looks and asks which
+  one all images should have. Say what to change and it draws others. Nothing
+  else is drawn until you pick.
+- The look you pick is saved in the project as an art guide, the Agent Skill
+  `art-style`. Later images follow it, and you can edit it.
+- The same character in another state is made by changing its first image, so
+  a dizzy crow stays the same crow. This works with Unsloth Studio and with
+  servers that have the OpenAI image edits route.
+- Dibber looks at a project's images side by side and has one that doesn't
+  match the others drawn again.
 - When a reviewer approves a change, Dibber looks again at the images on its
   screenshots. One with stray letters or a wrong subject goes back for a
   correction, and the change still merges.

@@ -380,13 +380,17 @@ your requests and bugs. The setup card can draft the file from your README.
   `gh auth login`. With `merge = "auto"` Dibber switches to PRs by itself.
   Screenshots go into the PR description.
 - **Images.** With an image model picked, each spec lists the images it needs,
-  and approving the spec approves them. Dibber unloads the chat model, makes
+  and approving the spec approves them. In a project without images yet, Dibber
+  first draws the main one in a few looks and asks you to pick. Your pick is
+  saved in `.agents/skills/art-style/SKILL.md`. Edit its Style section to change
+  the images that come next. Dibber unloads the chat model, makes
   every image that is ready, loads the chat model again and looks at the
   results. Code that only needs an image's size starts with a placeholder.
   Rejected versions stay in `.dibber/assets/`, which git ignores. Replace
-  `asset_planner.md`, `asset_reviewer.md` or `asset_in_place.md` in
-  `.dibber/roles/` to change how images are planned, judged alone and judged on
-  the page.
+  `asset_planner.md`, `asset_styles.md`, `asset_reviewer.md`, `asset_set.md` or
+  `asset_in_place.md` in `.dibber/roles/` to change how images are planned, how
+  looks are written, and how images are judged alone, side by side and on the
+  page.
 - **Ceremonies.** In the **Ceremonies** panel, turn on the *dreamer*, which
   proposes new work for the Backlog, or the *retro*, which looks back every 10
   finished tickets and proposes process changes. Both are off by default, so
