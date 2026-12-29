@@ -134,9 +134,9 @@ fn images_are_planned_made_in_a_pass_and_used() {
                     "images": [image("art/crow.png", "before_code", 0), image("art/title.png", "placeholder_ok", 1)] }),
         ),
         looks(["Ink", "Paper"]),
-        looks(["Wool", "Clay"]), // you didn't like the first ones
     ];
-    script.extend(code("a.txt"));
+    script.extend(code("a.txt")); // the title screen, while you look at the card
+    script.push(looks(["Wool", "Clay"])); // you didn't like the first ones
     script.extend(code("b.txt"));
     script.push(verdict(2, "accept", "")); // the title, after its code merged
     script.push(belongs());
@@ -155,12 +155,13 @@ fn images_are_planned_made_in_a_pass_and_used() {
     let labels: Vec<&str> = card.options.iter().map(|o| o.label.as_str()).collect();
     assert_eq!(labels, ["Ink", "Paper", OTHER_LOOKS]);
     assert_eq!(made(&p, "make"), 2, "one crow per look");
+    w.wait("T-002", Status::MergeReview); // code that needs no crow goes on
     w.human("T-003", HumanAction::ResolveEscalation { choice: Some(2), note: "Softer".into() });
     let t = w.wait_until("T-003", "other looks", |t| {
         t.meta.escalation.as_ref().is_some_and(|e| e.options[0].label == "Wool")
     });
     assert!(set(&t).choosing().is_some());
-    assert!(format!("{:?}", model.seen.lock().unwrap()[3]).contains("What they said: Softer"));
+    assert!(format!("{:?}", model.seen.lock().unwrap()[6]).contains("What they said: Softer"));
     w.human("T-003", HumanAction::ResolveEscalation { choice: Some(1), note: String::new() });
 
     // Code that needs the crow waits for it; the title art waits for its code.

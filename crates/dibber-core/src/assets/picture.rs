@@ -435,7 +435,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_palette_lists_the_most_used_colours_first() {
-        let img = RgbImage::from_fn(90, 90, |x, _| if x < 60 { Rgb([200, 20, 20]) } else { Rgb([10, 10, 100]) });
+        let img = RgbImage::from_fn(96, 96, |x, _| if x < 64 { Rgb([200, 20, 20]) } else { Rgb([10, 10, 100]) });
         let colours = palette(&[png(&DynamicImage::ImageRgb8(img)).unwrap()]);
         assert_eq!(colours[..2], ["#c81414", "#0a0a64"]);
     }
