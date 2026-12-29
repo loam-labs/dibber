@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::autonomy::Autonomy;
 use crate::llm::discover::FoundModel;
-use crate::llm::{ModelError, ModelErrorKind};
+use crate::llm::residency::on_this_machine;
+use crate::llm::{ModelError, ModelErrorKind, ModelServer};
 use crate::tdd::TddConfig;
 
 /// What the human sees while no model is set up.
@@ -58,6 +59,25 @@ pub struct GlobalConfig {
     pub updates: UpdateConfig,
     /// Light, dark, or follow the OS (`[appearance]`).
     pub appearance: AppearanceConfig,
+    /// The model that makes images (`[assets]`).
+    pub assets: AssetsConfig,
+}
+
+/// Who makes the images a project needs (`[assets]` in `~/.dibber/config.toml`).
+/// Without an image model nothing changes: agents work without generated art.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct AssetsConfig {
+    /// The provider that serves the image model (a name in `[providers]`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_provider: String,
+    /// The image model, as that server names it. Empty = none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_model: String,
+    /// Take turns: unload the chat model, make every image that is ready, then
+    /// bring the chat model back. Unset = when both run on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<bool>,
 }
 
 /// How the window looks (`[appearance]` in `~/.dibber/config.toml`).
@@ -265,6 +285,7 @@ impl Default for GlobalConfig {
             notify: NotifyConfig::default(),
             updates: UpdateConfig::default(),
             appearance: AppearanceConfig::default(),
+            assets: AssetsConfig::default(),
         }
     }
 }
@@ -288,6 +309,8 @@ pub struct ResolvedModel {
     pub extra_body: BTreeMap<String, serde_json::Value>,
     /// The provider's `max_concurrent`.
     pub max_concurrent: Option<u32>,
+    /// It takes turns with the image model on one graphics card (`llm::gpu`).
+    pub shares_gpu: bool,
 }
 
 /// One config value as the JSON the request body carries. Dates go as
@@ -448,7 +471,61 @@ impl GlobalConfig {
             max_tokens: m.max_tokens,
             extra_body: m.extra_body.iter().map(|(k, v)| (k.clone(), json_of(v))).collect(),
             max_concurrent: p.max_concurrent,
+            shares_gpu: self.batches_assets() && on_this_machine(&p.base_url),
         })
+    }
+
+    /// The server and model that make images, or None when none is picked.
+    pub fn image_server(&self) -> Result<Option<ModelServer>> {
+        let a = &self.assets;
+        if a.image_model.trim().is_empty() {
+            return Ok(None);
+        }
+        let p = self
+            .providers
+            .get(&a.image_provider)
+            .with_context(|| format!("[assets] uses unknown provider '{}'", a.image_provider))?;
+        Ok(Some(ModelServer {
+            name: a.image_model.clone(),
+            model: a.image_model.clone(),
+            base_url: p.base_url.trim_end_matches('/').to_string(),
+            api_key: self.provider_key(&a.image_provider)?,
+            api_key_env: p.api_key_env.clone(),
+        }))
+    }
+
+    /// Do images and chat take turns? What the config says, else yes when
+    /// the image model and any chat model run on this machine.
+    pub fn batches_assets(&self) -> bool {
+        let a = &self.assets;
+        let Some(p) = self.providers.get(&a.image_provider).filter(|_| !a.image_model.trim().is_empty()) else {
+            return false;
+        };
+        a.batch.unwrap_or_else(|| on_this_machine(&p.base_url) && !self.local_chat_models().is_empty())
+    }
+
+    /// The chat models on this machine that a tier or role uses: what an asset
+    /// pass unloads first.
+    pub fn local_chat_models(&self) -> Vec<ModelServer> {
+        let used = self.tiers.values().map(String::as_str).chain(self.roles.values().filter_map(|c| c.model_name()));
+        let used: std::collections::BTreeSet<&str> = used.collect();
+        let mut found: Vec<ModelServer> = vec![];
+        for name in used {
+            let Some(m) = self.models.get(name) else { continue };
+            let Some(p) = self.providers.get(&m.provider) else { continue };
+            let base_url = p.base_url.trim_end_matches('/').to_string();
+            if found.iter().any(|f| f.base_url == base_url && f.model == m.model) || !on_this_machine(&base_url) {
+                continue;
+            }
+            found.push(ModelServer {
+                name: name.to_string(),
+                model: m.model.clone(),
+                base_url,
+                api_key: self.provider_key(&m.provider).ok().flatten(),
+                api_key_env: p.api_key_env.clone(),
+            });
+        }
+        found
     }
 
     /// A provider's API key: `Ok(None)` when it needs none, an error when its
