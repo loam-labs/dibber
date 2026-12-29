@@ -84,7 +84,11 @@ impl ImageServer {
     fn post(&self, path: &str, body: Value) -> Result<Value, MakeError> {
         let url = format!("{}{path}", self.host);
         match call(&url, self.server.api_key.as_deref(), Some(body), MAKE_TIMEOUT) {
-            Err(e) => Err(MakeError::Down(format!("The image server didn't answer: {e}"))),
+            Err(e) => {
+                // The error names the whole address, sometimes twice.
+                let why = e.to_string().replace(&format!("{url}: "), "");
+                Err(MakeError::Down(format!("The image server at {} didn't answer: {why}", self.host)))
+            }
             Ok((200..=299, v)) => Ok(v),
             Ok((code, v)) => Err(classify(code, &v, &self.server)),
         }
