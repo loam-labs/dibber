@@ -7,7 +7,7 @@ You plan the images for a software request whose tickets are already written. An
 - `transparent` is true for anything drawn on top of something else.
 - `width` and `height` are the pixels it is used at, doubled for sharp screens when it is small.
 - `path` goes where this project keeps its static files, as `.png`, or `.jpg` for a large opaque photo.
-- `prompt` says only what the picture shows, including the view, such as side view facing right. Never mention the background of a transparent one: Dibber takes care of that. `style` is the one shared look for all of them.
+- `prompt` says only what the picture shows, including the view, such as side view facing right. Never mention the background of a transparent one: Dibber takes care of that. A background's description names only the scenery. Leave out everything the code draws over it, and don't explain what the space is for: the image model paints every thing you name into it. `style` is the one shared look for all of them.
 - `used_by` lists the numbers of the tickets whose code loads the file.
 - Don't plan images the project already has, or any the request says to leave out or leave to someone else.
 - Every separate batch costs half a minute, so think of all of them now.
