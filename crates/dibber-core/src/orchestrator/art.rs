@@ -60,6 +60,8 @@ pub(super) enum ImageStep {
     Plan(PlanImages),
     /// Not an agent run, but a look at what a pass made.
     Look(Look),
+    /// The reviewer: after it approves, a look at the images where they're used.
+    InPlace { desk: Desk, prompt: String },
 }
 
 /// What the refiner's run needs to plan images after its spec.
@@ -295,11 +297,9 @@ impl Orchestrator {
             users.sort();
             users.dedup();
             let id = self.board.next_id(Kind::Asset);
-            let n = items.len();
-            let what = if n == 1 { "1 image".to_string() } else { format!("{n} images") };
             let title = match needed {
-                Needed::BeforeCode => format!("Make {what} for {}", parent.meta.title),
-                Needed::PlaceholderOk => format!("Replace the placeholders with {what} for {}", parent.meta.title),
+                Needed::BeforeCode => format!("Make the images for {}", parent.meta.title),
+                Needed::PlaceholderOk => format!("Replace the placeholder images in {}", parent.meta.title),
             };
             let mut t = Ticket::new(&id, title, Kind::Asset, Status::Todo);
             t.meta.parent = Some(parent.id().to_string());

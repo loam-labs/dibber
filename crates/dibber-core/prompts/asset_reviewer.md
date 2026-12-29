@@ -18,4 +18,4 @@ Letters nobody asked for are always a defect, however good the rest is.
 
 Look for: the wrong subject or the wrong number of them, a missing or extra part, parts cut off, leftover background, stray text, a style that doesn't match, and anything unreadable at the size it is used. When an earlier defect is named, check first that it is gone and that nothing else broke.
 
-Sending an image back costs time, so do it for a defect you can name, not for taste.
+Sending an image back costs time, so do it for a defect a user would notice, not for taste. Soft shading, a slight gradient or a slightly different shade of a colour is no defect.

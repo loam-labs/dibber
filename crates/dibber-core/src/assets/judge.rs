@@ -189,6 +189,67 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     Ok(())
 }
 
+/// One generated image as a user sees it.
+#[derive(Deserialize)]
+struct Placed {
+    path: String,
+    #[serde(default)]
+    seen: bool,
+    #[serde(default)]
+    letters: String,
+    #[serde(default)]
+    problem: String,
+    #[serde(default)]
+    change: String,
+}
+
+/// A second look, where the images are used: `shots` are the screenshots of a
+/// change that was just approved. It is a question of its own because agents
+/// with a ticket on their mind looked straight past a stamped image. Returns
+/// path, problem and change for each image that should go back.
+pub fn in_place(
+    images: &[&Asset],
+    shots: Vec<Vec<u8>>,
+    prompt: &str,
+    ask: &mut AskModel,
+) -> Result<Vec<(String, String, String)>, Box<Outcome>> {
+    let text = |description: &str| json!({ "type": "string", "description": description });
+    let tool = ToolSpec {
+        name: "check_pictures".into(),
+        description: "What each picture looks like where it is used.".into(),
+        parameters: json!({
+            "type": "object",
+            "required": ["pictures"],
+            "properties": { "pictures": { "type": "array", "items": {
+                "type": "object",
+                "required": ["path", "seen", "letters", "problem", "change"],
+                "properties": {
+                    "path": text("The file, as listed"),
+                    "seen": { "type": "boolean" },
+                    "letters": text("Letters drawn on the picture itself, or none"),
+                    "problem": text("What a user would find wrong with it, or none"),
+                    "change": text("The one change that fixes it, or empty")
+                }
+            } } }
+        }),
+    };
+    let list: String = images.iter().map(|a| format!("- `{}`: {}\n", a.path, a.prompt.trim())).collect();
+    let user = Msg::UserImages { text: format!("The pictures:\n{list}"), images: shots };
+    let reply = ask(&[Msg::System(prompt.to_string()), user], &[tool])?;
+    let args = reply.tool_calls.first().and_then(|c| serde_json::from_str::<serde_json::Value>(&c.arguments).ok());
+    let placed: Vec<Placed> = args.and_then(|v| serde_json::from_value(v["pictures"].clone()).ok()).unwrap_or_default();
+    Ok(placed
+        .into_iter()
+        .filter(|p| p.seen && images.iter().any(|a| a.path == p.path))
+        .filter(|p| !is_none(&p.problem))
+        .map(|p| {
+            let letters = if is_none(&p.letters) { String::new() } else { format!(". Letters on it: {}", p.letters) };
+            let change = if is_none(&p.change) { p.problem.clone() } else { p.change };
+            (p.path, format!("{}{letters}", p.problem.trim().trim_end_matches('.')), change)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::ledger::How;
@@ -294,6 +355,26 @@ mod tests {
         assert_eq!(run(&mut set, true, vec![with("None.", "accept")]).len(), 1);
     }
 
+    #[test]
+    fn a_look_in_place_sends_back_only_what_is_seen_and_wrong() {
+        let all = ["crow.png", "sign.png", "far.png"].map(asset);
+        let one = |path: &str, seen: bool, letters: &str, problem: &str| json!({ "path": path, "seen": seen, "letters": letters, "problem": problem, "change": "Remove it" });
+        let reply = S::call(
+            "check_pictures",
+            json!({ "pictures": [
+                one("crow.png", true, "SAMPLE", "a stamp across it"),
+                one("sign.png", true, "OPEN", "none"),
+                one("far.png", false, "", "blurry"),
+                one("made-up.png", true, "", "odd")
+            ] }),
+        );
+        let mut replies = vec![reply].into_iter();
+        let mut ask = |_: &[Msg], _: &[ToolSpec]| Ok(replies.next().unwrap());
+        let back = in_place(&all.iter().collect::<Vec<_>>(), vec![], "look", &mut ask).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].1, "a stamp across it. Letters on it: SAMPLE");
+    }
+
     /// Look again at images a real run made, five times each, with the chat
     /// model in your own config. `DIBBER_TEST_LOOK` is an asset ticket's file
     /// and the look to repeat: `<ticket.md>|1`. Its images are read from
@@ -322,6 +403,26 @@ mod tests {
             let mut ask = |m: &[Msg], t: &[ToolSpec]| Ok(llm.chat(m, t, &mut |_| {}).unwrap());
             judge(&mut set.clone(), &folder, prompt, llm.vision(), &mut ask, &mut |s| print!("{s}")).unwrap();
             println!();
+        }
+    }
+
+    /// The look in place, five times: `<repo>|<screenshot.png>[,<more>]`.
+    #[test]
+    #[ignore = "needs a real chat model, a repo with merged images and screenshots of it"]
+    fn live_in_place() {
+        use crate::llm::Provider;
+        let picked = std::env::var("DIBBER_TEST_PLACE").expect("DIBBER_TEST_PLACE");
+        let (repo, shots) = picked.split_once('|').expect("repo|screenshots");
+        let board = crate::board::Board::load(Path::new(repo)).unwrap();
+        let sets: Vec<AssetSet> = board.all().filter_map(|t| t.meta.assets.clone()).collect();
+        let all: Vec<&Asset> = sets.iter().flat_map(|s| &s.items).filter(|a| a.state == State::Accepted).collect();
+        let shots: Vec<Vec<u8>> = shots.split(',').map(|f| std::fs::read(f).unwrap()).collect();
+        let g = crate::config::GlobalConfig::load_or_init().unwrap();
+        let llm = crate::llm::openai::OpenAiCompat::new(g.resolve_tier("local", None).unwrap());
+        let prompt = include_str!("../../prompts/asset_in_place.md");
+        for _ in 0..5 {
+            let mut ask = |m: &[Msg], t: &[ToolSpec]| Ok(llm.chat(m, t, &mut |_| {}).unwrap());
+            println!("back: {:?}", in_place(&all, shots.clone(), prompt, &mut ask).unwrap());
         }
     }
 }

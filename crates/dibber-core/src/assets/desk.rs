@@ -55,6 +55,35 @@ impl Desk {
     }
 }
 
+impl Desk {
+    /// The merged images that can still be corrected.
+    pub fn correctable(&self) -> impl Iterator<Item = &Asset> {
+        let open = |a: &Asset| a.state == State::Accepted && a.round < MAX_ROUNDS;
+        self.known.values().filter(move |(_, a, merged)| *merged && open(a)).map(|(_, a, _)| a)
+    }
+
+    /// Ask for a correction of a merged image. Err says why it can't be.
+    pub fn send_back(&self, path: &str, problem: &str, change: &str, new_prompt: Option<&str>) -> Result<()> {
+        let Some((ticket, asset, merged)) = self.known.get(path) else {
+            bail!("`{path}` isn't an image Dibber made, so it can't be sent back.");
+        };
+        if !merged {
+            bail!(
+                "`{path}` is still a placeholder. {ticket} makes the real one later, so there's nothing to correct yet."
+            );
+        }
+        if asset.state != State::Accepted {
+            bail!("The product manager chose to keep the placeholder at `{path}`.");
+        }
+        if asset.round >= MAX_ROUNDS {
+            bail!("`{path}` was corrected {MAX_ROUNDS} times already. Say what's wrong in your notes instead.");
+        }
+        let mut asset = asset.clone();
+        asset.fix(problem, change, new_prompt);
+        self.note(Asked { asset, from: Some(ticket.clone()) })
+    }
+}
+
 fn path_arg(args: &Value) -> Result<String> {
     Ok(arg_str(args, "path")?.trim().trim_start_matches("./").replace('\\', "/"))
 }
@@ -126,27 +155,8 @@ impl Tool for SendBackAsset {
     }
     fn run(&self, args: Value, _: &ToolCtx) -> Result<ToolResult> {
         let path = path_arg(&args)?;
-        let Some((ticket, asset, merged)) = self.0.known.get(&path) else {
-            bail!("`{path}` isn't an image Dibber made, so it can't be sent back.");
-        };
-        if !merged {
-            bail!(
-                "`{path}` is still a placeholder. {ticket} makes the real one later, so there's nothing to correct yet."
-            );
-        }
-        if asset.state != State::Accepted {
-            bail!("The product manager chose to keep the placeholder at `{path}`.");
-        }
-        if asset.round >= MAX_ROUNDS {
-            bail!("`{path}` was corrected {MAX_ROUNDS} times already. Say what's wrong in your notes instead.");
-        }
-        let mut asset = asset.clone();
-        asset.fix(
-            &arg_str(&args, "problem")?,
-            &arg_str(&args, "change")?,
-            args.get("new_prompt").and_then(Value::as_str),
-        );
-        self.0.note(Asked { asset, from: Some(ticket.clone()) })?;
+        let new_prompt = args.get("new_prompt").and_then(Value::as_str);
+        self.0.send_back(&path, &arg_str(&args, "problem")?, &arg_str(&args, "change")?, new_prompt)?;
         Ok(ToolResult::Output(format!("`{path}` will be corrected after this ticket. Carry on with it as it is.")))
     }
 }

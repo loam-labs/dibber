@@ -224,12 +224,17 @@ impl Orchestrator {
         let skeleton = (role == Role::Refiner)
             .then(|| roles::open_skeleton(self.board.all()).map(roles::skeleton_summary))
             .flatten();
+        let mut step = (role == Role::Refiner).then(|| self.image_planning(t)).flatten().map(ImageStep::Plan);
         let mut spec = roles::build_with_skeleton(role, &repo, project, skeleton.as_deref())?;
         if let Some(desk) = code_role.then(|| self.desk(t.id())).flatten() {
             if role == Role::Coder {
                 spec.toolbox = spec.toolbox.with(RequestAsset(desk.clone()));
             }
-            if desk.known.values().any(|(_, _, merged)| *merged) {
+            if desk.correctable().next().is_some() {
+                if role == Role::Reviewer {
+                    let prompt = roles::load_prompt("asset_in_place", &repo)?;
+                    step = Some(ImageStep::InPlace { desk: desk.clone(), prompt });
+                }
                 spec.toolbox = spec.toolbox.with(SendBackAsset(desk));
             }
         }
@@ -253,7 +258,7 @@ impl Orchestrator {
             ctx,
             max_turns: project.turns_for(role),
             transcript: self.transcript_path(t.id(), role),
-            images: (role == Role::Refiner).then(|| self.image_planning(t)).flatten().map(ImageStep::Plan),
+            images: step,
         })
     }
 
@@ -523,6 +528,7 @@ impl Job {
                     self.max_turns,
                     &mut on_event,
                 );
+                self.look_in_place(&outcome, &mut on_event);
                 self.plan_images(outcome, &mut on_event)
             }
             Err(e) => Outcome::Failed { error: format!("The project's services didn't start: {e:#}") },
@@ -590,6 +596,32 @@ impl Job {
             },
         }
         outcome
+    }
+
+    /// The reviewer approved: look once more at the generated images on its
+    /// screenshots, and send back what doesn't work there. Never holds up the
+    /// ticket: the correction comes after it.
+    fn look_in_place(&self, outcome: &Outcome, on_event: &mut dyn FnMut(AgentEvent)) {
+        let (Some(ImageStep::InPlace { desk, prompt }), Outcome::Approve { .. }) = (&self.images, outcome) else {
+            return;
+        };
+        let asked = desk.asked().unwrap_or_default();
+        let images: Vec<_> = desk.correctable().filter(|a| !asked.iter().any(|x| x.asset.path == a.path)).collect();
+        let shots: Vec<Vec<u8>> =
+            self.input.images.iter().filter(|(name, _)| !name.ends_with("(before)")).map(|(_, b)| b.clone()).collect();
+        if images.is_empty() || shots.is_empty() || !self.provider.vision() {
+            return;
+        }
+        on_event(AgentEvent::Text { text: "\nLooking at the generated images on the screenshots...\n".into() });
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
+        let back = assets::judge::in_place(&images, shots, prompt, &mut ask).unwrap_or_default();
+        for (path, problem, change) in back {
+            let text = match desk.send_back(&path, &problem, &change, None) {
+                Ok(()) => format!("`{path}` goes back: {problem}\n"),
+                Err(e) => format!("{e:#}\n"),
+            };
+            on_event(AgentEvent::Text { text });
+        }
     }
 
     fn look_at_images(&mut self, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
