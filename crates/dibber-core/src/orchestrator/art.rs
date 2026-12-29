@@ -18,6 +18,13 @@ use crate::assets::swap::{AssetSetup, Swap};
 /// How long to leave the chat model to another program that took it back.
 const CHAT_CAME_BACK: Duration = Duration::from_secs(120);
 
+/// What the refiner is told, so it doesn't plan the drawing itself.
+pub(super) const PICTURES: &str = "\
+Dibber makes the pictures this project needs, with an image model. Right after you propose the tickets it plans every \
+picture from them, and shows the plan to the product manager with your spec. So write no ticket for making, finding or \
+swapping in art, and no placeholder art into a ticket. Each ticket that shows a picture says what it shows and where, \
+and its coder loads the finished file.";
+
 /// Who makes images, for the orchestrator (None in its config = nobody).
 #[derive(Clone)]
 pub struct AssetSource {

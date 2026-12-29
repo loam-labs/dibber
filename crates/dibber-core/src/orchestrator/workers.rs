@@ -1,6 +1,6 @@
 //! Scheduling, starting and finishing worker runs, and the worker side (`Job`, `Transcript`).
 
-use super::art::{ImageStep, Look};
+use super::art::{ImageStep, Look, PICTURES};
 use super::*;
 use crate::assets;
 use crate::assets::desk::{RequestAsset, SendBackAsset};
@@ -186,6 +186,9 @@ impl Orchestrator {
             }
         }
         if role == Role::Refiner {
+            if self.cfg.assets.is_some() {
+                attachments.push(("Pictures".to_string(), PICTURES.to_string()));
+            }
             let hist = metrics::histories(&metrics::load(&repo).unwrap_or_default(), Utc::now());
             let title = |id: &str| self.board.get(id).map(|t| t.meta.title.as_str());
             if let Some(text) = metrics::sizing_reference(&hist, title, 15) {

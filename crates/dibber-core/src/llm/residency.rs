@@ -10,6 +10,10 @@
 //!   loads it again. <https://docs.ollama.com/faq>
 //! - LM Studio: `POST /api/v1/models/unload` per instance, `GET /api/v1/models`.
 //!   <https://lmstudio.ai/docs/developer/rest/unload>
+//! - llama.cpp's router: `POST /models/unload`, `GET /models` (`status.value`).
+//!   <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md>
+//! - llama-swap: `POST /api/models/unload/<model>`, `GET /running`.
+//!   <https://github.com/mostlygeek/llama-swap>
 //!
 //! Any other server can't be asked, and `find` says so.
 
@@ -33,6 +37,8 @@ enum Kind {
     Unsloth,
     Ollama,
     LmStudio,
+    LlamaRouter,
+    LlamaSwap,
 }
 
 /// A chat model on a server that can unload it.
@@ -91,6 +97,10 @@ impl Resident {
             Kind::LmStudio
         } else if get("/api/ps").is_some_and(|v| v["models"].is_array()) {
             Kind::Ollama
+        } else if get("/running").is_some_and(|v| v["running"].is_array()) {
+            Kind::LlamaSwap
+        } else if get("/models").is_some_and(|v| v["data"][0]["status"]["value"].is_string()) {
+            Kind::LlamaRouter
         } else {
             return None;
         };
@@ -130,6 +140,14 @@ impl Resident {
             }
             Kind::Unsloth => ids(&self.get("/api/inference/loaded-models")?["data"], "id"),
             Kind::Ollama => ids(&self.get("/api/ps")?["models"], "name"),
+            Kind::LlamaSwap => ids(&self.get("/running")?["running"], "model"),
+            Kind::LlamaRouter => {
+                let mut v = self.get("/models")?;
+                let models = v["data"].as_array_mut().map(std::mem::take).unwrap_or_default();
+                // `sleeping` has let its memory go already.
+                let holds = |m: &Value| matches!(m["status"]["value"].as_str(), Some("loaded" | "loading"));
+                ids(&Value::Array(models.into_iter().filter(holds).collect()), "id")
+            }
             Kind::LmStudio => self.get("/api/v1/models")?["models"]
                 .as_array()
                 .into_iter()
@@ -155,7 +173,10 @@ impl Resident {
                 return Ok(());
             }
             for id in ids {
+                let swap = format!("/api/models/unload/{id}");
                 let (path, body) = match self.kind {
+                    Kind::LlamaRouter => ("/models/unload", json!({ "model": id })),
+                    Kind::LlamaSwap => (swap.as_str(), json!({})),
                     Kind::Basalt => ("/v1/unload", json!({ "model": id })),
                     Kind::Unsloth => ("/v1/unload", json!({ "model_path": id })),
                     Kind::Ollama => ("/api/generate", json!({ "model": id, "keep_alive": 0 })),
@@ -285,6 +306,44 @@ mod tests {
         });
         Resident::find(&server(&studio.url, "m")).expect("LM Studio").unload(&|| false).unwrap();
         assert!(loaded.lock().unwrap().is_empty(), "both copies");
+    }
+
+    #[test]
+    fn llama_cpp_and_llama_swap_unload_only_the_model_asked_for() {
+        let on = Arc::new(Mutex::new(vec!["org/m", "other"]));
+        let l = on.clone();
+        let router = FakeHttp::start(move |_, path, body| match path {
+            "/models" => {
+                let l = l.lock().unwrap();
+                let state = |id: &str| if l.contains(&id) { "loaded" } else { "sleeping" };
+                let all = ["org/m", "other"].map(|id| json!({ "id": id, "status": { "value": state(id) } }));
+                Reply::json(json!({ "data": all }))
+            }
+            "/models/unload" => {
+                l.lock().unwrap().retain(|id| body["model"] != *id);
+                Reply::json(json!({ "success": true }))
+            }
+            _ => Reply::status(404, ""),
+        });
+        Resident::find(&server(&router.url, "org/m")).expect("the router").unload(&|| false).unwrap();
+        assert_eq!(*on.lock().unwrap(), ["other"]);
+
+        let on = Arc::new(Mutex::new(vec!["org/m", "other"]));
+        let l = on.clone();
+        let swap = FakeHttp::start(move |_, path, _| match path {
+            "/running" => {
+                let on: Vec<Value> =
+                    l.lock().unwrap().iter().map(|id| json!({ "model": id, "state": "ready" })).collect();
+                Reply::json(json!({ "running": on }))
+            }
+            "/api/models/unload/org/m" => {
+                l.lock().unwrap().retain(|id| *id != "org/m");
+                Reply::status(200, "OK")
+            }
+            _ => Reply::status(404, ""),
+        });
+        Resident::find(&server(&swap.url, "org/m")).expect("llama-swap").unload(&|| false).unwrap();
+        assert_eq!(*on.lock().unwrap(), ["other"]);
     }
 
     #[test]

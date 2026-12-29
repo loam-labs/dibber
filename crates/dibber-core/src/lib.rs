@@ -51,6 +51,9 @@
 //! 17. `bench`: a fixed suite of requests run headless to A/B a prompt,
 //!     skill or harness change (see docs/BENCHMARKS.md)
 //! 18. `update`: is there a newer Dibber, and swapping to it when you click
+//! 19. `assets`: images made by an image model, in one batch around one swap of
+//!     the models, then looked at and corrected; `orchestrator/art.rs`
+//!     schedules it, `llm::gpu` shares the graphics card
 //!
 //! Dibber is project-agnostic: everything about a specific codebase lives in
 //! that repo's `.dibber/` folder (see `config.rs`).

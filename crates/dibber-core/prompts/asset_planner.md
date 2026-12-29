@@ -9,5 +9,5 @@ You plan the images for a software request whose tickets are already written. An
 - `path` goes where this project keeps its static files, as `.png`, or `.jpg` for a large opaque photo.
 - `prompt` says only what the picture shows, including the view, such as side view facing right. `style` is the one shared look for all of them.
 - `used_by` lists the numbers of the tickets whose code loads the file.
-- Don't plan images the project already has.
+- Don't plan images the project already has, or any the request says to leave out or leave to someone else.
 - Every separate batch costs half a minute, so think of all of them now.

@@ -129,11 +129,13 @@ fn images_are_planned_made_in_a_pass_and_used() {
     script.extend(code("b.txt"));
     script.push(verdict(2, "accept", "")); // the title, after its code merged
     let p = Painter::good();
-    let (mut w, _) = world("art-flow", script, p.clone(), |_| {});
+    let (mut w, model) = world("art-flow", script, p.clone(), |_| {});
 
     w.handle.send(Command::NewRequest { title: "Crows".into(), text: "A game with crows".into() });
     let r = w.wait("R-001", Status::SpecReview);
     assert!(r.section(sections::IMAGES).unwrap().contains("`art/crow.png` 32x32, transparent"));
+    let refiner = format!("{:?}", model.seen.lock().unwrap()[0]);
+    assert!(refiner.contains("write no ticket for making"), "the refiner knows who draws");
     w.human("R-001", HumanAction::ApproveSpec);
 
     // Code that needs the crow waits for it; the title art waits for its code.
