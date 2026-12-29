@@ -35,7 +35,7 @@ pub fn finish(raw: &[u8], width: u32, height: u32, transparent: bool) -> Result<
     let out = if transparent {
         let cut = cut_out(&img)?;
         let mut canvas = RgbaImage::new(width, height);
-        let fitted = DynamicImage::ImageRgba8(cut).resize(width, height, FilterType::Lanczos3).to_rgba8();
+        let fitted = scale_down(cut, width, height);
         let (x, y) = ((width - fitted.width()) / 2, (height - fitted.height()) / 2);
         imageops::replace(&mut canvas, &fitted, x.into(), y.into());
         DynamicImage::ImageRgba8(canvas)
@@ -95,12 +95,24 @@ fn cut_out(img: &RgbImage) -> Result<RgbaImage, String> {
     let mut cut = RgbaImage::new(w, h);
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
     for (x, y, p) in cut.enumerate_pixels_mut() {
-        let on = near(x, y, 1)
-            .filter(|(i, j)| *i >= 0 && *j >= 0 && *i < w as i64 && *j < h as i64 && core[at(*i as usize, *j as usize)])
-            .count();
+        let inside = |(i, j): &(i64, i64)| {
+            *i >= 0 && *j >= 0 && *i < w as i64 && *j < h as i64 && core[at(*i as usize, *j as usize)]
+        };
         let Rgb([r, g, b]) = *img.get_pixel(x, y);
-        let alpha = if core[at(x as usize, y as usize)] { 255 } else { (on * 255 / 9) as u8 };
-        *p = Rgba([r, g, b, alpha]);
+        if core[at(x as usize, y as usize)] {
+            *p = Rgba([r, g, b, 255]);
+        } else {
+            // The rim is tinted by the backdrop, so it takes the colour of the subject beside it.
+            let (mut sum, mut on) = ([0u32; 3], 0u32);
+            for (i, j) in near(x, y, 1).filter(inside) {
+                let q = img.get_pixel(i as u32, j as u32).0;
+                (0..3).for_each(|k| sum[k] += u32::from(q[k]));
+                on += 1;
+            }
+            let [r, g, b] = sum.map(|s| (s / on.max(1)) as u8);
+            *p = Rgba([r, g, b, (on * 255 / 9) as u8]);
+        }
+        let alpha = p.0[3];
         if alpha > 0 {
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
@@ -109,6 +121,24 @@ fn cut_out(img: &RgbImage) -> Result<RgbaImage, String> {
         return Err("there is nothing in it but background".into());
     }
     Ok(imageops::crop_imm(&cut, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
+}
+
+/// Scale to fit, weighing colours by how solid they are, so what is clear
+/// doesn't bleed into the edge.
+fn scale_down(mut img: RgbaImage, width: u32, height: u32) -> RgbaImage {
+    for p in img.pixels_mut() {
+        let a = u32::from(p.0[3]);
+        (0..3).for_each(|i| p.0[i] = (u32::from(p.0[i]) * a / 255) as u8);
+    }
+    let mut out = DynamicImage::ImageRgba8(img).resize(width, height, FilterType::Lanczos3).to_rgba8();
+    for p in out.pixels_mut() {
+        let a = u32::from(p.0[3]).max(1);
+        (0..3).for_each(|i| p.0[i] = (u32::from(p.0[i]) * 255 / a).min(255) as u8);
+        if p.0[3] > 247 {
+            p.0[3] = 255; // the filter rings a little
+        }
+    }
+    out
 }
 
 /// Mark everything reachable from `from` through pixels that `pass`. Returns them.
@@ -288,7 +318,7 @@ pub(crate) mod tests {
         assert_eq!(img.get_pixel(0, 0).0[3], 0, "corner");
         assert_eq!(img.get_pixel(32, 32).0[3], 0, "the hole");
         assert_eq!(img.get_pixel(32, 5).0, [250, 250, 250, 255], "the subject fills the size");
-        let pink = img.pixels().filter(|p| p.0[3] > 200 && p.0[0] > 180 && p.0[1] < 120).count();
+        let pink = img.pixels().filter(|p| p.0[3] > 20 && p.0[0] > p.0[1].saturating_add(40)).count();
         assert_eq!(pink, 0);
     }
 

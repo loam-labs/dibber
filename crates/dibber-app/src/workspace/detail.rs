@@ -964,7 +964,15 @@ impl Workspace {
         let set = t.meta.assets.as_ref().filter(|_| t.meta.kind == Kind::Asset)?;
         let folder = s.repo.join(dibber_core::config::DIBBER_DIR).join("assets").join(t.id());
         let picture = |id: String, name: Option<&String>| -> AnyElement {
-            let frame = div().flex_none().size(px(96.)).border_1().border_color(c.border).bg(c.surface);
+            // Mid grey, so that dark and light art both show.
+            let frame = h_flex()
+                .flex_none()
+                .size(px(96.))
+                .justify_center()
+                .overflow_hidden()
+                .border_1()
+                .border_color(c.border)
+                .bg(gpui_kit::rgb(0x808080));
             match name.map(|n| folder.join(format!("{n}.png"))).filter(|p| p.is_file()) {
                 Some(file) => {
                     let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
@@ -972,7 +980,7 @@ impl Workspace {
                         .id(SharedString::from(id))
                         .cursor_pointer()
                         .on_click(move |_, _, cx| cx.open_url(&url))
-                        .child(img(file).size_full().object_fit(ObjectFit::Contain))
+                        .child(img(file).max_w(px(94.)).max_h(px(94.)))
                         .into_any_element()
                 }
                 None => frame.into_any_element(),
