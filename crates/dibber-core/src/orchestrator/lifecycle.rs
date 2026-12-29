@@ -7,6 +7,7 @@ impl Orchestrator {
 
     /// After a crash or restart: give interrupted claims back, resume merges.
     pub(super) fn recover(&mut self) {
+        self.clean_up_pass();
         let stuck: Vec<Ticket> = self.board.all().filter(|t| workflow::is_running(t.meta.status)).cloned().collect();
         for mut t in stuck {
             let from = t.meta.status;
@@ -69,6 +70,7 @@ impl Orchestrator {
                 Err(_) => break, // a stuck worker: recover() fixes its ticket next start
             }
         }
+        self.wait_for_pass();
         self.flush_board();
     }
 

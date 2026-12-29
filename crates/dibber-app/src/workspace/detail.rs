@@ -403,6 +403,7 @@ impl Workspace {
         // own gallery, right under the decisions.
         let tab = self.detail_tab;
         let gallery = (tab == DetailTab::Overview).then(|| self.render_screenshots(s, t, c)).flatten();
+        let images = (tab == DetailTab::Overview).then(|| self.render_images(s, t, c)).flatten();
         let mut body = v_flex().gap(px(space::XL));
         if tab == DetailTab::Checks {
             body = body.child(render_checks(t, c));
@@ -412,6 +413,7 @@ impl Workspace {
             .iter()
             .filter(|sec| DetailTab::of_section(&sec.heading) == tab)
             .filter(|sec| gallery.is_none() || sec.heading != sections::SCREENSHOTS)
+            .filter(|sec| images.is_none() || sec.heading != sections::IMAGES)
         {
             let text = match sec.body.find("```json") {
                 Some(i) => sec.body[..i].trim_end(),
@@ -637,7 +639,10 @@ impl Workspace {
                     .p(px(space::L))
                     .gap(px(space::XL))
                     .when(tab == DetailTab::Overview, |d| {
-                        d.child(actions).children(self.render_epic_tickets(s, t, c, cx)).children(gallery)
+                        d.child(actions)
+                            .children(self.render_epic_tickets(s, t, c, cx))
+                            .children(images)
+                            .children(gallery)
                     })
                     .child(body)
                     .children(timeline),
@@ -953,6 +958,73 @@ impl Workspace {
         )
     }
 
+    /// The images of an asset ticket: each with where it stands, and the
+    /// version every look was about. Click one to open it full size.
+    pub(super) fn render_images(&self, s: &Session, t: &Ticket, c: Colors) -> Option<AnyElement> {
+        let set = t.meta.assets.as_ref().filter(|_| t.meta.kind == Kind::Asset)?;
+        let folder = s.repo.join(dibber_core::config::DIBBER_DIR).join("assets").join(t.id());
+        let picture = |id: String, name: Option<&String>| -> AnyElement {
+            // Mid grey, so that dark and light art both show.
+            let frame = h_flex()
+                .flex_none()
+                .size(px(96.))
+                .justify_center()
+                .overflow_hidden()
+                .border_1()
+                .border_color(c.border)
+                .bg(gpui_kit::rgb(0x808080));
+            match name.map(|n| folder.join(format!("{n}.png"))).filter(|p| p.is_file()) {
+                Some(file) => {
+                    let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+                    frame
+                        .id(SharedString::from(id))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .child(img(file).max_w(px(94.)).max_h(px(94.)))
+                        .into_any_element()
+                }
+                None => frame.into_any_element(),
+            }
+        };
+        let list = set.items.iter().enumerate().map(|(i, a)| {
+            // What was drawn since the last look isn't in the history yet.
+            let fresh = a.made.first();
+            let looks = a.looks.iter().map(|l| {
+                let why = if l.defect.is_empty() { &l.saw } else { &l.defect };
+                h_flex()
+                    .gap(px(space::M))
+                    .items_start()
+                    .child(picture(format!("image-{i}-{}", l.number), l.image.as_ref()))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().t_secondary().child(format!("Look {}: {}", l.number, l.said())))
+                            .child(div().t_tertiary().text_color(c.fg2).child(why.clone())),
+                    )
+            });
+            v_flex()
+                .gap(px(space::S))
+                .child(div().t_secondary().font_weight(FontWeight::BOLD).child(a.path.clone()))
+                .child(div().t_tertiary().text_color(c.fg2).child(format!(
+                    "{}, {}. {}",
+                    a.size(),
+                    a.standing(),
+                    a.prompt
+                )))
+                .children(looks)
+                .children(fresh.map(|n| picture(format!("image-{i}-new"), Some(n))))
+        });
+        Some(
+            v_flex()
+                .gap(px(space::L))
+                .child(div().t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child(sections::IMAGES))
+                .child(div().t_secondary().child(format!("Style: {}", set.style)))
+                .children(list)
+                .into_any_element(),
+        )
+    }
+
     /// The agent dock: a one-line status strip plus a scrolling run log of fixed
     /// height. The log follows new output unless you've scrolled up to read.
     pub(super) fn render_agent_dock(
@@ -989,16 +1061,20 @@ impl Workspace {
                 (
                     "●",
                     if quiet >= 30 { c.fg2 } else { c.working },
-                    format!(
-                        "{} · {} · turn {} · {} · {} · {}k in / {}k out",
-                        p.role.as_str(),
-                        p.model,
-                        p.turn,
-                        activity,
-                        elapsed(p.started),
-                        p.tokens_in / 1000,
-                        p.tokens_out / 1000
-                    ),
+                    if p.role == workflow::Role::Artist {
+                        format!("{} · {activity} · {}", p.model, elapsed(p.started))
+                    } else {
+                        format!(
+                            "{} · {} · turn {} · {} · {} · {}k in / {}k out",
+                            p.role.as_str(),
+                            p.model,
+                            p.turn,
+                            activity,
+                            elapsed(p.started),
+                            p.tokens_in / 1000,
+                            p.tokens_out / 1000
+                        )
+                    },
                 )
             }
             None => ("○", c.fg2, "Last agent run".to_string()),

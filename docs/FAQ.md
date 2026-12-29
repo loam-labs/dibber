@@ -39,6 +39,14 @@ to a stronger model. `max_tokens` and the context window belong to the
 model. `extra_body` carries a server's own fields as written, such as a
 reasoning effort or a keep-alive.
 
+### Can Dibber make images?
+Yes, with an image model you run or rent behind an OpenAI-compatible images
+API. Pick it in Settings under **Models**. Dibber plans the images with the
+spec, makes them in one batch, looks at each one and corrects what is wrong.
+It makes single still images. Audio, video and 3D aren't there yet. A
+background that repeats may show a seam, because image models rarely draw edges
+that match.
+
 ### Is Anthropic's API supported?
 Today, through an OpenAI-compatible gateway such as OpenRouter. A native
 Anthropic provider is planned.

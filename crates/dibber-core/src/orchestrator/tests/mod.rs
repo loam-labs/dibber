@@ -84,6 +84,7 @@ impl World {
             reloadable: false,
             secret_vars: Default::default(),
             onboard,
+            assets: None,
         };
         let (handle, events, _) = spawn(cfg).unwrap();
         Self { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![], merges_wait: None }
@@ -137,6 +138,7 @@ impl World {
 }
 
 mod archive;
+mod art;
 mod ceremony;
 mod chat;
 mod dismiss;

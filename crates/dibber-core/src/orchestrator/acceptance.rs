@@ -51,6 +51,7 @@ impl Orchestrator {
                 .join("runs")
                 .join(id)
                 .join(format!("{}-demo.jsonl", Utc::now().format("%Y%m%d-%H%M%S"))),
+            images: None,
         };
         let run = self.track(id, Role::Demo, cancel);
         self.demo_base.insert(id.to_string(), (base, commit));

@@ -30,6 +30,21 @@ lost.
 
 Agents carry on once the server answers again.
 
+## "The images couldn't be made"
+
+The card says why. Finished images are kept, so **Try again** only makes the
+missing ones.
+
+- The image server doesn't answer: start it, then use **Test** under **Models**
+  in Settings.
+- Too little memory is free: close other programs that use the graphics card or
+  a lot of memory. Dibber unloads its own chat model first on Basalt, Unsloth
+  Studio, Ollama, LM Studio, llama-swap and llama.cpp's router. With another
+  chat server you free the memory yourself.
+- The chat model was loaded again by another program: Dibber stops and tries
+  again after two minutes.
+- **Keep the placeholders** carries on without the images.
+
 ## Docker is missing, or the project says "not isolated"
 
 Your repo has a `.devcontainer/devcontainer.json`, but agents' commands are

@@ -176,6 +176,7 @@ fn dreamer_takes_up_leads_and_marks_them_on_their_ticket() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     let mut w = World {
@@ -225,6 +226,7 @@ fn idle_board_runs_enabled_ceremonies_by_itself() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     let mut w = World {

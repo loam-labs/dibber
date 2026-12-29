@@ -1,0 +1,257 @@
+//! Images an agent asks for while it works: a new one the plan missed, or one
+//! that doesn't work where it's used. The agent only leaves a note here; the
+//! orchestrator turns the notes into an asset ticket once the agent hands in
+//! its work. The notes are a file, so a run that is cut off loses nothing.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::ledger::{Asset, MAX_ROUNDS, State};
+use super::picture;
+use crate::tools::{Tool, ToolCtx, ToolResult, arg_opt_u64, arg_str};
+
+/// One image an agent asked for.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Asked {
+    pub asset: Asset,
+    /// Sent back: the asset ticket that made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// What a ticket's agent may ask for.
+#[derive(Clone, Default)]
+pub struct Desk {
+    /// Where the notes go.
+    pub file: PathBuf,
+    /// Images that asset tickets make or made: path, ticket, and is it merged.
+    pub known: BTreeMap<String, (String, Asset, bool)>,
+}
+
+impl Desk {
+    pub fn asked(&self) -> Result<Vec<Asked>> {
+        match std::fs::read(&self.file) {
+            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("reading {}", self.file.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(e).with_context(|| format!("reading {}", self.file.display())),
+        }
+    }
+
+    fn note(&self, one: Asked) -> Result<()> {
+        let mut all = self.asked()?;
+        all.retain(|a| a.asset.path != one.asset.path);
+        all.push(one);
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&all)?)?;
+        std::fs::rename(&tmp, &self.file)?;
+        Ok(())
+    }
+}
+
+impl Desk {
+    /// The merged images that can still be corrected.
+    pub fn correctable(&self) -> impl Iterator<Item = &Asset> {
+        let open = |a: &Asset| a.state == State::Accepted && a.round < MAX_ROUNDS;
+        self.known.values().filter(move |(_, a, merged)| *merged && open(a)).map(|(_, a, _)| a)
+    }
+
+    /// The files that are placeholders for now, for the coder and the reviewer.
+    /// Without this a reviewer blocks on the grey box, and the coder can't fix it.
+    pub fn placeholders(&self) -> Option<String> {
+        let mut list = String::new();
+        for (path, (ticket, a, merged)) in &self.known {
+            if !merged {
+                list.push_str(&format!("- `{path}`: {ticket} makes the real one\n"));
+            } else if a.state != State::Accepted {
+                list.push_str(&format!("- `{path}`: the product manager chose to keep the placeholder\n"));
+            }
+        }
+        (!list.is_empty()).then(|| {
+            format!(
+                "These image files are grey placeholders of the right size, on purpose, whatever the ticket says about \
+                 placeholder art. Dibber puts the real image at the same path, with no change to the code. So a grey \
+                 box from one of these files is never a problem to fix, block on or escalate. Check that the code \
+                 loads the file and shows it in the right place and size.\n\n{list}"
+            )
+        })
+    }
+
+    /// Ask for a correction of a merged image. Err says why it can't be.
+    pub fn send_back(&self, path: &str, problem: &str, change: &str, new_prompt: Option<&str>) -> Result<()> {
+        let Some((ticket, asset, merged)) = self.known.get(path) else {
+            bail!("`{path}` isn't an image Dibber made, so it can't be sent back.");
+        };
+        if !merged {
+            bail!(
+                "`{path}` is still a placeholder. {ticket} makes the real one later, so there's nothing to correct yet."
+            );
+        }
+        if asset.state != State::Accepted {
+            bail!("The product manager chose to keep the placeholder at `{path}`.");
+        }
+        if asset.round >= MAX_ROUNDS {
+            bail!("`{path}` was corrected {MAX_ROUNDS} times already. Say what's wrong in your notes instead.");
+        }
+        let mut asset = asset.clone();
+        asset.fix(problem, change, new_prompt);
+        self.note(Asked { asset, from: Some(ticket.clone()) })
+    }
+}
+
+fn path_arg(args: &Value) -> Result<String> {
+    Ok(arg_str(args, "path")?.trim().trim_start_matches("./").replace('\\', "/"))
+}
+
+/// The coder's `request_asset`: an image the plan missed.
+pub struct RequestAsset(pub Desk);
+impl Tool for RequestAsset {
+    fn name(&self) -> &str {
+        "request_asset"
+    }
+    fn description(&self) -> &str {
+        "Ask for an image file this ticket needs and the project doesn't have. A placeholder of the right size is put \
+         at the path now, so you can build against it; an image model makes the real one after this ticket. Only for \
+         pictures: draw simple shapes, icons and gradients in code. One still image each, no sprite sheets."
+    }
+    fn parameters(&self) -> Value {
+        json!({"type":"object","properties":{
+            "path":{"type":"string","description":"Where it goes, e.g. a .png beside the project's other images."},
+            "width":{"type":"integer"},"height":{"type":"integer"},
+            "transparent":{"type":"boolean","description":"True for things drawn over a background."},
+            "prompt":{"type":"string","description":"What it shows and in which style, in one or two sentences."}
+        },"required":["path","width","height","transparent","prompt"]})
+    }
+    fn run(&self, args: Value, ctx: &ToolCtx) -> Result<ToolResult> {
+        let path = path_arg(&args)?;
+        let to = ctx.resolve(&path)?;
+        if let Some((ticket, ..)) = self.0.known.get(&path) {
+            bail!("`{path}` is one of the images {ticket} makes. Use it from its path as it is.");
+        }
+        if to.exists() && !self.0.asked()?.iter().any(|a| a.asset.path == path) {
+            bail!("`{path}` exists already. Use it, or pick another path.");
+        }
+        let side = |key: &str| arg_opt_u64(&args, key).with_context(|| format!("missing number '{key}'"));
+        let clear = args.get("transparent").and_then(Value::as_bool).unwrap_or(false);
+        let (w, h) = (side("width")?.min(9999) as u32, side("height")?.min(9999) as u32);
+        let asset = Asset::new(&path, w, h, clear, &arg_str(&args, "prompt")?).map_err(anyhow::Error::msg)?;
+        let png = picture::placeholder(asset.width, asset.height, clear)?;
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&to, picture::encode(&png, &to)?)?;
+        let size = asset.size();
+        self.0.note(Asked { asset, from: None })?;
+        Ok(ToolResult::Output(format!(
+            "A placeholder is at `{path}`, {size}. The real image replaces it after this ticket."
+        )))
+    }
+}
+
+/// `send_back_asset`, for the coder and the reviewer: an image that looked
+/// fine alone but doesn't work on the page.
+pub struct SendBackAsset(pub Desk);
+impl Tool for SendBackAsset {
+    fn name(&self) -> &str {
+        "send_back_asset"
+    }
+    fn description(&self) -> &str {
+        "Send back a generated image that doesn't work where it's used, after you saw it on the page with check_page: \
+         unreadable at its size, cut off, clashing with what's around it. It is corrected after this ticket, so carry \
+         on with the image as it is, and don't block the ticket on it. Not for matters of taste."
+    }
+    fn parameters(&self) -> Value {
+        json!({"type":"object","properties":{
+            "path":{"type":"string"},
+            "problem":{"type":"string","description":"What is wrong on the page."},
+            "change":{"type":"string","description":"The one thing to change in the image."},
+            "new_prompt":{"type":"string","description":"Only when it has to be drawn again from nothing: the whole new description."}
+        },"required":["path","problem","change"]})
+    }
+    fn run(&self, args: Value, _: &ToolCtx) -> Result<ToolResult> {
+        let path = path_arg(&args)?;
+        let new_prompt = args.get("new_prompt").and_then(Value::as_str);
+        self.0.send_back(&path, &arg_str(&args, "problem")?, &arg_str(&args, "change")?, new_prompt)?;
+        Ok(ToolResult::Output(format!("`{path}` will be corrected after this ticket. Carry on with it as it is.")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ledger::How;
+    use super::super::ledger::tests::asset;
+    use super::*;
+
+    fn desk(name: &str) -> (Desk, ToolCtx) {
+        let root = std::env::temp_dir().join(format!("dibber-desk-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let known = |state, round, merged| {
+            let mut a = asset("x.png");
+            (a.state, a.round, a.best) = (state, round, Some("0-r1-0".into()));
+            ("T-9".to_string(), a, merged)
+        };
+        let desk = Desk {
+            file: root.join("notes/asked.json"),
+            known: BTreeMap::from([
+                ("crow.png".into(), known(State::Accepted, 1, true)),
+                ("worn.png".into(), known(State::Accepted, 3, true)),
+                ("later.png".into(), known(State::Wanted, 0, false)),
+            ]),
+        };
+        (desk, ToolCtx::new(root, vec![]))
+    }
+
+    #[test]
+    fn a_request_leaves_a_placeholder_and_a_note() {
+        let (d, ctx) = desk("new");
+        let ask = |path: &str, w: u32| {
+            let args = json!({"path": path, "width": w, "height": 32, "transparent": true, "prompt": "A gem"});
+            RequestAsset(d.clone()).run(args, &ctx)
+        };
+        ask("art/gem.png", 48).unwrap();
+        ask("art/gem.png", 64).unwrap(); // changed its mind: still one image
+        let asked = d.asked().unwrap();
+        assert_eq!((asked.len(), asked[0].asset.width), (1, 64));
+        let png = std::fs::read(ctx.root.join("art/gem.png")).unwrap();
+        assert_eq!(png, picture::placeholder(64, 32, true).unwrap());
+        std::fs::write(ctx.root.join("mine.png"), "x").unwrap();
+        for bad in ["crow.png", "mine.png", "../out.png", "notes.txt"] {
+            assert!(ask(bad, 32).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+    }
+
+    #[test]
+    fn agents_are_told_which_files_are_placeholders() {
+        let (mut d, _) = desk("standing");
+        let said = d.placeholders().unwrap();
+        assert!(said.contains("- `later.png`: T-9 makes") && !said.contains("crow.png"), "{said}");
+        d.known.remove("later.png");
+        assert_eq!(d.placeholders(), None);
+    }
+
+    #[test]
+    fn an_image_goes_back_within_the_same_limit() {
+        let (d, ctx) = desk("back");
+        let send = |path: &str| {
+            SendBackAsset(d.clone())
+                .run(json!({"path": path, "problem": "Too dark on the sky", "change": "Make it lighter"}), &ctx)
+        };
+        send("crow.png").unwrap();
+        let a = d.asked().unwrap().remove(0);
+        assert_eq!((a.from.as_deref(), a.asset.round, a.asset.state), (Some("T-9"), 1, State::Wanted));
+        assert_eq!(a.asset.change.as_ref().unwrap().how, How::Edit);
+        assert_eq!(a.asset.looks.last().unwrap().defect, "Too dark on the sky");
+        assert!(send("worn.png").err().unwrap().to_string().contains("3 times already"));
+        assert!(send("later.png").err().unwrap().to_string().contains("still a placeholder"));
+        assert!(send("other.png").is_err());
+        std::fs::remove_dir_all(&ctx.root).unwrap();
+    }
+}

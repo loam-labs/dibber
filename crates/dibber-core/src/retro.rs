@@ -18,6 +18,7 @@ use std::path::Path;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
+use crate::assets::pass::PassCost;
 use crate::config::DIBBER_DIR;
 use crate::forecast::{self, Record, human_duration};
 use crate::metrics::{self, TicketHistory, Transition};
@@ -87,7 +88,41 @@ pub fn report(repo: &Path, tickets: &[Ticket], since: Option<DateTime<Utc>>, now
     let log = metrics::load(repo).unwrap_or_default();
     let runs = load_runs(&repo.join(DIBBER_DIR).join("runs"), since);
     let churn = Churn::read(repo, since);
-    build(&log, tickets, &runs, forecast::load_records(repo), Some(&churn), since, now)
+    let report = build(&log, tickets, &runs, forecast::load_records(repo), Some(&churn), since, now);
+    match images(&PassCost::load(repo, since), tickets) {
+        Some(images) => format!("{report}\n\n{images}"),
+        None => report,
+    }
+}
+
+/// What making images cost, and how often one had to go back.
+fn images(passes: &[PassCost], tickets: &[Ticket]) -> Option<String> {
+    let made: usize = passes.iter().map(|p| p.images).sum();
+    if made == 0 {
+        return None;
+    }
+    let sum = |f: fn(&PassCost) -> f64| passes.iter().map(f).sum::<f64>();
+    let swaps = passes.iter().filter(|p| p.swapped).count();
+    let mut out = format!(
+        "## Images\n\n- {} passes, {swaps} with a model swap, made {made} images in {:.0} seconds, {:.1} each\n",
+        passes.len(),
+        sum(|p| p.make_secs),
+        sum(|p| p.make_secs) / made as f64
+    );
+    if swaps > 0 {
+        out.push_str(&format!(
+            "- Swapping took {:.0} seconds in all: {:.0} to free the graphics card, {:.0} until the chat model was back\n",
+            sum(|p| p.free_secs) + sum(|p| p.back_secs),
+            sum(|p| p.free_secs),
+            sum(|p| p.back_secs)
+        ));
+    }
+    let sets = tickets.iter().filter(|t| t.meta.kind == Kind::Asset).filter_map(|t| t.meta.assets.as_ref());
+    for a in sets.flat_map(|s| &s.items).filter(|a| a.looks.len() > 1) {
+        let why: Vec<&str> = a.looks.iter().map(|l| l.defect.as_str()).filter(|d| !d.is_empty()).collect();
+        out.push_str(&format!("- `{}` was looked at {} times: {}\n", a.path, a.looks.len(), why.join("; ")));
+    }
+    Some(out)
 }
 
 /// How much code the tickets added and removed, and the files that grew

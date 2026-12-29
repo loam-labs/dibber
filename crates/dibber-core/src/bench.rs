@@ -696,6 +696,7 @@ fn run_case_inner(suite: &Suite, case: &Case, opts: &Options, r: &mut CaseResult
                 reloadable: false,
                 secret_vars: Default::default(),
                 onboard: false,
+                assets: None,
             }
         }
     };

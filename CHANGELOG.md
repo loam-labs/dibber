@@ -9,6 +9,21 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Added
 
+- Dibber makes the images a request needs, with an image model you run
+  yourself. Pick it in Settings under Models, and a Test button tries one
+  image. The spec lists every image before you approve it.
+- Images are made in batches. On one graphics card, Dibber unloads the chat
+  model once, makes every image that is ready, and loads the chat model
+  again. "Batch asset generation" in Settings turns this off.
+- Dibber looks at each image it made. A chat model that reads images accepts
+  it, asks for an edit or has it drawn again, up to three rounds. After that
+  you choose. Without such a model the images wait for you.
+- When a reviewer approves a change, Dibber looks again at the images on its
+  screenshots. One with stray letters or a wrong subject goes back for a
+  correction, and the change still merges.
+- Coders can ask for an image the plan missed with `request_asset` and build
+  against a placeholder. Coders and reviewers can send an image back with
+  `send_back_asset` when it doesn't work on the page.
 - Dibber learns each model's context window from the server instead of
   assuming 128k. It asks the server's model list, then the server's own
   settings, and remembers a size a too-long reply names. `context_tokens`

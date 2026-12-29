@@ -29,18 +29,22 @@ pub struct Gate {
 }
 
 /// The right to make one request. Dropping it (finished, failed, panicked) frees the slot.
-pub struct Permit(Option<Arc<Gate>>);
+pub struct Permit {
+    gate: Option<Arc<Gate>>,
+    /// The share of the graphics card this request uses, if it competes for one.
+    pub(super) gpu: Option<super::gpu::ChatSlot>,
+}
 
 impl Permit {
     /// No limit applies: nothing to give back.
     pub fn unlimited() -> Self {
-        Permit(None)
+        Permit { gate: None, gpu: None }
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some(gate) = self.0.take() {
+        if let Some(gate) = self.gate.take() {
             gate.lock().used -= 1;
             gate.freed.notify_one();
         }
@@ -83,7 +87,7 @@ impl Gate {
             state = self.freed.wait_timeout(state, SLICE).unwrap_or_else(|e| e.into_inner()).0;
         }
         state.used += 1;
-        Some(Permit(Some(self.clone())))
+        Some(Permit { gate: Some(self.clone()), gpu: None })
     }
 }
 

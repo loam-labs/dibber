@@ -86,6 +86,7 @@ pub(super) fn pr_world_with(
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     let mut w = World {

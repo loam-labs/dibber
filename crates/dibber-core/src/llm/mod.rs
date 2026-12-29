@@ -4,8 +4,12 @@
 //! today, maybe native Anthropic later) converts them to its wire format.
 
 pub mod discover;
+#[cfg(test)]
+pub(crate) mod fake_http;
 pub mod gate;
+pub mod gpu;
 pub mod openai;
+pub mod residency;
 
 pub use gate::Permit;
 
@@ -194,8 +198,9 @@ pub trait Provider: Send + Sync {
     /// One model call. Streams text and thinking through `on_delta` as it arrives.
     fn chat(&self, msgs: &[Msg], tools: &[ToolSpec], on_delta: &mut dyn FnMut(Delta)) -> Result<ChatResponse>;
 
-    /// Wait for the right to make a request, when the server takes only so
-    /// many at once (`max_concurrent`). The caller holds the permit for the
+    /// Wait for the right to make a request: the server may take only so many
+    /// at once (`max_concurrent`), or an asset pass may have the graphics
+    /// card (`gpu.rs`). The caller holds the permit for the
     /// whole `chat`. `on_wait(note)` is called when waiting starts and about
     /// every 30 s after; `cancelled` is polled. None = cancelled while waiting.
     fn acquire(&self, _cancelled: &dyn Fn() -> bool, _on_wait: &mut dyn FnMut(&str)) -> Option<Permit> {

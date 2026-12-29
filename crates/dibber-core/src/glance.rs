@@ -3,7 +3,7 @@
 //! PM can tell what is going on without reading the ticket.
 
 use crate::ticket::{Kind, Status, Ticket};
-use crate::workflow::{Role, claim};
+use crate::workflow::{Role, claim_for};
 
 /// Who has the ticket right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,7 @@ fn doing(role: Role) -> &'static str {
         Role::Coder => "is building it",
         Role::Reviewer => "is reviewing the change",
         Role::Demo => "is trying the finished request",
+        Role::Artist => "is making the images",
         _ => "is working on it",
     }
 }
@@ -77,6 +78,10 @@ pub fn glance(t: &Ticket, running: Option<Role>, kids: (usize, usize)) -> Glance
         }
         Acceptance if t.meta.demo.is_some() => you("Waiting on you: did the request work?".into()),
         Acceptance => agent(Role::Demo, "Next: a demo of the finished request"),
+        Todo | InProgress | ChangesRequested if t.meta.kind == Kind::Asset => {
+            agent(Role::Artist, "Next: images are made in one batch")
+        }
+        Review | InReview if t.meta.kind == Kind::Asset => agent(Role::Reviewer, "Next: a look at the images"),
         Todo | InProgress => agent(Role::Coder, "Next for the coder"),
         ChangesRequested => agent(Role::Coder, "Back to the coder for changes"),
         Review | InReview => agent(Role::Reviewer, "Next for the reviewer"),
@@ -93,8 +98,8 @@ pub fn glance(t: &Ticket, running: Option<Role>, kids: (usize, usize)) -> Glance
 }
 
 /// The role that picks a queued ticket up, if any (for an avatar).
-pub fn next_role(status: Status) -> Option<Role> {
-    claim(status).map(|(r, _)| r)
+pub fn next_role(t: &Ticket) -> Option<Role> {
+    claim_for(t).map(|(r, _)| r)
 }
 
 /// One turn of a ticket's Conversation or Escalations section: who spoke

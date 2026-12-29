@@ -138,6 +138,9 @@ chat with the agent.
   clean changes can't break each other.
 - **Browser checks.** Agents open your app in headless Chrome or Edge, click
   through it, read console errors and take screenshots for the ticket and PR.
+- **Images.** Pick a local image model and Dibber makes the pictures a request
+  needs. It swaps the models on your graphics card once per batch, then looks at
+  every image and corrects what is wrong.
 - **GitHub PRs.** With a GitHub remote and `gh` signed in, merges become PRs.
   Dibber watches them and sends conflicts back to the coder.
 - **Dev containers.** If your repo has one and Docker is running, each ticket's

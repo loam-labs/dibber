@@ -89,6 +89,7 @@ fn config(repo: &Path, worktrees: std::path::PathBuf, model: Arc<ScriptedProvide
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     }
 }
 

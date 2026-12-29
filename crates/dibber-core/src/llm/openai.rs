@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     ChatResponse, Delta, ModelError, ModelErrorKind, ModelServer, Msg, Permit, Provider, ToolCall, ToolSpec, Usage,
-    gate,
+    gate, gpu,
 };
 use crate::config::ResolvedModel;
 
@@ -164,9 +164,18 @@ impl Provider for OpenAiCompat {
     }
 
     fn acquire(&self, cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut(&str)) -> Option<Permit> {
-        let Some(limit) = self.model.max_concurrent else { return Some(Permit::unlimited()) };
-        let note = format!("waiting for a free slot on {}", self.model.base_url);
-        gate::gate_for(&self.model.base_url, limit as usize).acquire(cancelled, &mut || on_wait(&note))
+        let mut permit = match self.model.max_concurrent {
+            Some(limit) => {
+                let note = format!("waiting for a free slot on {}", self.model.base_url);
+                gate::gate_for(&self.model.base_url, limit as usize).acquire(cancelled, &mut || on_wait(&note))?
+            }
+            None => Permit::unlimited(),
+        };
+        // Last, so a call that queues for its slot doesn't hold up an asset pass.
+        if self.model.shares_gpu {
+            permit.gpu = Some(gpu::shared().chat(cancelled, on_wait)?);
+        }
+        Some(permit)
     }
 
     fn model_name(&self) -> String {
@@ -503,6 +512,7 @@ mod tests {
             max_tokens: None,
             extra_body: BTreeMap::new(),
             max_concurrent: None,
+            shares_gpu: false,
         }
     }
 

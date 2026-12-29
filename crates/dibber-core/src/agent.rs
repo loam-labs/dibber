@@ -34,6 +34,7 @@ use crate::tools::{ToolCtx, ToolResult, truncate};
 use crate::workflow::{Outcome, Response, Role};
 
 /// Everything the agent may know, besides its role prompt and the repo.
+#[derive(Default)]
 pub struct RunInput {
     /// The ticket file, verbatim.
     pub ticket_markdown: String,
@@ -346,7 +347,7 @@ pub fn run(
 /// also tells the orchestrator's watchdog the run is alive. When the waiting
 /// is used up, or the problem won't pass by itself, the run ends with the
 /// outcome that says so.
-fn ask_model(
+pub(crate) fn ask_model(
     spec: &RoleSpec,
     llm: &dyn Provider,
     msgs: &[Msg],

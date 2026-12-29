@@ -37,6 +37,8 @@ pub mod sections {
     pub const WORK_LOG: &str = "Work log";
     /// Before/after screenshots per round (see `shots.rs`).
     pub const SCREENSHOTS: &str = "Screenshots";
+    /// The images it needs or makes, and what each look said (see `assets/`).
+    pub const IMAGES: &str = "Images";
     /// Heading of the review log section.
     pub const REVIEW_LOG: &str = "Review log";
     /// Heading of the escalations section.
@@ -62,6 +64,7 @@ pub mod sections {
         DEVCONTAINER_DRAFT,
         CONVERSATION,
         PROPOSED_TICKETS,
+        IMAGES,
         WORK_LOG,
         SCREENSHOTS,
         REVIEW_LOG,
@@ -119,6 +122,8 @@ pub enum Kind {
     Chore,
     /// A dreamer/retro idea waiting in the backlog for the human to promote.
     Proposal,
+    /// Images an image model makes in a pass (see `assets/`).
+    Asset,
 }
 
 impl Kind {
@@ -126,7 +131,7 @@ impl Kind {
     pub fn id_prefix(self) -> &'static str {
         match self {
             Kind::Request => "R",
-            Kind::Task | Kind::Chore | Kind::Proposal => "T",
+            Kind::Task | Kind::Chore | Kind::Proposal | Kind::Asset => "T",
         }
     }
 }
@@ -425,6 +430,10 @@ pub struct Meta {
     /// you (see `workflow::continue_after_budget`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub continuations: u32,
+    /// On a request: the images planned for it. On an asset ticket: the ones
+    /// it makes, and how far each is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<crate::assets::ledger::AssetSet>,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
 }
@@ -492,6 +501,7 @@ impl Ticket {
                 demo: None,
                 archived: false,
                 continuations: 0,
+                assets: None,
                 created: now,
                 updated: now,
             },

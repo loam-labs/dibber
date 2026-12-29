@@ -55,6 +55,9 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "_new_project" => include_str!("../prompts/_new_project.md"),
         "_skeleton_pending" => include_str!("../prompts/_skeleton_pending.md"),
         "assistant" => include_str!("../prompts/assistant.md"),
+        "asset_planner" => include_str!("../prompts/asset_planner.md"),
+        "asset_in_place" => include_str!("../prompts/asset_in_place.md"),
+        "asset_reviewer" => include_str!("../prompts/asset_reviewer.md"),
         _ => return None,
     })
 }
@@ -144,6 +147,7 @@ fn toolbox(role: Role, repo: &Path, project: &ProjectConfig) -> Result<Toolbox> 
         }
         // The project chat reads and answers; it changes nothing.
         Role::Assistant => read_only().with(finish::answer()),
+        Role::Artist => bail!("images are made by a pass, not by an agent"),
     };
     // Code roles look after the ticket's Docker services, when there are any.
     let code = matches!(role, Role::Coder | Role::Reviewer);

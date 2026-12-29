@@ -107,6 +107,11 @@ Click **Settings** in the sidebar.
 - **Roles.** Pick a model for the refiner, coder, reviewer and dreamer, and for
   the `local` and `strong` tiers. A ticket that keeps bouncing in review moves up
   to the `strong` tier automatically, so put your best model there.
+- **Images.** Optional. Pick an image model if your projects need pictures. Any
+  server with the OpenAI images API works, and Dibber was tested with Unsloth
+  Studio and FLUX.2 klein. **Test** makes one image. Leave **Batch asset
+  generation** on when the chat model and the image model share a graphics
+  card.
 
 Click **Save**. Open projects pick up the change right away.
 
@@ -374,6 +379,14 @@ your requests and bugs. The setup card can draft the file from your README.
 - **GitHub PRs.** Add a GitHub remote, push your base branch, and run
   `gh auth login`. With `merge = "auto"` Dibber switches to PRs by itself.
   Screenshots go into the PR description.
+- **Images.** With an image model picked, each spec lists the images it needs,
+  and approving the spec approves them. Dibber unloads the chat model, makes
+  every image that is ready, loads the chat model again and looks at the
+  results. Code that only needs an image's size starts with a placeholder.
+  Rejected versions stay in `.dibber/assets/`, which git ignores. Replace
+  `asset_planner.md`, `asset_reviewer.md` or `asset_in_place.md` in
+  `.dibber/roles/` to change how images are planned, judged alone and judged on
+  the page.
 - **Ceremonies.** In the **Ceremonies** panel, turn on the *dreamer*, which
   proposes new work for the Backlog, or the *retro*, which looks back every 10
   finished tickets and proposes process changes. Both are off by default, so

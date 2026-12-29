@@ -12,6 +12,7 @@ mod notify;
 mod session;
 mod settings;
 mod settings_github;
+mod settings_images;
 mod theme;
 #[cfg(windows)]
 mod tray;

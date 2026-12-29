@@ -112,6 +112,7 @@ fn no_model_configured_holds_runs_with_a_banner() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     handle.send(Command::Reload);

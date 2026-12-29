@@ -308,6 +308,7 @@ impl Workspace {
             .children(block("Acceptance", t.section(sections::ACCEPTANCE)))
             .children(block("The coder's summary", t.section(sections::SUMMARY)))
             .children(self.render_screenshots(s, t, c))
+            .children(self.render_images(s, t, c))
             .children(block("Demo", t.section(sections::DEMO)))
             .when(!r.review.notes.is_empty(), |d| {
                 d.child(

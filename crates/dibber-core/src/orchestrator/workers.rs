@@ -1,6 +1,10 @@
 //! Scheduling, starting and finishing worker runs, and the worker side (`Job`, `Transcript`).
 
+use super::art::{ImageStep, Look, PICTURES};
 use super::*;
+use crate::assets;
+use crate::assets::desk::{RequestAsset, SendBackAsset};
+use crate::llm::{ChatResponse, Msg, ToolSpec};
 
 impl Orchestrator {
     // ---------------- scheduling and workers ----------------
@@ -63,7 +67,8 @@ impl Orchestrator {
             .board
             .all()
             // Refining needs no git; code work waits until git is usable.
-            .filter(|t| match workflow::claim(t.meta.status) {
+            .filter(|t| match workflow::claim_for(t) {
+                Some((Role::Artist, _)) => false, // made together, see `art.rs`
                 Some((Role::Refiner, _)) => true,
                 Some(_) => self.setup.code_ready && !(setup_running && t.meta.status == Status::Todo),
                 None => false,
@@ -74,6 +79,10 @@ impl Orchestrator {
             .collect();
         ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| priority::order(a.1, b.1, prio)));
         let ready: Vec<String> = ready.into_iter().map(|(_, t)| t.id().to_string()).collect();
+        if self.schedule_images(&ready) {
+            return;
+        }
+        let free = self.cfg.project.max_parallel.saturating_sub(self.running.len()).min(free);
         let idle = ready.is_empty() && !self.running.keys().any(|k| !k.starts_with(CEREMONY));
         let tickets = ready.len().min(free);
         let free = free - tickets;
@@ -123,7 +132,9 @@ impl Orchestrator {
         let cancel = Arc::new(AtomicBool::new(false));
         let run = self.track(id, role, cancel.clone());
 
-        match self.prepare(&t, role, cancel) {
+        let look = t.meta.kind == Kind::Asset && role == Role::Reviewer;
+        let job = if look { self.prepare_look(&t, cancel) } else { self.prepare(&t, role, cancel) };
+        match job {
             Ok(job) => {
                 let tx = self.tx.clone();
                 let ticket = id.to_string();
@@ -148,6 +159,9 @@ impl Orchestrator {
                 let path = self.worktree_path(t.id());
                 let branch = t.meta.branch.clone().context("ticket has no branch")?;
                 git::ensure_worktree(&repo, &path, &branch, &base_ref)?;
+                if role == Role::Coder {
+                    self.place_placeholders(t.id(), &path)?;
+                }
                 path
             }
             _ => repo.clone(),
@@ -172,6 +186,9 @@ impl Orchestrator {
             }
         }
         if role == Role::Refiner {
+            if self.cfg.assets.is_some() {
+                attachments.push(("Pictures".to_string(), PICTURES.to_string()));
+            }
             let hist = metrics::histories(&metrics::load(&repo).unwrap_or_default(), Utc::now());
             let title = |id: &str| self.board.get(id).map(|t| t.meta.title.as_str());
             if let Some(text) = metrics::sizing_reference(&hist, title, 15) {
@@ -207,8 +224,25 @@ impl Orchestrator {
         let skeleton = (role == Role::Refiner)
             .then(|| roles::open_skeleton(self.board.all()).map(roles::skeleton_summary))
             .flatten();
+        let mut step = (role == Role::Refiner).then(|| self.image_planning(t)).flatten().map(ImageStep::Plan);
+        let mut spec = roles::build_with_skeleton(role, &repo, project, skeleton.as_deref())?;
+        if let Some(desk) = code_role.then(|| self.desk(t.id())).flatten() {
+            if let Some(list) = desk.placeholders() {
+                attachments.push(("Images still to come".to_string(), list));
+            }
+            if role == Role::Coder {
+                spec.toolbox = spec.toolbox.with(RequestAsset(desk.clone()));
+            }
+            if desk.correctable().next().is_some() {
+                if role == Role::Reviewer {
+                    let prompt = roles::load_prompt("asset_in_place", &repo)?;
+                    step = Some(ImageStep::InPlace { desk: desk.clone(), prompt });
+                }
+                spec.toolbox = spec.toolbox.with(SendBackAsset(desk));
+            }
+        }
         Ok(Job {
-            spec: roles::build_with_skeleton(role, &repo, project, skeleton.as_deref())?,
+            spec,
             input: RunInput {
                 ticket_markdown: t.to_markdown(),
                 attachments,
@@ -226,11 +260,8 @@ impl Orchestrator {
             model,
             ctx,
             max_turns: project.turns_for(role),
-            transcript: repo.join(DIBBER_DIR).join("runs").join(t.id()).join(format!(
-                "{}-{}.jsonl",
-                Utc::now().format("%Y%m%d-%H%M%S"),
-                role.as_str()
-            )),
+            transcript: self.transcript_path(t.id(), role),
+            images: step,
         })
     }
 
@@ -324,6 +355,15 @@ impl Orchestrator {
             }
         }
 
+        // Every image is decided: they go on the branch before you or the merge see it.
+        if let Outcome::Images(set) = &outcome
+            && role == Some(Role::Reviewer)
+            && set.settled()
+            && let Err(e) = self.place_images(id, set)
+        {
+            outcome = Outcome::Failed { error: format!("adding the images to the branch failed: {e:#}") };
+        }
+
         let t = self.board.get(id).cloned().context("ticket vanished")?;
         let from = t.meta.status;
         let summary = outcome_name(&outcome);
@@ -343,8 +383,15 @@ impl Orchestrator {
             }
         };
         let effect = self.autonomy_gate(&mut next, effect);
+        let handed_in = matches!(role, Some(Role::Coder | Role::Reviewer))
+            && t.meta.kind != Kind::Asset
+            && matches!(summary.as_str(), "submit_for_review" | "approve" | "request_changes");
         let actor = role.map_or("dibber".to_string(), |r| format!("agent:{}", r.as_str()));
         self.save(next, Some(from), &actor, Some((&model, &usage)))?;
+        // Before the effect, which may merge this and finish its request.
+        if handed_in && let Err(e) = self.file_asked(id) {
+            self.emit(Event::Error(format!("{id}: the images it asked for could not be filed: {e:#}")));
+        }
         if let Some(role) = role {
             self.emit(Event::RunFinished { ticket: id.to_string(), role, outcome: summary });
         }
@@ -380,6 +427,11 @@ impl Orchestrator {
             _ => return effect,
         };
         if gate == Gate::Always {
+            return effect;
+        }
+        // Nobody has seen these: the chat model can't, so you do.
+        if t.meta.kind == Kind::Asset && t.meta.assets.as_ref().is_some_and(|s| s.unseen) {
+            workflow::note_waiting(t, &["the chat model can't see images, so nobody has looked at these".into()]);
             return effect;
         }
         // Whatever the gate, anything bigger than `max_size` goes to you.
@@ -422,6 +474,8 @@ pub(super) struct Job {
     pub(super) ctx: ToolCtx,
     pub(super) max_turns: u32,
     pub(super) transcript: PathBuf,
+    /// What the run does about images, if anything (`art.rs`).
+    pub(super) images: Option<ImageStep>,
 }
 
 impl Job {
@@ -467,8 +521,18 @@ impl Job {
             Ok(())
         };
         let outcome = match services {
+            Ok(()) if matches!(self.images, Some(ImageStep::Look(_))) => self.look_at_images(&mut on_event),
             Ok(()) => {
-                agent::run(&self.spec, &self.input, self.provider.as_ref(), &self.ctx, self.max_turns, &mut on_event)
+                let outcome = agent::run(
+                    &self.spec,
+                    &self.input,
+                    self.provider.as_ref(),
+                    &self.ctx,
+                    self.max_turns,
+                    &mut on_event,
+                );
+                self.look_in_place(&outcome, &mut on_event);
+                self.plan_images(outcome, &mut on_event)
             }
             Err(e) => Outcome::Failed { error: format!("The project's services didn't start: {e:#}") },
         };
@@ -497,6 +561,84 @@ impl Job {
             run,
             msg: WorkerMsg::Done { outcome: Box::new(outcome), usage, model: self.model },
         });
+    }
+}
+
+impl Job {
+    /// Ask the model as an agent run would: wait for a turn, retry, count tokens.
+    fn ask(
+        &self,
+        msgs: &[Msg],
+        tools: &[ToolSpec],
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<ChatResponse, Box<Outcome>> {
+        let reply = agent::ask_model(&self.spec, self.provider.as_ref(), msgs, tools, &self.ctx, on_event)?;
+        on_event(AgentEvent::Usage(reply.usage.clone()));
+        Ok(reply)
+    }
+
+    /// The refiner proposed a spec: plan its images while the model is warm.
+    /// Without a plan the spec still stands, and the log says why.
+    fn plan_images(&self, mut outcome: Outcome, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
+        let (Some(ImageStep::Plan(p)), Outcome::ProposeSpec(spec)) = (&self.images, &mut outcome) else {
+            return outcome;
+        };
+        if spec.tickets.is_empty() {
+            return outcome;
+        }
+        on_event(AgentEvent::Text { text: "\nPlanning the images it needs...\n".into() });
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
+        match assets::plan::plan(&p.prompt, &p.request, spec, &p.project, &mut ask) {
+            Ok(images) => spec.images = images,
+            Err(e) => match *e {
+                Outcome::Failed { error } => {
+                    let text = format!("No images are planned, because the plan couldn't be read: {error}\n");
+                    on_event(AgentEvent::Text { text });
+                }
+                stopped => return stopped,
+            },
+        }
+        outcome
+    }
+
+    /// The reviewer approved: look once more at the generated images on its
+    /// screenshots, and send back what doesn't work there. Never holds up the
+    /// ticket: the correction comes after it.
+    fn look_in_place(&self, outcome: &Outcome, on_event: &mut dyn FnMut(AgentEvent)) {
+        let (Some(ImageStep::InPlace { desk, prompt }), Outcome::Approve { .. }) = (&self.images, outcome) else {
+            return;
+        };
+        let asked = desk.asked().unwrap_or_default();
+        let images: Vec<_> = desk.correctable().filter(|a| !asked.iter().any(|x| x.asset.path == a.path)).collect();
+        let shots: Vec<Vec<u8>> =
+            self.input.images.iter().filter(|(name, _)| !name.ends_with("(before)")).map(|(_, b)| b.clone()).collect();
+        if images.is_empty() || shots.is_empty() || !self.provider.vision() {
+            return;
+        }
+        on_event(AgentEvent::Text { text: "\nLooking at the generated images on the screenshots...\n".into() });
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
+        let back = assets::judge::in_place(&images, shots, prompt, &mut ask).unwrap_or_default();
+        for (path, problem, change) in back {
+            let text = match desk.send_back(&path, &problem, &change, None) {
+                Ok(()) => format!("`{path}` goes back: {problem}\n"),
+                Err(e) => format!("{e:#}\n"),
+            };
+            on_event(AgentEvent::Text { text });
+        }
+    }
+
+    fn look_at_images(&mut self, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
+        let Some(ImageStep::Look(Look { mut set, folder, prompt })) = self.images.take() else {
+            return Outcome::Cancelled;
+        };
+        let sees = self.provider.vision();
+        let events = std::cell::RefCell::new(on_event);
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, &mut |e| (events.borrow_mut())(e));
+        let mut say = |text: String| (events.borrow_mut())(AgentEvent::Text { text });
+        match assets::judge::judge(&mut set, &folder, &prompt, sees, &mut ask, &mut say) {
+            Ok(()) => Outcome::Images(Box::new(set)),
+            Err(outcome) => *outcome,
+        }
     }
 }
 
