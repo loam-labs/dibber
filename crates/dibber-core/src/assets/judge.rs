@@ -17,11 +17,21 @@ struct Judged {
     #[serde(default)]
     saw: String,
     best: usize,
+    /// The letters it sees. Asked for on its own: left to a free description,
+    /// the model accepted a drawing with a word stamped across it.
+    #[serde(default)]
+    letters: String,
     verdict: Verdict,
     #[serde(default)]
     defect: String,
     #[serde(default)]
     instruction: String,
+}
+
+/// "none", "None.", "no letters" and nothing at all mean none.
+fn is_none(answer: &str) -> bool {
+    let a = answer.trim().trim_matches(['.', '"', '(', ')']).to_lowercase();
+    a.is_empty() || a.starts_with("no ") || ["none", "no", "n/a", "nothing"].contains(&a.as_str())
 }
 
 fn tool() -> ToolSpec {
@@ -30,10 +40,16 @@ fn tool() -> ToolSpec {
         description: "Your verdict on this image.".into(),
         parameters: json!({
             "type": "object",
-            "required": ["saw", "best", "verdict", "defect", "instruction"],
+            "required": ["best", "saw", "letters", "missing", "extra", "verdict", "defect", "instruction"],
             "properties": {
-                "saw": { "type": "string", "description": "What the best candidate really shows" },
                 "best": { "type": "integer", "description": "The number of the best candidate" },
+                "saw": { "type": "string", "description": "What the best candidate really shows" },
+                "letters": {
+                    "type": "string",
+                    "description": "Every letter, word, stamp or watermark on it, copied exactly, or none"
+                },
+                "missing": { "type": "string", "description": "What was asked for and isn't there, or none" },
+                "extra": { "type": "string", "description": "What is there and wasn't asked for, or none" },
                 "verdict": { "type": "string", "enum": ["accept", "fix", "redo"] },
                 "defect": { "type": "string", "description": "What is wrong with it. Empty when accepted" },
                 "instruction": {
@@ -120,7 +136,8 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
 
     let mut msgs = vec![Msg::System(prompt.to_string()), Msg::UserImages { text, images }];
     let mut wrong = String::new();
-    for _ in 0..2 {
+    let mut doubted = false;
+    for _ in 0..3 {
         let reply = ask(&msgs, &[tool()])?;
         let read = reply.tool_calls.first().ok_or("no `judge_image` call".to_string()).and_then(|c| {
             let j: Judged = serde_json::from_str(&c.arguments).map_err(|e| e.to_string())?;
@@ -129,6 +146,13 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
             }
             if j.verdict != Verdict::Accept && j.defect.trim().is_empty() {
                 return Err("name the `defect`, or accept the image".into());
+            }
+            if j.verdict == Verdict::Accept && !is_none(&j.letters) && !doubted {
+                doubted = true; // once: a shop sign may well have letters
+                return Err(format!(
+                    "you accepted a picture with letters on it: {}. That is only right if they were asked for",
+                    j.letters.trim()
+                ));
             }
             Ok(j)
         });
@@ -150,7 +174,7 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
         }
         msgs.push(Msg::User(format!("That didn't work: {wrong}. Call `judge_image` again.")));
     }
-    // No clear verdict twice: that is for you to look at, not for a loop.
+    // Never a clear verdict: that is for you to look at, not for a loop.
     a.best = a.best.take().or(names.first().cloned());
     let defect = format!("the reviewer gave no clear verdict: {wrong}");
     a.looks.push(Look {
@@ -227,7 +251,7 @@ mod tests {
     fn an_unclear_verdict_is_asked_again_and_then_yours() {
         let vague = || verdict(json!({ "saw": "", "best": 1, "verdict": "redo", "defect": "", "instruction": "" }));
         let mut set = made();
-        let asked = run(&mut set, true, vec![vague(), vague()]);
+        let asked = run(&mut set, true, vec![vague(), vague(), vague()]);
         assert!(asked[1].contains("name the `defect`"));
         assert_eq!((set.items[0].state, set.items[0].best.as_deref()), (State::Stuck, Some("new")));
     }
@@ -251,6 +275,23 @@ mod tests {
         run(&mut set, true, vec![]);
         assert_eq!((set.items[0].state, set.items[0].round), (State::Wanted, 1));
         assert_eq!(set.items[0].looks[0].defect, "it is blank");
+    }
+
+    #[test]
+    fn letters_nobody_asked_for_are_questioned_once() {
+        let with = |letters: &str, v: &str| {
+            verdict(json!({ "saw": "a crow", "best": 1, "letters": letters, "verdict": v,
+                            "defect": if v == "accept" { "" } else { "stamped" }, "instruction": "Remove the word" }))
+        };
+        let mut set = made();
+        let asked = run(&mut set, true, vec![with("SAMPLE", "accept"), with("SAMPLE", "fix")]);
+        assert!(asked[1].contains("letters on it: SAMPLE"), "{}", asked[1]);
+        assert_eq!(set.items[0].change.as_ref().unwrap().how, How::Edit);
+        let mut set = made();
+        run(&mut set, true, vec![with("OPEN", "accept"), with("OPEN", "accept")]);
+        assert_eq!(set.items[0].state, State::Accepted, "a shop sign");
+        let mut set = made();
+        assert_eq!(run(&mut set, true, vec![with("None.", "accept")]).len(), 1);
     }
 
     /// Look again at images a real run made, five times each, with the chat
