@@ -1,0 +1,338 @@
+//! Asks a server to make one asset: a request in, a file's bytes out.
+//!
+//! Images use the OpenAI images API (`POST /v1/images/generations`), which
+//! most local image servers speak. That API can't say "change this one thing",
+//! so editing is an extra some servers have; the others make a new image.
+
+use std::fmt;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde_json::{Value, json};
+
+use crate::llm::ModelServer;
+use crate::llm::residency::{call, host_of};
+
+/// The first image also loads the model from disk.
+const MAKE_TIMEOUT: Duration = Duration::from_secs(300);
+const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One image to make.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub prompt: String,
+    /// In pixels. See [`render_size`] for sizes image models accept.
+    pub width: u32,
+    pub height: u32,
+    pub seed: u32,
+}
+
+/// Why there is no image.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MakeError {
+    /// The server can't be reached or stopped answering: nothing else will work either.
+    Down(String),
+    /// The graphics card is full.
+    OutOfMemory(String),
+    /// The server said no to this one.
+    Refused(String),
+}
+
+impl fmt::Display for MakeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (MakeError::Down(m) | MakeError::OutOfMemory(m) | MakeError::Refused(m)) = self;
+        f.write_str(m)
+    }
+}
+
+impl std::error::Error for MakeError {}
+
+/// Something that makes assets.
+pub trait AssetMaker: Send + Sync {
+    /// Make one from its description.
+    fn make(&self, ask: &Ask) -> Result<Vec<u8>, MakeError>;
+
+    /// Change one thing about `source`; the prompt says what. None = this
+    /// server or model can't edit.
+    fn edit(&self, _source: &[u8], _ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
+        Ok(None)
+    }
+
+    /// Take the model out of memory. False = the server has no call for it.
+    fn unload(&self) -> Result<bool, MakeError> {
+        Ok(false)
+    }
+}
+
+/// An image model behind the OpenAI images API.
+pub struct ImageServer {
+    server: ModelServer,
+    host: String,
+    /// Unsloth Studio: its own API also edits and unloads.
+    unsloth: bool,
+}
+
+impl ImageServer {
+    pub fn new(server: ModelServer) -> Self {
+        let host = host_of(&server.base_url);
+        let unsloth = call(&format!("{host}/v1/models"), server.api_key.as_deref(), None, Duration::from_secs(5))
+            .is_ok_and(|(code, v)| code == 200 && v["data"][0]["owned_by"] == "unsloth-studio");
+        Self { server, host, unsloth }
+    }
+
+    fn post(&self, path: &str, body: Value) -> Result<Value, MakeError> {
+        let url = format!("{}{path}", self.host);
+        match call(&url, self.server.api_key.as_deref(), Some(body), MAKE_TIMEOUT) {
+            Err(e) => Err(MakeError::Down(format!("The image server didn't answer: {e}"))),
+            Ok((200..=299, v)) => Ok(v),
+            Ok((code, v)) => Err(classify(code, &v, &self.server)),
+        }
+    }
+
+    /// The picture in an answer: inline, or behind a url.
+    fn picture(&self, v: &Value) -> Result<Vec<u8>, MakeError> {
+        if let Some(b64) = v["b64_json"].as_str() {
+            let b64 = b64.rsplit(',').next().unwrap_or(b64); // some send a data url
+            return BASE64
+                .decode(b64)
+                .map_err(|e| MakeError::Refused(format!("The image server sent an image that can't be read: {e}")));
+        }
+        let Some(url) = v["url"].as_str() else {
+            return Err(MakeError::Refused("The image server answered without an image.".into()));
+        };
+        let ours = url.starts_with('/');
+        let full = if ours { format!("{}{url}", self.host) } else { url.to_string() };
+        let mut req = ureq::AgentBuilder::new().timeout(ASK_TIMEOUT).build().get(&full);
+        // The key only goes to the server it belongs to.
+        if let Some(k) = self.server.api_key.as_deref().filter(|_| ours) {
+            req = req.set("Authorization", &format!("Bearer {k}"));
+        }
+        let mut bytes = vec![];
+        req.call().map_err(|e| MakeError::Refused(format!("The finished image couldn't be fetched: {e}"))).and_then(
+            |r| {
+                std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 64 << 20), &mut bytes)
+                    .map_err(|e| MakeError::Refused(format!("The finished image couldn't be fetched: {e}")))
+            },
+        )?;
+        Ok(bytes)
+    }
+}
+
+impl AssetMaker for ImageServer {
+    fn make(&self, ask: &Ask) -> Result<Vec<u8>, MakeError> {
+        let standard = json!({
+            "model": self.server.model,
+            "prompt": ask.prompt,
+            "size": format!("{}x{}", ask.width, ask.height),
+            "n": 1,
+        });
+        let mut full = standard.clone();
+        full["response_format"] = json!("b64_json");
+        full["seed"] = json!(ask.seed);
+        let v = match self.post("/v1/images/generations", full) {
+            // Stricter servers refuse the two fields they don't know.
+            Err(MakeError::Refused(m)) if m.contains("seed") || m.contains("response_format") => {
+                self.post("/v1/images/generations", standard)?
+            }
+            other => other?,
+        };
+        self.picture(&v["data"][0])
+    }
+
+    fn edit(&self, source: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
+        if !self.unsloth {
+            return Ok(None);
+        }
+        // Which of the two a model takes depends on its family: FLUX.2 klein
+        // refuses `edit` and follows the same instruction as `reference`.
+        for workflow in ["edit", "reference"] {
+            let answer = self.post(
+                "/api/inference/images/generate",
+                json!({
+                    "prompt": ask.prompt,
+                    "init_image": BASE64.encode(source),
+                    "workflow": workflow,
+                    "width": ask.width,
+                    "height": ask.height,
+                    "seed": ask.seed,
+                }),
+            );
+            match answer {
+                Ok(v) => return self.picture(&v["images"][0]).map(Some),
+                Err(MakeError::Refused(m)) if m.contains("not supported") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
+    fn unload(&self) -> Result<bool, MakeError> {
+        if !self.unsloth {
+            return Ok(false);
+        }
+        self.post("/api/inference/images/unload", json!({})).map(|_| true)
+    }
+}
+
+fn classify(code: u16, body: &Value, server: &ModelServer) -> MakeError {
+    let said = [&body["error"]["message"], &body["detail"], &body["error"], &body["message"]]
+        .iter()
+        .find_map(|v| v.as_str())
+        .map_or_else(|| body.to_string(), String::from);
+    let said: String = said.chars().take(400).collect();
+    let lower = said.to_lowercase();
+    if lower.contains("out of memory") || lower.contains("not enough memory") || lower.contains("insufficient memory") {
+        return MakeError::OutOfMemory(format!("The graphics card ran out of memory: {said}"));
+    }
+    match code {
+        401 | 403 if server.api_key_env.is_empty() => {
+            MakeError::Refused("The image server wants an API key. Name its environment variable in Settings.".into())
+        }
+        401 | 403 => MakeError::Refused(format!("The image server refused the API key in {}.", server.api_key_env)),
+        502..=504 => MakeError::Down(format!("The image server isn't ready: HTTP {code} {said}")),
+        _ => MakeError::Refused(format!("The image server said no: HTTP {code} {said}")),
+    }
+}
+
+/// The size to ask an image model for when `width` x `height` is wanted.
+/// Models draw best near 1024 pixels and want multiples of 16, so small art
+/// is made large and scaled down afterwards.
+pub fn render_size(width: u32, height: u32) -> (u32, u32) {
+    let (w, h) = (width.max(1) as f64, height.max(1) as f64);
+    let scale = w.max(h).clamp(1024.0, 2048.0) / w.max(h);
+    let fit = |v: f64| (((v * scale / 16.0).round() * 16.0) as u32).clamp(256, 2048);
+    (fit(w), fit(h))
+}
+
+/// The ids of a server's image models. Servers mark them differently, so one
+/// that doesn't mark them is judged by the model's name.
+pub fn list_image_models(base_url: &str, api_key: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let (code, v) = call(&url, api_key, None, Duration::from_secs(5))?;
+    if code != 200 {
+        anyhow::bail!("{url} answered HTTP {code}");
+    }
+    let mut ids: Vec<String> = v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| makes_images(m))
+        .filter_map(|m| m["id"].as_str().map(String::from))
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+fn makes_images(m: &Value) -> bool {
+    if let Some(task) = m["task"].as_str() {
+        return task == "text-to-image";
+    }
+    if let Some(out) = m["architecture"]["output_modalities"].as_array() {
+        return out.iter().any(|o| o == "image");
+    }
+    let id = m["id"].as_str().unwrap_or("").to_lowercase();
+    ["flux", "stable-diffusion", "sdxl", "dall-e", "gpt-image", "qwen-image", "z-image"].iter().any(|n| id.contains(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::fake_http::{FakeHttp, Reply};
+
+    fn server(url: &str) -> ModelServer {
+        ModelServer {
+            name: "klein".into(),
+            model: "klein".into(),
+            base_url: format!("{url}/v1"),
+            api_key: Some("k".into()),
+            api_key_env: "IMG_KEY".into(),
+        }
+    }
+
+    fn ask() -> Ask {
+        Ask { prompt: "a red barrel".into(), width: 1024, height: 512, seed: 7 }
+    }
+
+    fn unsloth_models() -> Reply {
+        Reply::json(json!({ "data": [{ "id": "klein", "owned_by": "unsloth-studio" }] }))
+    }
+
+    #[test]
+    fn makes_an_image_and_falls_back_to_the_standard_fields() {
+        let http = FakeHttp::start(|_, path, body| match path {
+            "/v1/images/generations" if body.get("seed").is_some() => {
+                Reply::status(400, r#"{"error": {"message": "Unknown parameter: 'seed'"}}"#)
+            }
+            "/v1/images/generations" => {
+                assert_eq!((&body["size"], &body["model"]), (&json!("1024x512"), &json!("klein")));
+                Reply::json(json!({ "data": [{ "b64_json": BASE64.encode("png") }] }))
+            }
+            _ => Reply::status(404, ""),
+        });
+        let s = ImageServer::new(server(&http.url));
+        assert_eq!(s.make(&ask()).unwrap(), b"png");
+        assert_eq!(s.edit(b"x", &ask()).unwrap(), None, "the standard API has no edit");
+        assert!(!s.unload().unwrap());
+    }
+
+    #[test]
+    fn edits_with_whichever_workflow_the_model_takes() {
+        let http = FakeHttp::start(|_, path, body| match path {
+            "/v1/models" => unsloth_models(),
+            "/api/inference/images/generate" if body["workflow"] == "edit" => Reply::status(
+                400,
+                r#"{"detail": "Instruction editing is not supported for the 'klein' model family."}"#,
+            ),
+            "/api/inference/images/generate" => {
+                assert_eq!(body["init_image"], json!(BASE64.encode("before")));
+                Reply::json(json!({ "images": [{ "url": "/img/1" }] }))
+            }
+            "/img/1" => Reply::status(200, "after"),
+            "/api/inference/images/unload" => Reply::json(json!({ "loaded": false })),
+            _ => Reply::status(404, ""),
+        });
+        let s = ImageServer::new(server(&http.url));
+        assert_eq!(s.edit(b"before", &ask()).unwrap().unwrap(), b"after");
+        assert!(s.unload().unwrap());
+    }
+
+    #[test]
+    fn failures_say_what_to_do_next() {
+        let fail = |code: u16, body: &'static str| {
+            let http = FakeHttp::start(move |_, _, _| Reply::status(code, body));
+            ImageServer::new(server(&http.url)).make(&ask()).unwrap_err()
+        };
+        assert!(matches!(fail(500, r#"{"detail": "CUDA out of memory"}"#), MakeError::OutOfMemory(_)));
+        assert!(matches!(fail(503, "loading"), MakeError::Down(_)));
+        assert!(matches!(fail(400, r#"{"detail": "bad size"}"#), MakeError::Refused(m) if m.contains("bad size")));
+        assert!(matches!(fail(401, "{}"), MakeError::Refused(m) if m.contains("IMG_KEY")));
+        let gone = {
+            let http = FakeHttp::start(|_, _, _| Reply::status(404, ""));
+            server(&http.url)
+        };
+        assert!(matches!(ImageServer::new(gone).make(&ask()), Err(MakeError::Down(_))));
+    }
+
+    #[test]
+    fn small_art_is_drawn_large() {
+        assert_eq!(render_size(64, 64), (1024, 1024));
+        assert_eq!(render_size(1280, 720), (1280, 720));
+        assert_eq!(render_size(4000, 2000), (2048, 1024));
+        assert_eq!(render_size(1000, 50), (1024, 256), "thinner than models draw");
+    }
+
+    #[test]
+    fn finds_the_image_models() {
+        let http = FakeHttp::start(|_, _, _| {
+            Reply::json(json!({ "data": [
+                { "id": "qwen-chat", "task": "text-generation" },
+                { "id": "klein", "task": "text-to-image" },
+                { "id": "banana", "architecture": { "output_modalities": ["image", "text"] } },
+                { "id": "FLUX.1-dev" },
+                { "id": "llama" },
+            ] }))
+        });
+        assert_eq!(list_image_models(&format!("{}/v1", http.url), None).unwrap(), ["FLUX.1-dev", "banana", "klein"]);
+    }
+}

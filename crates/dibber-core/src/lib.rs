@@ -58,6 +58,7 @@
 pub mod agent;
 pub mod archive;
 pub mod ask;
+pub mod assets;
 pub mod assumptions;
 pub mod autonomy;
 pub mod bench;

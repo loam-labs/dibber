@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use dibber_core::assets::maker::list_image_models;
 use dibber_core::assumptions;
 use dibber_core::autonomy::Gate;
 use dibber_core::config::{
@@ -50,7 +51,7 @@ pub struct SettingsSaved;
 /// One entry in a model dropdown. Values: `""` = default, `m:<name>` = a
 /// configured model, `f:<provider>\n<id>` = fetched from a provider, not yet added.
 #[derive(Clone)]
-struct Choice {
+pub(crate) struct Choice {
     value: String,
     title: SharedString,
 }
@@ -65,13 +66,15 @@ impl SelectItem for Choice {
     }
 }
 
-type ModelSelect = Entity<SelectState<SearchableVec<Choice>>>;
+pub(crate) type ModelSelect = Entity<SelectState<SearchableVec<Choice>>>;
 
 /// What a dropdown sets.
 #[derive(Clone)]
 enum Target {
     Role(Role),
     Tier(String),
+    /// The model that makes images.
+    Images,
 }
 
 enum Fetch {
@@ -116,12 +119,14 @@ struct RoleRow {
 }
 
 pub struct SettingsView {
-    draft: GlobalConfig,
-    dirty: bool,
+    pub(crate) draft: GlobalConfig,
+    pub(crate) dirty: bool,
     providers: Vec<ProviderRow>,
     models: Vec<ModelRow>,
     role_rows: Vec<RoleRow>,
     fetched: BTreeMap<String, Fetch>,
+    /// The models that make images, per provider.
+    pub(crate) image_models: BTreeMap<String, Vec<String>>,
     selects: Vec<(Target, ModelSelect)>,
     /// The open project, to show (and clear) its `[roles]` overrides.
     project: Option<(PathBuf, ProjectConfig)>,
@@ -132,11 +137,13 @@ pub struct SettingsView {
     page: Page,
     /// Show assumptions already confirmed or rejected.
     show_reviewed: bool,
-    message: Option<(bool, String)>,
+    pub(crate) message: Option<(bool, String)>,
     /// New versions: Settings > Updates draws from it and drives it.
     updater: Entity<Updater>,
     /// Settings > GitHub (`settings_github.rs`).
     pub(crate) github: crate::settings_github::GitHubCard,
+    /// Settings > Models > Images (`settings_images.rs`).
+    pub(crate) image_test: crate::settings_images::ImageTest,
     _subs: Vec<Subscription>,
     _updater_sub: Subscription,
 }
@@ -169,6 +176,7 @@ impl SettingsView {
             models: vec![],
             role_rows: vec![],
             fetched: BTreeMap::new(),
+            image_models: BTreeMap::new(),
             selects: vec![],
             project: None,
             ledger: vec![],
@@ -178,6 +186,7 @@ impl SettingsView {
             message: None,
             updater,
             github: Default::default(),
+            image_test: Default::default(),
             _subs: vec![],
             _updater_sub,
         };
@@ -299,7 +308,7 @@ impl SettingsView {
     }
 
     /// Copy what's typed in the inputs into the draft.
-    fn read_inputs(&mut self, cx: &App) -> Result<(), String> {
+    pub(crate) fn read_inputs(&mut self, cx: &App) -> Result<(), String> {
         for r in &self.providers {
             let raw = r.max_concurrent.read(cx).value().trim().to_string();
             let max = if raw.is_empty() {
@@ -409,10 +418,21 @@ impl SettingsView {
         out
     }
 
+    fn choices_for(&self, target: &Target) -> Vec<Choice> {
+        match target {
+            Target::Role(_) => self.choices(true),
+            Target::Tier(_) => self.choices(false),
+            Target::Images => {
+                self.image_choices().into_iter().map(|(value, title)| Choice { value, title: title.into() }).collect()
+            }
+        }
+    }
+
     fn current(&self, target: &Target) -> String {
         let model = match target {
             Target::Role(r) => self.draft.roles.get(r.as_str()).and_then(|c| c.model_name()),
             Target::Tier(t) => self.draft.tiers.get(t).map(String::as_str),
+            Target::Images => return self.current_image_model(),
         };
         model.map(|m| format!("m:{m}")).unwrap_or_default()
     }
@@ -420,10 +440,12 @@ impl SettingsView {
     fn build_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selects.clear();
         self._subs.clear();
+        self.check_batching();
         let mut targets: Vec<Target> = ROLES.iter().map(|r| Target::Role(*r)).collect();
         targets.extend(self.draft.tiers.keys().map(|t| Target::Tier(t.clone())));
+        targets.push(Target::Images);
         for target in targets {
-            let items = SearchableVec::new(self.choices(matches!(target, Target::Role(_))));
+            let items = SearchableVec::new(self.choices_for(&target));
             let current = self.current(&target);
             let state = cx.new(|cx| {
                 let mut s = SelectState::new(items, None, window, cx).searchable(true);
@@ -441,8 +463,9 @@ impl SettingsView {
 
     /// Refresh every dropdown's items (after a fetch or a new model).
     fn refresh_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_batching();
         for (target, state) in &self.selects {
-            let items = SearchableVec::new(self.choices(matches!(target, Target::Role(_))));
+            let items = SearchableVec::new(self.choices_for(target));
             let current = self.current(target);
             state.update(cx, |s, cx| {
                 s.set_items(items, window, cx);
@@ -452,6 +475,13 @@ impl SettingsView {
     }
 
     fn pick(&mut self, target: Target, value: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(target, Target::Images) {
+            self.pick_image_model(value.as_deref().unwrap_or(""));
+            self.dirty = true;
+            self.message = None;
+            cx.notify();
+            return;
+        }
         let model = match value.as_deref() {
             None | Some("") => None,
             Some(v) => self.register(v),
@@ -485,7 +515,7 @@ impl SettingsView {
                 self.draft.tiers.insert(t.clone(), m);
             }
             // A tier always needs a model; ignore clearing it.
-            (Target::Tier(_), None) => {}
+            (Target::Tier(_), None) | (Target::Images, _) => {}
         }
         self.dirty = true;
         self.message = None;
@@ -537,9 +567,14 @@ impl SettingsView {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { list_models(&p.base_url, key.as_deref()).map_err(|e| format!("{e:#}")) })
+                .spawn(async move {
+                    let images = list_image_models(&p.base_url, key.as_deref()).unwrap_or_default();
+                    (list_models(&p.base_url, key.as_deref()).map_err(|e| format!("{e:#}")), images)
+                })
                 .await;
             this.update_in(cx, |v, window, cx| {
+                let (result, images) = result;
+                v.image_models.insert(provider.clone(), images);
                 v.fetched.insert(
                     provider,
                     match result {
@@ -575,7 +610,10 @@ impl SettingsView {
     fn remove_provider(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.draft.models.iter().find(|(_, m)| m.provider == name).map(|(n, _)| n) {
             self.message = Some((false, format!("Model {m} uses {name}. Remove that model first.")));
+        } else if self.draft.assets.image_provider == name {
+            self.message = Some((false, format!("The image model uses {name}. Pick another image model first.")));
         } else {
+            self.image_models.remove(name);
             self.draft.providers.remove(name);
             self.fetched.remove(name);
             self.dirty = true;
@@ -1190,6 +1228,10 @@ impl SettingsView {
 
     // -- render -------------------------------------------------------------
 
+    pub(crate) fn image_select(&self) -> Option<ModelSelect> {
+        self.select_for(&Target::Images)
+    }
+
     fn select_for(&self, target: &Target) -> Option<ModelSelect> {
         self.selects.iter().find(|(t, _)| same(t, target)).map(|(_, s)| s.clone())
     }
@@ -1429,6 +1471,7 @@ fn same(a: &Target, b: &Target) -> bool {
     match (a, b) {
         (Target::Role(x), Target::Role(y)) => x == y,
         (Target::Tier(x), Target::Tier(y)) => x == y,
+        (Target::Images, Target::Images) => true,
         _ => false,
     }
 }
@@ -1534,6 +1577,7 @@ impl Render for SettingsView {
                 }),
             Page::Models => v_flex()
                 .child(self.render_roles(cx))
+                .child(self.render_images(cx))
                 .child(self.render_providers(cx))
                 .child(self.render_tiers(cx))
                 .child(self.render_models(cx)),

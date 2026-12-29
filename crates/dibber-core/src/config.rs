@@ -501,29 +501,37 @@ impl GlobalConfig {
         let Some(p) = self.providers.get(&a.image_provider).filter(|_| !a.image_model.trim().is_empty()) else {
             return false;
         };
-        a.batch.unwrap_or_else(|| on_this_machine(&p.base_url) && !self.local_chat_models().is_empty())
+        a.batch.unwrap_or_else(|| on_this_machine(&p.base_url) && !self.local_chats().is_empty())
     }
 
     /// The chat models on this machine that a tier or role uses: what an asset
     /// pass unloads first.
     pub fn local_chat_models(&self) -> Vec<ModelServer> {
+        let server = |(name, m): (&str, &ModelConfig)| {
+            let p = self.providers.get(&m.provider)?;
+            Some(ModelServer {
+                name: name.to_string(),
+                model: m.model.clone(),
+                base_url: p.base_url.trim_end_matches('/').to_string(),
+                api_key: self.provider_key(&m.provider).ok().flatten(),
+                api_key_env: p.api_key_env.clone(),
+            })
+        };
+        self.local_chats().into_iter().filter_map(server).collect()
+    }
+
+    /// Their names and config, one per model on a server.
+    fn local_chats(&self) -> Vec<(&str, &ModelConfig)> {
         let used = self.tiers.values().map(String::as_str).chain(self.roles.values().filter_map(|c| c.model_name()));
         let used: std::collections::BTreeSet<&str> = used.collect();
-        let mut found: Vec<ModelServer> = vec![];
+        let mut found: Vec<(&str, &ModelConfig)> = vec![];
         for name in used {
             let Some(m) = self.models.get(name) else { continue };
             let Some(p) = self.providers.get(&m.provider) else { continue };
-            let base_url = p.base_url.trim_end_matches('/').to_string();
-            if found.iter().any(|f| f.base_url == base_url && f.model == m.model) || !on_this_machine(&base_url) {
-                continue;
+            let listed = found.iter().any(|(_, f)| f.provider == m.provider && f.model == m.model);
+            if !listed && on_this_machine(&p.base_url) {
+                found.push((name, m));
             }
-            found.push(ModelServer {
-                name: name.to_string(),
-                model: m.model.clone(),
-                base_url,
-                api_key: self.provider_key(&m.provider).ok().flatten(),
-                api_key_env: p.api_key_env.clone(),
-            });
         }
         found
     }
@@ -559,6 +567,10 @@ impl GlobalConfig {
             {
                 out.push(format!("role '{role}' points at unknown model '{m}'"));
             }
+        }
+        let a = &self.assets;
+        if !a.image_model.is_empty() && !self.providers.contains_key(&a.image_provider) {
+            out.push(format!("the image model uses unknown provider '{}'", a.image_provider));
         }
         out
     }
@@ -1294,6 +1306,41 @@ pub fn ensure_ignored(repo: &Path, entries: &[&str]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn images_take_turns_with_chat_only_on_one_machine() {
+        let mut g: GlobalConfig = toml::from_str(
+            r#"
+            [providers.chat]
+            base_url = "http://127.0.0.1:8080/v1"
+            [providers.images]
+            base_url = "http://localhost:8888/v1"
+            [providers.cloud]
+            base_url = "http://192.0.2.1/v1"
+            [models.qwen]
+            provider = "chat"
+            model = "qwen4"
+            [tiers]
+            local = "qwen"
+            strong = "qwen"
+            "#,
+        )
+        .unwrap();
+        g.roles.clear();
+        assert!(!g.batches_assets(), "no image model picked");
+        assert!(g.image_server().unwrap().is_none());
+        g.assets.image_provider = "images".into();
+        g.assets.image_model = "klein".into();
+        assert!(g.batches_assets());
+        assert!(g.resolve_model("qwen").unwrap().shares_gpu);
+        assert_eq!(g.local_chat_models().iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["qwen4"]);
+        g.assets.batch = Some(false);
+        assert!(!g.resolve_model("qwen").unwrap().shares_gpu);
+        g.assets = AssetsConfig { image_provider: "cloud".into(), image_model: "klein".into(), batch: None };
+        assert!(!g.batches_assets(), "a server elsewhere doesn't need this card");
+        g.assets.image_provider = "gone".into();
+        assert_eq!(g.validate().len(), 1);
+    }
+
     #[test]
     fn parallel_warning_needs_a_shared_app() {
         let mut p = super::ProjectConfig { max_parallel: 3, ..Default::default() };

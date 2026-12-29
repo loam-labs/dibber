@@ -11,6 +11,8 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::residency::Resident;
+
 /// How often a waiter looks at the cancel flag.
 const SLICE: Duration = Duration::from_millis(250);
 /// How often a long wait says it is still waiting.
@@ -24,8 +26,9 @@ struct State {
     pass: bool,
     /// Passes waiting for it.
     waiting: usize,
-    /// The last pass left the image model loaded for the next one.
-    images_left: bool,
+    /// The last pass left the image model loaded for the next one, which then
+    /// brings these chat models back.
+    left: Option<Vec<Resident>>,
     /// How far the pass is, for whoever waits on it.
     note: String,
 }
@@ -54,30 +57,42 @@ impl Drop for ChatSlot {
 }
 
 /// The card, held alone. Dropping it lets chat calls through again.
-pub struct PassSlot(Arc<Gpu>);
+pub struct PassSlot {
+    gpu: Arc<Gpu>,
+    left: Vec<Resident>,
+}
 
 impl Drop for PassSlot {
     fn drop(&mut self) {
-        let mut s = self.0.lock();
+        let mut s = self.gpu.lock();
         s.pass = false;
         s.note.clear();
         drop(s);
-        self.0.changed.notify_all();
+        self.gpu.changed.notify_all();
     }
 }
 
 impl PassSlot {
     /// Say how far the pass is ("3 of 10 images").
     pub fn note(&self, note: impl Into<String>) {
-        self.0.lock().note = note.into();
+        self.gpu.lock().note = note.into();
     }
 
-    /// Hand the loaded image model to a pass that is already waiting. False =
-    /// nobody waits, so the caller unloads it.
-    pub fn hand_over(&self) -> bool {
-        let mut s = self.0.lock();
-        s.images_left = s.waiting > 0;
-        s.images_left
+    /// Chat models the pass before this one unloaded and left for this one to
+    /// bring back.
+    pub fn take_left(&mut self) -> Vec<Resident> {
+        std::mem::take(&mut self.left)
+    }
+
+    /// Hand the loaded image model, and the chat models to bring back, to a
+    /// pass that is already waiting. Some = nobody waits, so the caller does it.
+    pub fn hand_over(&self, restore: Vec<Resident>) -> Option<Vec<Resident>> {
+        let mut s = self.gpu.lock();
+        if s.waiting == 0 {
+            return Some(restore);
+        }
+        s.left = Some(restore);
+        None
     }
 }
 
@@ -121,9 +136,9 @@ impl Gpu {
             Some(mut s) => {
                 s.waiting -= 1;
                 s.pass = true;
-                s.images_left = false;
+                let left = s.left.take().unwrap_or_default();
                 drop(s);
-                Some(PassSlot(self.clone()))
+                Some(PassSlot { gpu: self.clone(), left })
             }
             None => {
                 self.lock().waiting -= 1;
@@ -143,7 +158,7 @@ impl Gpu {
         let mut s = self.lock();
         let mut said: Option<Instant> = None;
         while !ready(&s) {
-            if cancelled() && !s.images_left {
+            if cancelled() && s.left.is_none() {
                 return None;
             }
             if said.is_none_or(|at| at.elapsed() >= SAY_AGAIN) {
@@ -220,14 +235,14 @@ mod tests {
     fn a_loaded_image_model_is_handed_over_even_to_a_cancelled_waiter() {
         let gpu: Arc<Gpu> = Default::default();
         let first = gpu.pass(&go(), &mut |_| {}).unwrap();
-        assert!(!first.hand_over(), "nobody waits: unload it");
+        assert!(first.hand_over(vec![]).is_some(), "nobody waits: unload it");
         let stop = Arc::new(AtomicBool::new(false));
         let (g, s) = (gpu.clone(), stop.clone());
         let second = std::thread::spawn(move || g.pass(&|| s.load(Ordering::SeqCst), &mut |_| {}).is_some());
         while gpu.lock().waiting == 0 {
             std::thread::yield_now();
         }
-        assert!(first.hand_over());
+        assert!(first.hand_over(vec![]).is_none());
         stop.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(300));
         drop(first);
