@@ -384,8 +384,9 @@ your requests and bugs. The setup card can draft the file from your README.
   every image that is ready, loads the chat model again and looks at the
   results. Code that only needs an image's size starts with a placeholder.
   Rejected versions stay in `.dibber/assets/`, which git ignores. Replace
-  `asset_planner.md` or `asset_reviewer.md` in `.dibber/roles/` to change how
-  images are planned or judged.
+  `asset_planner.md`, `asset_reviewer.md` or `asset_in_place.md` in
+  `.dibber/roles/` to change how images are planned, judged alone and judged on
+  the page.
 - **Ceremonies.** In the **Ceremonies** panel, turn on the *dreamer*, which
   proposes new work for the Backlog, or the *retro*, which looks back every 10
   finished tickets and proposes process changes. Both are off by default, so

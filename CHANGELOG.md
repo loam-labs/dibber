@@ -18,6 +18,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Dibber looks at each image it made. A chat model that reads images accepts
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
+- When a reviewer approves a change, Dibber looks again at the images on its
+  screenshots. One with stray letters or a wrong subject goes back for a
+  correction, and the change still merges.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.

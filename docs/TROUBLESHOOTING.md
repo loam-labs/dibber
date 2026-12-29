@@ -39,8 +39,8 @@ missing ones.
   in Settings.
 - Too little memory is free: close other programs that use the graphics card or
   a lot of memory. Dibber unloads its own chat model first on Basalt, Unsloth
-  Studio, Ollama, LM Studio, llama-swap and llama.cpp's router. With another chat server you free the memory
-  yourself.
+  Studio, Ollama, LM Studio, llama-swap and llama.cpp's router. With another
+  chat server you free the memory yourself.
 - The chat model was loaded again by another program: Dibber stops and tries
   again after two minutes.
 - **Keep the placeholders** carries on without the images.
