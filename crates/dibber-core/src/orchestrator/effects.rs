@@ -126,6 +126,9 @@ impl Orchestrator {
             self.save(t, None, "dibber", None)?;
             ids.push(id);
         }
+        if let Some(parent) = self.board.get(parent_id).cloned() {
+            self.fan_out_images(&parent, &ids)?;
+        }
         Ok(())
     }
 }

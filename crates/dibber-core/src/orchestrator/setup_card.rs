@@ -174,6 +174,7 @@ impl Orchestrator {
                 .join("runs")
                 .join(ONBOARD)
                 .join(format!("{}-onboarder.jsonl", Utc::now().format("%Y%m%d-%H%M%S"))),
+            images: None,
         };
         let run = self.track(ONBOARD, Role::Onboarder, cancel);
         self.emit(Event::RunStarted { ticket: ONBOARD.to_string(), role: Role::Onboarder, model });

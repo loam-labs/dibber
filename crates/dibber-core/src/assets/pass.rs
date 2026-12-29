@@ -1,0 +1,388 @@
+//! One pass: every image that is ready, from every asset ticket, around a
+//! single swap of the models. A plain list worked through in order, without
+//! a model deciding anything.
+//!
+//! Each finished image is a file, written under another name first and then
+//! renamed. A pass that starts again after a crash finds the files and only
+//! makes what is missing. That is all the durability this needs.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use super::ledger::{Asset, AssetSet, CANDIDATES, Change, How, State};
+use super::maker::{Ask, AssetMaker, MakeError};
+use super::picture;
+use super::swap::{AssetSetup, Swap};
+
+/// Drawings per image and round at most, when some fail the code checks.
+const TRIES: u32 = 4;
+/// Seconds before each retry when the image server doesn't answer.
+pub const RETRY_SECS: &[u64] = &[5, 15];
+
+/// One ticket's share of the pass.
+pub struct Work {
+    pub ticket: String,
+    pub set: AssetSet,
+    /// The ticket's own folder under `.dibber/assets/`.
+    pub folder: PathBuf,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Why a ticket's images aren't all made.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Stop {
+    Cancelled,
+    /// Another program loaded the chat model again: try later.
+    ChatCameBack(String),
+    /// The image server or the machine can't do it now. For you.
+    Trouble(String),
+}
+
+/// What the pass tells as it goes, always about one ticket.
+pub enum Told {
+    Say(String),
+    Done(Result<AssetSet, Stop>),
+}
+
+/// Make everything `work` wants. Every ticket gets exactly one `Done`.
+pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&str, Told)) {
+    let all: Vec<(String, Arc<AtomicBool>)> = work.iter().map(|w| (w.ticket.clone(), w.cancel.clone())).collect();
+    let cancelled = || all.iter().all(|(_, c)| c.load(Ordering::Relaxed));
+    let say_all = |text: &str| all.iter().for_each(|(id, _)| tell(id, Told::Say(format!("{text}\n"))));
+    let stop_all = |why: Stop| all.iter().for_each(|(id, _)| tell(id, Told::Done(Err(why.clone()))));
+
+    let started = Instant::now();
+    let swap = match Swap::begin(setup, &cancelled, &mut |note| say_all(note)) {
+        Ok(Some(s)) => s,
+        Ok(None) => return stop_all(Stop::Cancelled),
+        Err(e) => return stop_all(Stop::Trouble(format!("{e:#}"))),
+    };
+    if setup.batch {
+        say_all(&format!("The graphics card is free after {:.0} seconds.", started.elapsed().as_secs_f64()));
+    }
+    let total: usize = work.iter().map(|w| w.set.items.iter().filter(|a| a.state == State::Wanted).count()).sum();
+    let (mut done, making) = (0, Instant::now());
+    let mut stopped: Option<Stop> = None;
+    for w in work {
+        let Work { ticket, mut set, folder, cancel } = w;
+        let maker = Maker { maker: setup.maker.as_ref(), swap: &swap, retry, cancel: &cancel };
+        let style = set.style.clone();
+        for (i, a) in set.items.iter_mut().enumerate().filter(|(_, a)| a.state == State::Wanted) {
+            if stopped.is_some() || cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(chat) = swap.chat_came_back() {
+                stopped = Some(Stop::ChatCameBack(chat.to_string()));
+                break;
+            }
+            swap.note(format!("{done} of {total} images"));
+            // Everyone hears it: a ticket waiting its turn isn't stuck.
+            say_all(&format!("Making image {} of {total}: `{}`", done + 1, a.path));
+            let t = Instant::now();
+            match maker.make(a, &style, &ticket, i, &folder) {
+                Ok(()) => {
+                    let n = a.made.len();
+                    let took = t.elapsed().as_secs_f64();
+                    tell(&ticket, Told::Say(format!("`{}`: {n} candidates in {took:.0} seconds\n", a.path)));
+                    done += 1;
+                }
+                Err(Stop::Cancelled) => {}
+                Err(why) => stopped = Some(why),
+            }
+        }
+        let end = if cancel.load(Ordering::Relaxed) {
+            Err(Stop::Cancelled)
+        } else if let Some(why) = stopped.clone().filter(|_| set.wants()) {
+            Err(why)
+        } else {
+            Ok(set)
+        };
+        if setup.batch && end.is_ok() {
+            let took = making.elapsed().as_secs_f64();
+            tell(&ticket, Told::Say(format!("{done} images in {took:.0} seconds, one swap.\n")));
+        }
+        tell(&ticket, Told::Done(end));
+    }
+}
+
+struct Maker<'a> {
+    maker: &'a dyn AssetMaker,
+    swap: &'a Swap,
+    retry: &'a [u64],
+    cancel: &'a AtomicBool,
+}
+
+impl Maker<'_> {
+    /// Make this round's candidates for one image. A bad image is the next
+    /// look's business; Err is only for what stops the whole pass.
+    fn make(&self, a: &mut Asset, style: &str, ticket: &str, index: usize, folder: &Path) -> Result<(), Stop> {
+        std::fs::create_dir_all(folder).map_err(|e| Stop::Trouble(format!("{}: {e}", folder.display())))?;
+        let mut made = vec![];
+        let mut wrong = String::new();
+        let mut can_edit = true;
+        for n in 0..TRIES {
+            if made.len() as u32 == CANDIDATES {
+                break;
+            }
+            let name = a.file(index, n);
+            let file = folder.join(format!("{name}.png"));
+            if file.exists() {
+                made.push(name); // from a pass that didn't get to finish
+                continue;
+            }
+            let edit = a.edit(ticket, index, n).filter(|_| can_edit);
+            let edit = edit.and_then(|(src, ask)| Some((std::fs::read(folder.join(format!("{src}.raw"))).ok()?, ask)));
+            let drawn = match edit {
+                Some((source, ask)) => match self.call(|| self.maker.edit(&source, &ask))? {
+                    Ok(None) => {
+                        can_edit = false;
+                        self.draw(&a.ask(style, ticket, index, n))?
+                    }
+                    Ok(Some(raw)) => Ok(raw),
+                    Err(e) => Err(e),
+                },
+                None => self.draw(&a.ask(style, ticket, index, n))?,
+            };
+            let finished = drawn.and_then(|raw| {
+                let png = picture::finish(&raw, a.width, a.height, a.transparent)?;
+                Ok((raw, png))
+            });
+            match finished {
+                Ok((raw, png)) => {
+                    // The drawing first: the finished file is what says "done".
+                    write(&folder.join(format!("{name}.raw")), &raw)?;
+                    write(&file, &png)?;
+                    made.push(name);
+                }
+                Err(e) => wrong = e,
+            }
+        }
+        if made.is_empty() {
+            a.change = Some(Change { how: How::Redo, defect: wrong, instruction: a.prompt.clone() });
+        }
+        a.made = made;
+        a.state = State::Made;
+        Ok(())
+    }
+
+    fn draw(&self, ask: &Ask) -> Result<Result<Vec<u8>, String>, Stop> {
+        self.call(|| self.maker.make(ask))
+    }
+
+    /// Call the image server, waiting out short trouble. The inner Err is
+    /// about this one image.
+    fn call<T>(&self, f: impl Fn() -> Result<T, MakeError>) -> Result<Result<T, String>, Stop> {
+        let mut waits = self.retry.iter();
+        let mut freed = false;
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
+            match f() {
+                Ok(v) => return Ok(Ok(v)),
+                Err(MakeError::Refused(m)) => return Ok(Err(m)),
+                Err(MakeError::OutOfMemory(_)) if !freed => {
+                    freed = true;
+                    self.swap.free_images();
+                }
+                Err(MakeError::OutOfMemory(m)) => return Err(Stop::Trouble(m)),
+                Err(MakeError::Down(m)) => match waits.next() {
+                    Some(s) => self.wait(Duration::from_secs(*s)),
+                    None => return Err(Stop::Trouble(m)),
+                },
+            }
+        }
+    }
+
+    fn wait(&self, total: Duration) {
+        let end = Instant::now() + total;
+        while Instant::now() < end && !self.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(200).min(total));
+        }
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| Stop::Trouble(format!("{}: {e}", path.display())))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::super::ledger::tests::asset;
+    use super::super::ledger::{Look, Verdict};
+    use super::super::picture::tests::drawn;
+    use super::*;
+    use std::sync::Mutex;
+
+    type Answer = Box<dyn Fn(usize, &Ask) -> Result<Vec<u8>, MakeError> + Send + Sync>;
+
+    /// An image model that answers with what `make` says for call number n.
+    pub(crate) struct Painter {
+        pub(crate) make: Answer,
+        pub(crate) asked: Mutex<Vec<String>>,
+        pub(crate) edits: bool,
+    }
+
+    impl Painter {
+        pub(crate) fn new(
+            make: impl Fn(usize, &Ask) -> Result<Vec<u8>, MakeError> + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self { make: Box::new(make), asked: Mutex::default(), edits: true })
+        }
+
+        pub(crate) fn good() -> Arc<Self> {
+            Self::new(|_, _| Ok(drawn([250, 250, 250])))
+        }
+
+        fn note(&self, what: &str, ask: &Ask) -> usize {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(format!("{what}: {}", ask.prompt));
+            asked.len() - 1
+        }
+    }
+
+    impl AssetMaker for Painter {
+        fn make(&self, ask: &Ask) -> Result<Vec<u8>, MakeError> {
+            let n = self.note("make", ask);
+            (self.make)(n, ask)
+        }
+        fn edit(&self, _: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
+            if !self.edits {
+                return Ok(None);
+            }
+            let n = self.note("edit", ask);
+            (self.make)(n, ask).map(Some)
+        }
+        fn unload(&self) -> Result<bool, MakeError> {
+            self.asked.lock().unwrap().push("unload".into());
+            Ok(true)
+        }
+    }
+
+    pub(crate) fn setup(maker: Arc<dyn AssetMaker>) -> AssetSetup {
+        AssetSetup {
+            maker,
+            model: "klein".into(),
+            batch: true,
+            chats: vec![],
+            gpu: Default::default(),
+            room: || Ok(()),
+        }
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dibber-pass-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn work(ticket: &str, paths: &[&str], folder: &Path) -> Work {
+        let items = paths.iter().map(|p| asset(p)).collect();
+        Work {
+            ticket: ticket.into(),
+            set: AssetSet { style: "Flat".into(), items, unseen: false },
+            folder: folder.join(ticket),
+            cancel: Default::default(),
+        }
+    }
+
+    fn go(s: &AssetSetup, work: Vec<Work>) -> Vec<(String, Result<AssetSet, Stop>)> {
+        let done = Mutex::new(vec![]);
+        run(s, work, &[0], &|id, told| {
+            if let Told::Done(r) = told {
+                done.lock().unwrap().push((id.to_string(), r));
+            }
+        });
+        done.into_inner().unwrap()
+    }
+
+    #[test]
+    fn makes_every_tickets_images_in_one_go() {
+        let dir = folder("one-go");
+        let p = Painter::good();
+        let done = go(&setup(p.clone()), vec![work("T-1", &["a.png", "b.png"], &dir), work("T-2", &["c.png"], &dir)]);
+        assert_eq!(done.len(), 2);
+        assert!(done.iter().all(|(_, r)| r.as_ref().unwrap().items.iter().all(|a| a.made.len() == 2)));
+        let asked = p.asked.lock().unwrap();
+        assert_eq!(asked.len(), 7, "two each, and one unload at the end");
+        assert_eq!(asked[6], "unload");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_pass_makes_only_what_is_missing() {
+        let dir = folder("resume");
+        let p = Painter::new(|n, _| if n < 3 { Ok(drawn([250; 3])) } else { Err(MakeError::Down("gone".into())) });
+        let done = go(&setup(p), vec![work("T-1", &["a.png", "b.png"], &dir)]);
+        assert_eq!(done[0].1, Err(Stop::Trouble("gone".into())));
+        let p = Painter::good();
+        let done = go(&setup(p.clone()), vec![work("T-1", &["a.png", "b.png"], &dir)]);
+        assert!(done[0].1.as_ref().unwrap().items.iter().all(|a| a.made.len() == 2));
+        assert_eq!(p.asked.lock().unwrap().iter().filter(|a| a.starts_with("make")).count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_bad_image_does_not_sink_the_rest() {
+        let dir = folder("bad-one");
+        let p = Painter::new(|n, _| match n {
+            0..4 => Err(MakeError::Refused("not that".into())),
+            _ => Ok(drawn([250; 3])),
+        });
+        let done = go(&setup(p), vec![work("T-1", &["a.png", "b.png"], &dir)]);
+        let set = done[0].1.as_ref().unwrap();
+        assert_eq!((set.items[0].made.len(), set.items[1].made.len()), (0, 2));
+        assert_eq!(set.items[0].change.as_ref().unwrap().defect, "not that");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn out_of_memory_gets_one_clean_start() {
+        let dir = folder("oom");
+        let full = || Err(MakeError::OutOfMemory("full".into()));
+        let once = Painter::new(move |n, _| if n == 0 { full() } else { Ok(drawn([250; 3])) });
+        assert!(go(&setup(once.clone()), vec![work("T-1", &["a.png"], &dir)])[0].1.is_ok());
+        assert_eq!(once.asked.lock().unwrap()[1], "unload");
+        let always = Painter::new(move |_, _| full());
+        let done = go(&setup(always), vec![work("T-2", &["a.png"], &dir)]);
+        assert_eq!(done[0].1, Err(Stop::Trouble("full".into())));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_ticket_leaves_the_others_alone() {
+        let dir = folder("cancel");
+        let (a, b) = (work("T-1", &["a.png"], &dir), work("T-2", &["b.png"], &dir));
+        a.cancel.store(true, Ordering::Relaxed);
+        let done = go(&setup(Painter::good()), vec![a, b]);
+        assert_eq!(done[0].1, Err(Stop::Cancelled));
+        assert!(done[1].1.is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_starts_from_the_best_version_or_is_drawn_again() {
+        for edits in [true, false] {
+            let dir = folder(&format!("edit-{edits}"));
+            let mut w = work("T-1", &["a.png"], &dir);
+            std::fs::create_dir_all(&w.folder).unwrap();
+            std::fs::write(w.folder.join("0-r1-0.raw"), b"before").unwrap();
+            let a = &mut w.set.items[0];
+            (a.round, a.best) = (1, Some("0-r1-0".into()));
+            a.looks = vec![Look { number: 1, verdict: Verdict::Fix, saw: String::new(), defect: "no beak".into() }];
+            a.change = Some(Change { how: How::Edit, defect: "no beak".into(), instruction: "Add a beak".into() });
+            let p = Arc::new(Painter { make: Box::new(|_, _| Ok(drawn([250; 3]))), asked: Mutex::default(), edits });
+            let done = go(&setup(p.clone()), vec![w]);
+            assert_eq!(done[0].1.as_ref().unwrap().items[0].made, ["0-r2-0", "0-r2-1"]);
+            let first = p.asked.lock().unwrap()[0].clone();
+            let want = if edits { "edit: Add a beak. Keep" } else { "make: A crow. Add a beak. Flat." };
+            assert!(first.starts_with(want), "{first}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

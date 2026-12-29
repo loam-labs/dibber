@@ -1,0 +1,292 @@
+//! Asset tickets end to end: planned with the spec, made in one pass, looked
+//! at, corrected, and merged before or after the code that uses them.
+
+use super::*;
+use crate::assets::ledger::{AssetSet, State, TRY_AGAIN, USE_BEST, USE_PLACEHOLDERS};
+use crate::assets::maker::MakeError;
+use crate::assets::pass::tests::{Painter, setup};
+use crate::assets::picture;
+
+/// A scripted chat model that can (or can't) see.
+struct Eyes(Arc<S>);
+impl Provider for Eyes {
+    fn chat(&self, m: &[Msg], t: &[ToolSpec], f: &mut dyn FnMut(Delta)) -> Result<ChatResponse> {
+        self.0.chat(m, t, f)
+    }
+    fn model_name(&self) -> String {
+        "eyes".into()
+    }
+    fn vision(&self) -> bool {
+        self.0.vision
+    }
+}
+
+fn world(name: &str, script: Vec<ChatResponse>, maker: Arc<Painter>, before: impl FnOnce(&Path)) -> (World, Arc<S>) {
+    let mut model = S::new(script);
+    model.vision = true;
+    seeing(name, model, maker, before)
+}
+
+fn seeing(name: &str, model: S, maker: Arc<Painter>, before: impl FnOnce(&Path)) -> (World, Arc<S>) {
+    let repo = temp_repo(name);
+    init_project(&repo).unwrap();
+    before(&repo);
+    git::commit_path(&repo, DIBBER_DIR, "init dibber").unwrap();
+    let model = Arc::new(model);
+    let chat = model.clone();
+    let cfg = OrchestratorConfig {
+        repo: repo.clone(),
+        project: ProjectConfig { autonomy: Default::default(), max_parallel: 1, ..ProjectConfig::load(&repo).unwrap() },
+        worktrees_dir: std::env::temp_dir().join(format!("dibber-wt-{name}-{}", std::process::id())),
+        providers: Arc::new(move |_| Ok(Box::new(Eyes(chat.clone())) as Box<dyn Provider>)),
+        code_host: Arc::new(GhCli),
+        reloadable: false,
+        secret_vars: Default::default(),
+        onboard: false,
+        assets: Some(AssetSource {
+            model: "klein".into(),
+            batch: true,
+            connect: Arc::new(move || Ok(setup(maker.clone()))),
+            retry_secs: &[0],
+        }),
+    };
+    let (handle, events, _) = spawn(cfg).unwrap();
+    let w = World {
+        repo,
+        handle,
+        events,
+        board: HashMap::new(),
+        log: Arc::default(),
+        ceremonies: vec![],
+        merges_wait: None,
+    };
+    (w, model)
+}
+
+fn image(path: &str, needed: &str, used_by: usize) -> serde_json::Value {
+    json!({ "path": path, "width": 32, "height": 32, "transparent": true, "needed": needed,
+            "used_by": [used_by], "prompt": format!("The {path}") })
+}
+
+fn verdict(best: usize, v: &str, defect: &str) -> ChatResponse {
+    S::call(
+        "judge_image",
+        json!({ "saw": "a disc", "best": best, "verdict": v, "defect": defect, "instruction": defect }),
+    )
+}
+
+/// A lone asset ticket, T-001, with these images.
+fn asset_ticket(repo: &Path, paths: &[&str], status: Status) {
+    let mut b = Board::load(repo).unwrap();
+    let mut t = b.create(Kind::Asset, "Make images", status).unwrap();
+    let items: Vec<serde_json::Value> = paths
+        .iter()
+        .map(|p| json!({ "path": p, "width": 32, "height": 32, "transparent": true, "prompt": "A disc" }))
+        .collect();
+    t.meta.assets = Some(serde_json::from_value(json!({ "style": "Flat", "items": items })).unwrap());
+    if status == Status::InProgress {
+        t.meta.claimed_from = Some(Status::Todo);
+    }
+    b.save(t).unwrap();
+}
+
+fn set(t: &Ticket) -> &AssetSet {
+    t.meta.assets.as_ref().unwrap()
+}
+
+fn made(p: &Painter, what: &str) -> usize {
+    p.asked.lock().unwrap().iter().filter(|a| a.starts_with(what)).count()
+}
+
+#[test]
+fn images_are_planned_made_in_a_pass_and_used() {
+    let ticket = |title: &str| {
+        json!({ "title": title, "user_story": "As a player...", "goal": "it shows",
+                "bdd": "GIVEN the game WHEN it opens THEN it shows", "size": "S" })
+    };
+    let spec = json!({
+        "user_story": "As a player, I want crows",
+        "scenarios": "",
+        "tickets": [ticket("Crows fly"), ticket("Title screen")]
+    });
+    let code = |file: &str| {
+        [
+            S::call("write_file", json!({ "path": file, "content": "code\n" })),
+            S::call("submit_for_review", json!({ "work_log": "done" })),
+            S::call("approve", json!({ "notes": "ok", "summary": "ok" })),
+        ]
+    };
+    let mut script = vec![
+        S::call("propose_spec", spec),
+        S::call(
+            "plan_images",
+            json!({ "style": "Flat",
+                    "images": [image("art/crow.png", "before_code", 0), image("art/title.png", "placeholder_ok", 1)] }),
+        ),
+        verdict(1, "accept", ""), // the crow, before any code
+    ];
+    script.extend(code("a.txt"));
+    script.extend(code("b.txt"));
+    script.push(verdict(2, "accept", "")); // the title, after its code merged
+    let p = Painter::good();
+    let (mut w, _) = world("art-flow", script, p.clone(), |_| {});
+
+    w.handle.send(Command::NewRequest { title: "Crows".into(), text: "A game with crows".into() });
+    let r = w.wait("R-001", Status::SpecReview);
+    assert!(r.section(sections::IMAGES).unwrap().contains("`art/crow.png` 32x32, transparent"));
+    w.human("R-001", HumanAction::ApproveSpec);
+
+    // Code that needs the crow waits for it; the title art waits for its code.
+    let crow = w.wait("T-003", Status::MergeReview);
+    assert_eq!(crow.meta.kind, Kind::Asset);
+    assert_eq!(w.board["T-001"].meta.depends_on, ["T-003"]);
+    assert_eq!(w.board["T-004"].meta.depends_on, ["T-002"]);
+    assert!(w.board["T-001"].section(sections::CONTEXT).unwrap().contains("in the project already"));
+    w.human("T-003", HumanAction::ApproveMerge);
+    w.wait("T-003", Status::Done);
+    assert!(w.repo.join("art/crow.png").exists());
+
+    let placeholder = picture::placeholder(32, 32, true).unwrap();
+    for id in ["T-002", "T-001"] {
+        let t = w.wait(id, Status::MergeReview);
+        w.human(t.id(), HumanAction::ApproveMerge);
+        w.wait(id, Status::Done);
+    }
+    assert_eq!(std::fs::read(w.repo.join("art/title.png")).unwrap(), placeholder, "the code had something to load");
+    w.wait("T-004", Status::MergeReview);
+    w.human("T-004", HumanAction::ApproveMerge);
+    w.wait("R-001", Status::Done);
+    assert_ne!(std::fs::read(w.repo.join("art/title.png")).unwrap(), placeholder, "the real art is in");
+    assert_eq!((made(&p, "make"), made(&p, "unload")), (4, 2), "two passes, two candidates each");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_flaw_is_edited_away_and_a_bad_fix_never_wins() {
+    let script = vec![
+        verdict(2, "fix", "Remove the text"),
+        verdict(1, "accept", ""),
+        verdict(3, "fix", "Add a beak"), // both edits are worse than the best one from before
+        verdict(3, "accept", ""),
+    ];
+    let p = Painter::good();
+    let (mut w, model) = world("art-fix", script, p.clone(), |r| asset_ticket(r, &["a.png", "b.png"], Status::Todo));
+    let t = w.wait("T-001", Status::MergeReview);
+    let [a, b] = &set(&t).items[..] else { panic!() };
+    assert_eq!((a.best.as_deref(), a.round), (Some("0-r1-1"), 3), "the first drawing won twice");
+    assert_eq!((b.best.as_deref(), b.round), (Some("1-r1-0"), 1), "accepted images aren't made again");
+    assert_eq!((made(&p, "make"), made(&p, "edit"), made(&p, "unload")), (4, 4, 3));
+    let seen = format!("{:?}", model.seen.lock().unwrap()[2]);
+    assert!(seen.contains("defect: Remove the text") && seen.contains("Number 3 is the best one"), "{seen:.900}");
+    let log = t.section(sections::IMAGES).unwrap();
+    assert!(log.contains("Look 1: sent back for an edit. Remove the text"), "{log}");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn out_of_rounds_is_your_call() {
+    let bad = || verdict(1, "redo", "It's a square");
+    let (mut w, _) = world("art-stuck", vec![bad(), bad(), bad(), bad()], Painter::good(), |r| {
+        asset_ticket(r, &["a.png"], Status::Todo)
+    });
+    let t = w.wait("T-001", Status::NeedsHuman);
+    let card = t.meta.escalation.clone().unwrap();
+    assert!(card.summary.contains("`a.png` still isn't right after 3 rounds"), "{}", card.summary);
+    let pick = |label: &str| card.options.iter().position(|o| o.label == label);
+    let again = HumanAction::ResolveEscalation { choice: pick(TRY_AGAIN), note: "A round disc".into() };
+    w.human("T-001", again);
+    // Your words start a new count, and the next look sends it back once more.
+    let t = w.wait_until("T-001", "a look at the new try", |t| set(t).items[0].looks.len() == 4);
+    assert_eq!(set(&t).items[0].round, 1);
+    // The script is out of replies now, so the run fails: answer that card with the best one so far.
+    let t = w.wait("T-001", Status::NeedsHuman);
+    assert_eq!(set(&t).items[0].state, State::Made);
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn the_best_version_can_be_used_as_it_is() {
+    let bad = || verdict(2, "redo", "Not quite");
+    let (mut w, _) =
+        world("art-best", vec![bad(), bad(), bad()], Painter::good(), |r| asset_ticket(r, &["a.png"], Status::Todo));
+    let t = w.wait("T-001", Status::NeedsHuman);
+    assert_eq!(t.meta.escalation.as_ref().unwrap().options[0].label, USE_BEST);
+    w.human("T-001", HumanAction::ResolveEscalation { choice: Some(0), note: String::new() });
+    let t = w.wait("T-001", Status::MergeReview);
+    assert_eq!(set(&t).items[0].state, State::Accepted);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    assert_ne!(std::fs::read(w.repo.join("a.png")).unwrap(), picture::placeholder(32, 32, true).unwrap());
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_server_that_is_down_is_a_card_and_placeholders_carry_on() {
+    let down = Painter::new(|_, _| Err(MakeError::Down("The image server didn't answer".into())));
+    let (mut w, _) = world("art-down", vec![], down.clone(), |r| asset_ticket(r, &["a.png"], Status::Todo));
+    let t = w.wait("T-001", Status::NeedsHuman);
+    let card = t.meta.escalation.clone().unwrap();
+    assert!(card.summary.contains("didn't answer"), "{}", card.summary);
+    assert_eq!(made(&down, "make"), 2, "tried again once");
+    let choice = card.options.iter().position(|o| o.label == USE_PLACEHOLDERS);
+    w.human("T-001", HumanAction::ResolveEscalation { choice, note: String::new() });
+    w.wait("T-001", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    assert_eq!(std::fs::read(w.repo.join("a.png")).unwrap(), picture::placeholder(32, 32, true).unwrap());
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_pass_cut_off_by_a_crash_is_finished_after_the_restart() {
+    let p = Painter::good();
+    let (mut w, _) = world("art-crash", vec![verdict(1, "accept", ""), verdict(1, "accept", "")], p.clone(), |r| {
+        // What a crash leaves: the ticket claimed, and one image done.
+        asset_ticket(r, &["a.png", "b.png"], Status::InProgress);
+        let dir = r.join(DIBBER_DIR).join("assets/T-001");
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 0..2 {
+            std::fs::write(dir.join(format!("0-r1-{n}.png")), picture::placeholder(32, 32, false).unwrap()).unwrap();
+        }
+    });
+    let t = w.wait("T-001", Status::MergeReview);
+    assert!(set(&t).settled());
+    assert_eq!(made(&p, "make"), 2, "only the image that was missing");
+    assert!(made(&p, "unload") >= 1);
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn without_vision_the_images_wait_for_you_whatever_the_dial_says() {
+    let p = Painter::good();
+    let (mut w, _) = seeing("art-blind", S::new(vec![]), p.clone(), |r| asset_ticket(r, &["a.png"], Status::Todo));
+    let t = w.wait("T-001", Status::MergeReview);
+    assert!(set(&t).unseen);
+    let why = "a.png is too dark".to_string();
+    w.human("T-001", HumanAction::RequestChanges { comment: why });
+    let t = w.wait_until("T-001", "second look", |t| {
+        t.meta.status == Status::MergeReview && set(t).items[0].looks.len() == 2
+    });
+    assert_eq!(set(&t).items[0].best.as_deref(), Some("0-r2-0"), "drawn again, not found again");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_batch_waits_for_code_unless_code_waits_for_it() {
+    // One image nobody waits for, and one task that can go on: code first.
+    let script = vec![
+        S::call("write_file", json!({ "path": "a.txt", "content": "code\n" })),
+        S::call("submit_for_review", json!({ "work_log": "done" })),
+        S::call("approve", json!({ "notes": "ok", "summary": "ok" })),
+        verdict(1, "accept", ""),
+    ];
+    let (mut w, _) = world("art-order", script, Painter::good(), |r| {
+        asset_ticket(r, &["a.png"], Status::Todo);
+        Board::load(r).unwrap().create(Kind::Task, "Code", Status::Todo).unwrap();
+    });
+    w.wait("T-001", Status::MergeReview);
+    let log = w.log.lock().unwrap().clone();
+    let at = |what: &str| log.iter().position(|l| l == what).unwrap_or_else(|| panic!("{what}: {log:?}"));
+    assert!(at("T-002 merge_review") < at("T-001 in_progress"), "{log:?}");
+    w.handle.send(Command::Shutdown);
+}

@@ -29,6 +29,7 @@ fn stop_now_requeues_and_stays_paused_across_restart() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, thread) = spawn(cfg(&repo)).unwrap();
     let mut w = World {
@@ -97,6 +98,7 @@ fn stalled_run_is_stopped_and_handed_to_the_human() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     let mut w = World {
@@ -128,6 +130,7 @@ fn second_orchestrator_on_same_project_is_refused() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (h, _ev, t) = spawn(cfg()).unwrap();
     let err = spawn(cfg()).err().expect("second open must fail").to_string();
@@ -155,6 +158,7 @@ fn restart_releases_interrupted_claims() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     handle.send(Command::SetPaused(true)); // don't start new work

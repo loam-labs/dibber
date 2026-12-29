@@ -1451,6 +1451,7 @@ dependencies = [
  "globset",
  "headless_chrome",
  "ignore",
+ "image",
  "minisign",
  "minisign-verify",
  "regex",

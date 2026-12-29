@@ -87,6 +87,7 @@ use crate::workflow::{self, Effect, HumanAction, Outcome, Role, Rules, TicketDra
 mod acceptance;
 mod approvals;
 mod archiving;
+mod art;
 mod ceremony_runs;
 mod chat;
 mod commands;
@@ -104,6 +105,7 @@ mod tests;
 mod trunk;
 mod workers;
 
+pub use self::art::AssetSource;
 use self::helpers::*;
 use self::workers::{Job, Transcript};
 
@@ -137,6 +139,9 @@ pub struct OrchestratorConfig {
     /// (see `onboarding.rs`). True when built by `from_disk`; tests that
     /// script the model turn it off so the run doesn't take their replies.
     pub onboard: bool,
+    /// Who makes images (`[assets]` in the global config). None = nobody:
+    /// no images are planned.
+    pub assets: Option<AssetSource>,
 }
 
 impl OrchestratorConfig {
@@ -156,6 +161,7 @@ impl OrchestratorConfig {
         Ok(Self {
             secret_vars,
             onboard: true,
+            assets: AssetSource::from_config(&global),
             repo: repo.to_path_buf(),
             worktrees_dir: dibber_home().join("worktrees").join(slug(&name)),
             providers: Arc::new(move |pick| {
@@ -227,7 +233,7 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
     }
     crate::config::ensure_ignored(
         &cfg.repo,
-        &["runs/", "paused", "lock", "ceremonies-state.json", "shots/", "digests/"],
+        &["runs/", "paused", "lock", "ceremonies-state.json", "shots/", "digests/", "assets/"],
     )?;
     let board = Board::load(&cfg.repo)?;
     let ceremony_defs = ceremonies::load(&cfg.repo)?;
@@ -289,6 +295,8 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
             not_isolated: None,
             foreign_tickets: 0,
             demo_base: HashMap::new(),
+            images_hold: None,
+            pass_thread: None,
             setup: GitSetup {
                 code_ready: false,
                 merge: MergeMode::Local,
@@ -328,6 +336,8 @@ enum Input {
     },
     /// A helper thread's problem, shown to the human as an error.
     Notice(String),
+    /// A pass stopped because another program uses the chat model: why.
+    ImagesLater(String),
     /// The project chat's run ended (`ask.rs`).
     Answered(crate::ask::Reply),
     /// The project chat's run is reading something.
@@ -527,6 +537,10 @@ struct Orchestrator {
     foreign_tickets: usize,
     /// Running demos: the base branch and commit each one walks (for its card).
     demo_base: HashMap<String, (String, String)>,
+    /// No pass before this: another program uses the chat model (`art.rs`).
+    images_hold: Option<Instant>,
+    /// The last pass. It outlives its tickets: it still brings the chat model back.
+    pass_thread: Option<JoinHandle<()>>,
 }
 
 /// How a chat message sent while the model server is down is shown.
@@ -934,6 +948,7 @@ impl Orchestrator {
                 self.trunk_checked(&after, &commit, passed, report)
             }
             Input::Notice(text) => self.emit(Event::Error(text)),
+            Input::ImagesLater(why) => self.images_later(why),
             Input::Answered(reply) => {
                 self.asking = None;
                 self.emit(Event::Answer(reply));

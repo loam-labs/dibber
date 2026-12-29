@@ -14,6 +14,7 @@ mod render;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::assets::ledger::{AssetSet, TRY_AGAIN, USE_BEST, USE_PLACEHOLDERS};
 use crate::escalation::{Answer, Choice, Escalation, Question};
 use crate::shots::{Shot, ShotRequest};
 use crate::tdd::Proof;
@@ -45,6 +46,8 @@ pub enum Role {
     /// The project chat: answers your questions about the project from
     /// what it reads, read-only (see `ask.rs`).
     Assistant,
+    /// Not a chat model: the pass that makes images (see `assets/pass.rs`).
+    Artist,
 }
 
 impl Role {
@@ -62,6 +65,7 @@ impl Role {
             Role::Onboarder => "onboarder",
             Role::Demo => "demo",
             Role::Assistant => "assistant",
+            Role::Artist => "artist",
         }
     }
 }
@@ -157,6 +161,9 @@ pub enum Outcome {
         #[serde(default)]
         summary: String,
     },
+    /// The images of an asset ticket, after a pass made them or the reviewer
+    /// looked at them. From Dibber's own code, never a tool call.
+    Images(Box<AssetSet>),
     /// Any role: cannot proceed without a human decision.
     Escalate(Escalation),
     /// Unblock chat: answer the product manager, or ask them a follow-up.
@@ -218,6 +225,10 @@ pub struct SpecProposal {
     /// Calls the refiner made instead of asking you (see `assumptions.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumptions: Vec<crate::assumptions::Assumed>,
+    /// The images it needs, planned right after (`assets/plan.rs`); filled in
+    /// by Dibber, not the refiner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<AssetSet>,
 }
 
 /// One task the refiner or dreamer proposes.
@@ -546,6 +557,14 @@ pub fn claim(status: Status) -> Option<(Role, Status)> {
     }
 }
 
+/// Like `claim`, for a ticket: images are made by a pass, not by the coder.
+pub fn claim_for(t: &Ticket) -> Option<(Role, Status)> {
+    match claim(t.meta.status) {
+        Some((Role::Coder, working)) if t.meta.kind == Kind::Asset => Some((Role::Artist, working)),
+        other => other,
+    }
+}
+
 /// True while an agent owns the ticket.
 pub fn is_running(status: Status) -> bool {
     matches!(status, Status::Refining | Status::InProgress | Status::InReview)
@@ -620,7 +639,7 @@ pub fn move_to(t: &mut Ticket, to: Status) -> Result<()> {
 /// Mark the ticket as being worked by an agent. Returns the role to run.
 pub fn start_claim(t: &mut Ticket) -> Result<Role> {
     let from = t.meta.status;
-    let Some((role, working)) = claim(from) else {
+    let Some((role, working)) = claim_for(t) else {
         bail!("{}: nothing to do in {from}", t.id());
     };
     move_to(t, working)?;
@@ -711,6 +730,11 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
             if t.meta.goal.is_none() {
                 t.meta.goal = p.tickets.iter().find_map(|d| d.goal_id.clone());
             }
+            if p.images.is_some() || t.meta.assets.is_some() {
+                let none = "None: the tickets need no images.".to_string();
+                t.set_section(sections::IMAGES, p.images.as_ref().map_or(none, AssetSet::render));
+            }
+            t.meta.assets = p.images;
             move_to(t, SpecReview)?;
         }
 
@@ -743,6 +767,39 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
                 t.append_section(sections::SCREENSHOTS, &crate::shots::section_markdown(t.meta.review_round, &shots));
             }
             move_to(t, Review)?;
+        }
+
+        // Made by a pass: the reviewer looks at them next.
+        (InProgress, Outcome::Images(set)) => {
+            keep_images(t, *set);
+            move_to(t, Review)?;
+        }
+        (InReview, Outcome::Images(set)) => {
+            keep_images(t, *set);
+            let set = t.meta.assets.as_ref().expect("just kept");
+            let stuck: Vec<String> = set.stuck().map(|a| format!("`{}`", a.path)).collect();
+            if set.wants() {
+                move_to(t, ChangesRequested)?; // the next pass
+            } else if !stuck.is_empty() {
+                let last = set.stuck().find_map(|a| a.looks.last()).map(|l| l.defect.clone()).unwrap_or_default();
+                let card = Escalation::system(
+                    format!(
+                        "{} still isn't right after {} rounds. The last look said: {last}",
+                        stuck.join(", "),
+                        crate::assets::ledger::MAX_ROUNDS
+                    ),
+                    "What should happen to the images that aren't right?",
+                    vec![
+                        Choice::new(USE_BEST, "The project gets the best version of each so far", Some(Review)),
+                        Choice::new(TRY_AGAIN, "Say what to change in the note, and it is drawn again", Some(Todo)),
+                        Choice::new(USE_PLACEHOLDERS, "Carry on without them", Some(Review)),
+                    ],
+                );
+                escalate(t, Review, card)?;
+            } else {
+                t.append_section(sections::REVIEW_LOG, "**The images were looked at, and all are decided.**");
+                move_to(t, MergeReview)?;
+            }
         }
 
         (InReview, Outcome::Approve { notes, summary, follow_ups }) => {
@@ -802,6 +859,24 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
         (status, outcome) => bail!("{}: outcome {outcome:?} makes no sense in {status}", t.id()),
     }
     Ok(Effect::None)
+}
+
+/// Save what a pass or a look changed, and show it on the ticket.
+fn keep_images(t: &mut Ticket, set: AssetSet) {
+    t.set_section(sections::IMAGES, set.render());
+    t.meta.assets = Some(set);
+}
+
+/// Your review of an asset ticket: the images you named are made again.
+fn send_images_back(t: &mut Ticket, comments: &[ReviewComment], note: &str) {
+    if t.meta.kind == Kind::Asset
+        && let Some(mut set) = t.meta.assets.take()
+    {
+        let on: Vec<(String, String)> = comments.iter().map(|c| (c.file.clone(), c.body.clone())).collect();
+        set.send_back(&on, note);
+        keep_images(t, set);
+        t.meta.open_items.clear();
+    }
 }
 
 /// Put a ticket in Needs Human. `resume` is where "carry on" sends it back.
@@ -874,6 +949,7 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
                 sections::REVIEW_LOG,
                 &format!("**Product manager: changes requested**\n\n{}", comment.trim()),
             );
+            send_images_back(t, &[], &comment);
             move_to(t, ChangesRequested)?;
         }
         (MergeReview, HumanAction::FinishReview { verdict: ReviewVerdict::Approve, comments, note }) => {
@@ -892,6 +968,7 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
             }
             t.append_section(sections::REVIEW_LOG, &block);
             t.meta.open_items = open;
+            send_images_back(t, &comments, &note);
             move_to(t, ChangesRequested)?;
         }
         (_, HumanAction::FinishReview { verdict: ReviewVerdict::Comment, comments, note }) => {
@@ -1044,6 +1121,13 @@ fn resolve_escalation(
     t.append_section(sections::ESCALATIONS, &block);
     if label.to_lowercase().contains("strong tier") {
         t.meta.tier = Some(rules.strong_tier.clone());
+    }
+    if t.meta.kind == Kind::Asset
+        && let Some(mut set) = t.meta.assets.take()
+    {
+        let answer = if picked.is_none() && set.stuck().next().is_some() { USE_BEST } else { label.as_str() };
+        set.answered(answer, note);
+        keep_images(t, set);
     }
     let resume = t.meta.resume_status.take();
     let to = picked.and_then(|c| c.resume).or(resume).unwrap_or(Status::Backlog);
@@ -1670,6 +1754,7 @@ mod tests {
             scenarios: "GIVEN".into(),
             tickets: vec![draft.clone()],
             assumptions: vec![],
+            images: None,
         };
         apply_outcome(&mut r, Outcome::ProposeSpec(spec), &rules).unwrap();
         assert_eq!(r.meta.status, Status::SpecReview);
@@ -1826,6 +1911,7 @@ mod tests {
             scenarios: "Scenario: already shipped".into(),
             tickets: vec![],
             assumptions: vec![],
+            images: None,
         };
         apply_outcome(&mut r, Outcome::ProposeSpec(spec), &rules).unwrap();
         assert!(r.section(sections::PROPOSED_TICKETS).unwrap().contains("nothing is left to build"));

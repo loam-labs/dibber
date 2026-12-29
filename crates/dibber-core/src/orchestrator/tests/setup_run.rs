@@ -70,6 +70,7 @@ fn a_new_project_is_set_up_by_one_card_you_approve() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: true,
+        assets: None,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     let (handle, events, _) = loop {
@@ -257,6 +258,7 @@ fn a_folder_with_files_gets_its_first_commit_and_work_starts() {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     let setup = events.iter().find_map(|e| if let Event::Setup(s) = e { Some(s) } else { None }).unwrap();

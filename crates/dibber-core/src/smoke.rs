@@ -83,6 +83,7 @@ fn run_in(repo: &Path, worktrees: &Path) -> Result<String> {
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let started = Instant::now();
     let (handle, events, thread) = spawn(cfg)?;

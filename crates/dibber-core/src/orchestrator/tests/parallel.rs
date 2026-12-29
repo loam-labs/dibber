@@ -79,6 +79,7 @@ pub(super) fn parallel_world(
         reloadable: false,
         secret_vars: Default::default(),
         onboard: false,
+        assets: None,
     };
     let (handle, events, _) = spawn(cfg).unwrap();
     (
