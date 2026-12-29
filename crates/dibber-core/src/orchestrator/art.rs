@@ -389,7 +389,12 @@ impl Orchestrator {
             t.set_section(sections::CONTEXT, format!("Asked for while working on {id}: {}", from.meta.title));
             t
         });
-        let style = parent.and_then(|p| p.meta.assets).map(|s| s.style).unwrap_or_default();
+        // The request's own look, else the look of the image that comes back,
+        // else the one the project's latest images share.
+        let style_of = |t: &Ticket| t.meta.assets.as_ref().map(|s| s.style.clone()).filter(|s| !s.is_empty());
+        let maker = asked.iter().find_map(|a| a.from.as_ref()).and_then(|id| self.board.get(id));
+        let latest = || self.board.all().filter(|t| t.meta.kind == Kind::Asset).filter_map(style_of).last();
+        let style = parent.as_ref().and_then(style_of).or(maker.and_then(style_of)).or_else(latest).unwrap_or_default();
         let mut set = t.meta.assets.take().unwrap_or(AssetSet { style, items: vec![], unseen: false });
         asked.retain(|a| !set.items.iter().any(|b| b.path == a.asset.path));
         let folder = self.asset_folder(t.id());

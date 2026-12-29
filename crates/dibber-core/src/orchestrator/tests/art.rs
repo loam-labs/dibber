@@ -330,6 +330,7 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
         w.human(id, HumanAction::ApproveMerge);
         w.wait(id, Status::Done);
     }
+    assert_eq!(set(&w.board["T-004"]).style, "Flat", "the look it was made in");
     let crow = &set(&w.board["T-004"]).items[0];
     assert_eq!((crow.best.as_deref(), crow.round), (Some("0-sent"), 2), "counts toward the same limit");
     assert_eq!(made(&p, "edit: Make it lighter"), 2);
