@@ -245,6 +245,9 @@ pub fn finish_framed(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result
     png(&DynamicImage::ImageRgba8(canvas)).map_err(|e| format!("{e:#}"))
 }
 
+/// One part in this many of the picture is a speck, not a part of the subject.
+const SPECK: usize = 20_000;
+
 /// The subject alone, cropped, with everything else transparent, and where
 /// its corner was.
 fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
@@ -274,8 +277,20 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
         if !seen[i] && far[i] < ENCLOSED {
             // Its rim is tinted by the subject, so it reaches as far as outside.
             let patch = flood(&[i], &mut seen, wu, |j| far[j] < NEAR);
-            if patch.len() * 20_000 > far.len() {
+            if patch.len() * SPECK > far.len() {
                 patch.into_iter().for_each(|j| out[j] = true);
+            }
+        }
+    }
+
+    // Specks in the empty space: a dot of four pixels in a corner once counted
+    // as part of the subject, and pushed a tile out of its middle.
+    let mut seen = out.clone();
+    for i in 0..seen.len() {
+        if !seen[i] {
+            let speck = flood(&[i], &mut seen, wu, |_| true);
+            if speck.len() * SPECK <= far.len() {
+                speck.into_iter().for_each(|j| out[j] = true);
             }
         }
     }
@@ -321,8 +336,7 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
             let [r, g, b] = sum.map(|s| (s / on.max(1)) as u8);
             *p = Rgba([r, g, b, (on * 255 / 9) as u8]);
         }
-        let alpha = p.0[3];
-        if alpha > 0 {
+        if p.0[3] > 0 {
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
     }
@@ -701,6 +715,17 @@ pub(crate) mod tests {
         let alpha = |x: u32| img.get_pixel(x, 80).0[3];
         assert!(alpha(80) == 255 && (90..110).contains(&alpha(10)) && img.get_pixel(1, 1).0[3] == 0);
         assert!(finish(&disc(|r| Rgba([9, 9, 9, if r < 150.0 { 255 } else { 0 }])), 64, 64, true).is_err(), "cut off");
+    }
+
+    #[test]
+    fn a_speck_does_not_move_the_subject() {
+        let raw = RgbImage::from_fn(300, 300, |x, y| match () {
+            _ if (100..200).contains(&x) && (60..160).contains(&y) => Rgb([150, 100, 50]),
+            _ if (3..5).contains(&x) && y == 290 => Rgb([255, 255, 255]),
+            _ => Rgb([245, 20, 180]),
+        });
+        let (cut, at) = cut_out(&raw).unwrap();
+        assert!(cut.width() <= 102 && cut.height() <= 102, "{:?} at {at:?}", cut.dimensions());
     }
 
     #[test]
