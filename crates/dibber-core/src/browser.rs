@@ -19,14 +19,14 @@ use std::cell::Cell;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use headless_chrome::browser::tab::point::Point;
-use headless_chrome::protocol::cdp::{Emulation, Input, Page};
+use headless_chrome::protocol::cdp::{Emulation, Input, Page, Runtime};
 use headless_chrome::{Browser, LaunchOptions, Tab};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -426,6 +426,48 @@ pub struct Session {
     /// ES modules and `fetch`). `None` if it couldn't start: then `file://`.
     files: Option<FilesServer>,
     viewport: Cell<[u32; 2]>,
+    /// How long the page may leave a call unanswered (`FROZEN_AFTER`).
+    patience: Duration,
+}
+
+/// A page that doesn't answer for this long is stuck in a script. No step
+/// waits longer than 10 s on purpose, and `js` gives up on a promise after 20.
+const FROZEN_AFTER: Duration = Duration::from_secs(30);
+const FROZEN: &str = "the page froze: a script ran without ever ending, so Dibber stopped it. Look for a loop that \
+                      never ends, in the app or in the script you ran. Open the page again before you go on";
+
+/// Stops a script that never ends. Without it the call waits an hour, with
+/// everything that needs the browser behind it. Ends when dropped.
+struct Watch {
+    alive: mpsc::Sender<()>,
+    froze: Arc<AtomicBool>,
+}
+
+impl Watch {
+    fn new(tab: &Arc<Tab>, patience: Duration) -> Self {
+        let (alive, news) = mpsc::channel();
+        let (tab, froze) = (tab.clone(), Arc::new(AtomicBool::new(false)));
+        let flag = froze.clone();
+        std::thread::spawn(move || {
+            loop {
+                match news.recv_timeout(patience) {
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        flag.store(true, Ordering::Relaxed);
+                        let _ = tab.call_method(Runtime::TerminateExecution(None));
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        Self { alive, froze }
+    }
+
+    /// The page got this far. An error if it was frozen since the last call.
+    fn check(&self) -> Result<()> {
+        let _ = self.alive.send(());
+        if self.froze.swap(false, Ordering::Relaxed) { bail!(FROZEN) } else { Ok(()) }
+    }
 }
 
 /// Injected into every page before its own scripts: records console errors,
@@ -540,7 +582,15 @@ impl Session {
             run_immediately: None,
         })?;
         let files = if preview.is_none() { FilesServer::start(root).ok() } else { None };
-        let s = Self { tab, _browser: browser, preview, root: root.to_path_buf(), files, viewport: Cell::new([w, h]) };
+        let s = Self {
+            tab,
+            _browser: browser,
+            preview,
+            root: root.to_path_buf(),
+            files,
+            viewport: Cell::new([w, h]),
+            patience: FROZEN_AFTER,
+        };
         // The window size includes browser chrome; pin the page area itself.
         s.set_viewport(w, h, false)?;
         Ok(s)
@@ -621,6 +671,7 @@ impl Session {
 
     /// Open `target` (or stay on the current page), run `steps`, report.
     pub fn check(&self, target: Option<&str>, steps: &[Step], capture: Capture) -> Result<PageReport> {
+        let watch = Watch::new(&self.tab, self.patience);
         // Nothing open yet: no target means the home page, not about:blank.
         let target =
             target.filter(|t| !t.trim().is_empty()).or_else(|| (self.tab.get_url() == "about:blank").then_some("/"));
@@ -631,16 +682,20 @@ impl Session {
         }
         self.settle();
         let (mut step_errors, mut answers) = (vec![], vec![]);
+        if let Err(e) = watch.check() {
+            step_errors.push(format!("opening the page: {e:#}"));
+        }
         for (i, step) in steps.iter().enumerate() {
             let done = match step {
                 Step::Js { script } => self.js_answer(script).map(|a| answers.push(a)),
                 step => self.step(step),
             };
-            if let Err(e) = done {
+            self.settle();
+            // Frozen explains whatever else went wrong.
+            if let Err(e) = watch.check().and(done) {
                 step_errors.push(format!("step {} {}: {e:#}", i + 1, serde_json::to_string(step).unwrap_or_default()));
                 break; // later steps usually depend on this one
             }
-            self.settle();
         }
         let raw = self.tab.evaluate(REPORT, false)?.value.context("page report was empty")?;
         let v: Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
@@ -698,6 +753,7 @@ impl Session {
     /// Open `url` and return the page's HTML after its scripts have run
     /// (`fetch_url` on pages built by scripts).
     pub fn rendered_html(&self, url: &str) -> Result<String> {
+        let _watch = Watch::new(&self.tab, self.patience);
         self.tab.navigate_to(url).with_context(|| format!("opening {url}"))?;
         self.tab.wait_until_navigated().with_context(|| format!("loading {url}"))?;
         self.settle();
@@ -840,7 +896,8 @@ impl Session {
         let js = format!(
             "(async () => {{ const s = {}; const F = (async () => {{}}).constructor; let f; \
              try {{ f = new F('return (' + s + '\\n)'); }} catch {{ f = new F(s); }} \
-             try {{ const v = await f(); return typeof v === 'string' ? v : JSON.stringify(v) ?? 'nothing'; }} \
+             try {{ const late = new Promise(r => setTimeout(() => r('still not finished after 20 s'), 20000)); \
+             const v = await Promise.race([f(), late]); return typeof v === 'string' ? v : JSON.stringify(v) ?? 'nothing'; }} \
              catch (e) {{ return 'failed: ' + e; }} }})()",
             js_str(script)
         );
@@ -1052,6 +1109,33 @@ mod tests {
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A coder's script looped forever in a game. The call waited for an hour,
+    /// and so did the checks and the submit behind it.
+    #[test]
+    fn a_frozen_page_is_stopped_and_the_browser_goes_on() {
+        if find_browser("").is_err() {
+            eprintln!("skipping: no Chrome/Edge/Chromium installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dibber-frozen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), r#"<title>Loop</title><button onclick="for(;;);">Go</button>"#).unwrap();
+        let mut s = Session::launch(&PreviewConfig::default(), None, &dir).unwrap();
+        s.patience = Duration::from_secs(4);
+        for step in [r#"{"action":"js","script":"while(true){}"}"#, r#"{"action":"click","text":"Go"}"#] {
+            let start = Instant::now();
+            let r = s.check(Some("/"), &parse(&format!("[{step}]")), Capture::Viewport).unwrap();
+            assert!(r.step_errors.iter().any(|e| e.contains("the page froze")), "{step}: {r:?}");
+            assert!(start.elapsed() < Duration::from_secs(40), "{step}: {:?}", start.elapsed());
+        }
+        let r = s.check(Some("/"), &parse(r#"[{"action":"js","script":"1 + 1"}]"#), Capture::None).unwrap();
+        assert!(r.answers == ["2"] && r.step_errors.is_empty(), "{r:?}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `[preview] start` runs a real server on a free port and stops it on drop.
     /// Needs Python and a browser: `cargo test -p dibber-core -- --ignored`.
     #[test]

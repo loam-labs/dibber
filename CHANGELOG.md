@@ -133,6 +133,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- A page stuck in a script that never ends no longer holds up a ticket.
+  Dibber stops the script after 30 seconds and tells the agent the page froze.
 - A ticket that repairs the base branch can now commit a lockfile that only
   changed its indentation. Dibber undid that change every time, so the ticket
   failed each review while all other merges waited for it.
