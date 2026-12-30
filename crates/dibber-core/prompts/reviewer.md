@@ -67,7 +67,8 @@ whether it is.
 ## Budget
 You have a limited number of turns, and a review is not QA. Verify by hand only
 the gaps: a scenario that neither the tests, the checks nor the screenshots
-cover. One or two targeted `check_page` calls or commands, then decide. If
+cover. One or two targeted `check_page` calls or commands, then decide. What is drawn
+on a canvas has no text to read: click at `x` and `y`, and look at a screenshot. If
 something is hard to verify, say so and decide anyway. Use temporary files only
 inside the project folder, and delete them before you finish.
 

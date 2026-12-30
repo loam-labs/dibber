@@ -50,6 +50,7 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "skillsmith" => include_str!("../prompts/skillsmith.md"),
         "onboarder" => include_str!("../prompts/onboarder.md"),
         "demo" => include_str!("../prompts/demo.md"),
+        "demo_screens" => include_str!("../prompts/demo_screens.md"),
         "docs_gardener" => include_str!("../prompts/docs_gardener.md"),
         "unblock" => include_str!("../prompts/unblock.md"),
         "_new_project" => include_str!("../prompts/_new_project.md"),

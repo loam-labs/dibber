@@ -130,6 +130,64 @@ fn autonomy_approves_safe_gates_and_says_why_others_wait() {
 }
 
 #[test]
+fn what_the_demo_finds_is_fixed_before_you_look() {
+    let spec = json!({
+        "user_story": "As a visitor, I want a greeting",
+        "scenarios": "GIVEN the repo WHEN I read hello.txt THEN it says hello",
+        "tickets": [{
+            "title": "Add hello file", "user_story": "As a visitor...", "goal": "hello.txt exists",
+            "bdd": "GIVEN the repo WHEN I read hello.txt THEN it says hello", "size": "XS"
+        }]
+    });
+    let demo = || {
+        S::call(
+            "submit_demo",
+            json!({
+                "scenarios": [{"scenario": "1", "passed": true, "evidence": "it says hello"}],
+                "summary": "It works, but looks odd.",
+                "defects": [{"where": "hello.txt", "sees": "small letters", "should": "a capital H"}]
+            }),
+        )
+    };
+    let code = |content: &str| {
+        vec![
+            S::call("write_file", json!({"path": "hello.txt", "content": content})),
+            S::call("submit_for_review", json!({"work_log": "done"})),
+            S::call("approve", json!({"notes": "ok", "summary": "Visitors are greeted."})),
+        ]
+    };
+    let script = [
+        vec![S::call("propose_spec", spec)],
+        code("hello"),
+        vec![demo()],
+        code("Hello"),
+        vec![demo()],
+        code("HELLO"),
+        vec![demo()],
+    ]
+    .concat();
+    let mut w = World::with_autonomy("demo-fixes", script, crate::autonomy::Autonomy::for_new_project());
+    w.handle.send(Command::NewRequest { title: "Greet visitors".into(), text: "Say hello".into() });
+    w.wait("T-001", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+
+    // Back to work without asking, though every scenario passed.
+    let t = w.wait("T-002", Status::MergeReview);
+    assert_eq!(t.meta.parent.as_deref(), Some("R-001"));
+    assert!(t.section(sections::ACCEPTANCE).unwrap().contains("THEN a capital H"));
+    w.human("T-002", HumanAction::ApproveMerge);
+
+    w.wait("T-003", Status::MergeReview);
+    w.human("T-003", HumanAction::ApproveMerge);
+
+    // After the second round it still finds something: now you say what is good enough.
+    let r = w.wait_until("R-001", "demo card", |t| t.meta.status == Status::Acceptance && t.meta.demo.is_some());
+    let card = r.section(sections::DEMO).unwrap();
+    assert!(card.contains("Waiting for you because** the demo still found something that looks wrong"), "{card}");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
 fn a_reply_to_a_failed_demo_files_a_follow_up_request() {
     let spec = json!({
         "user_story": "As a visitor, I want a greeting",

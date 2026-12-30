@@ -19,7 +19,7 @@ impl Workspace {
             .child(div().t_strong().child("New request"))
             .child(Input::new(&self.intake_title))
             .child(Textarea::new(&self.intake_text))
-            .child(div().t_tertiary().child("Drop pictures here to show the look you have in mind."))
+            .child(div().t_tertiary().text_color(c.fg2).child("Drop pictures here to show the look you have in mind."))
             .child(
                 h_flex()
                     .gap(px(space::S))

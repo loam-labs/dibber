@@ -160,6 +160,10 @@ pub enum Outcome {
         /// A few sentences for the product manager: did the request work?
         #[serde(default)]
         summary: String,
+        /// What is broken or looks unfinished. The first time, Dibber fixes
+        /// it before it asks you.
+        #[serde(default)]
+        defects: Vec<Defect>,
     },
     /// The images of an asset ticket, after a pass made them or the reviewer
     /// looked at them. From Dibber's own code, never a tool call.
@@ -213,6 +217,16 @@ pub struct DemoScenario {
     /// The name of a `check_page` screenshot that shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<String>,
+}
+
+/// Something a user would call broken or unfinished in the finished whole.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Defect {
+    /// The screen and the state it is in.
+    #[serde(rename = "where")]
+    pub place: String,
+    pub sees: String,
+    pub should: String,
 }
 
 /// A spec the refiner proposes: user story, scenarios and tasks.
@@ -611,7 +625,8 @@ pub fn is_allowed(from: Status, to: Status) -> bool {
         AwaitingUser => matches!(to, Intake | Dismissed),
         SpecReview => matches!(to, FannedOut | Intake | Dismissed),
         FannedOut => matches!(to, Acceptance | Done | Dismissed),
-        Acceptance => matches!(to, Done | Dismissed),
+        // Back to work: Dibber fixes what the demo found.
+        Acceptance => matches!(to, Done | Dismissed | FannedOut),
         Todo => matches!(to, InProgress | Backlog | Dismissed),
         InProgress => matches!(to, Review | NeedsHuman | Todo | ChangesRequested),
         Review => matches!(to, InReview | Dismissed),

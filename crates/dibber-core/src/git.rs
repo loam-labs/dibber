@@ -760,6 +760,12 @@ pub fn publish_files(
     Ok(commit)
 }
 
+/// Does any file on `rev` contain `word`? Notes and Dibber's own files don't count.
+pub fn code_names(repo: &Path, rev: &str, word: &str) -> bool {
+    let look = ["grep", "-l", "-w", "-F", "-e", word, rev, "--", ".", ":!.dibber", ":!.agents", ":!*.md"];
+    git(repo, &look).is_ok() // finding nothing is a failure to git
+}
+
 #[cfg(test)]
 pub mod testutil {
     use std::path::PathBuf;
@@ -788,6 +794,18 @@ pub mod testutil {
 mod tests {
     use super::testutil::temp_repo;
     use super::*;
+
+    #[test]
+    fn code_that_names_a_word_is_found_but_notes_are_not_code() {
+        let repo = temp_repo("names");
+        std::fs::write(repo.join("app.js"), "load('art/tree.png')\n").unwrap();
+        std::fs::write(repo.join("NOTES.md"), "rock.png is a rock\n").unwrap();
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "app"]).unwrap();
+        assert!(code_names(&repo, "main", "tree"));
+        assert!(!code_names(&repo, "main", "rock") && !code_names(&repo, "main", "tre"));
+        let _ = std::fs::remove_dir_all(repo);
+    }
 
     /// A repo whose `feature` branch changes `lock.json` and adds `new.txt`,
     /// with `main` checked out again.

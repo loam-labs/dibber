@@ -533,6 +533,7 @@ impl Job {
                     &mut on_event,
                 );
                 self.look_in_place(&outcome, &mut on_event);
+                let outcome = self.look_at_screens(outcome, &mut on_event);
                 self.plan_images(outcome, &mut on_event)
             }
             Err(e) => Outcome::Failed { error: format!("The project's services didn't start: {e:#}") },
@@ -645,6 +646,29 @@ impl Job {
             };
             on_event(AgentEvent::Text { text });
         }
+    }
+
+    /// The demo is done: look at its screenshots with nothing else in mind.
+    /// With scenarios to answer it walked past enemies wider than their road.
+    fn look_at_screens(&self, mut outcome: Outcome, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
+        let (Some(ImageStep::Screens { prompt, request }), Outcome::SubmitDemo { defects, .. }) =
+            (&self.images, &mut outcome)
+        else {
+            return outcome;
+        };
+        let shots = self.ctx.shots_dir.as_deref().map(demo::screens).unwrap_or_default();
+        if shots.is_empty() || !self.provider.vision() {
+            return outcome;
+        }
+        on_event(AgentEvent::Text { text: "\nLooking at the screenshots as a whole...\n".into() });
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
+        // Without an answer the demo still stands.
+        let seen = demo::first_look(shots, prompt, request, defects, &mut ask).unwrap_or_default();
+        for d in &seen {
+            on_event(AgentEvent::Text { text: format!("{}: {}\n", d.place, d.sees) });
+        }
+        defects.extend(seen);
+        outcome
     }
 
     fn look_at_images(&mut self, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {

@@ -177,7 +177,7 @@ fn images_are_planned_made_in_a_pass_and_used() {
     let guide = std::fs::read_to_string(w.repo.join(".agents/skills/art-style/SKILL.md")).unwrap();
     assert!(guide.contains("## Style\n\nClay lines") && guide.contains("## Palette"), "{guide}");
 
-    let placeholder = picture::placeholder(32, 32, true).unwrap();
+    let placeholder = picture::placeholder("art/title.png", 32, 32, true).unwrap();
     for id in ["T-002", "T-001"] {
         let t = w.wait(id, Status::MergeReview);
         w.human(t.id(), HumanAction::ApproveMerge);
@@ -248,7 +248,7 @@ fn the_best_version_can_be_used_as_it_is() {
     assert_eq!(set(&t).items[0].state, State::Accepted);
     w.human("T-001", HumanAction::ApproveMerge);
     w.wait("T-001", Status::Done);
-    assert_ne!(std::fs::read(w.repo.join("a.png")).unwrap(), picture::placeholder(32, 32, true).unwrap());
+    assert_ne!(std::fs::read(w.repo.join("a.png")).unwrap(), picture::placeholder("a.png", 32, 32, true).unwrap());
     w.handle.send(Command::Shutdown);
 }
 
@@ -265,7 +265,7 @@ fn a_server_that_is_down_is_a_card_and_placeholders_carry_on() {
     w.wait("T-001", Status::MergeReview);
     w.human("T-001", HumanAction::ApproveMerge);
     w.wait("T-001", Status::Done);
-    assert_eq!(std::fs::read(w.repo.join("a.png")).unwrap(), picture::placeholder(32, 32, true).unwrap());
+    assert_eq!(std::fs::read(w.repo.join("a.png")).unwrap(), picture::placeholder("a.png", 32, 32, true).unwrap());
     w.handle.send(Command::Shutdown);
 }
 
@@ -279,8 +279,11 @@ fn a_pass_cut_off_by_a_crash_is_finished_after_the_restart() {
             let dir = r.join(DIBBER_DIR).join("assets/T-001");
             std::fs::create_dir_all(&dir).unwrap();
             for n in 0..2 {
-                std::fs::write(dir.join(format!("0-r1-{n}.png")), picture::placeholder(32, 32, false).unwrap())
-                    .unwrap();
+                std::fs::write(
+                    dir.join(format!("0-r1-{n}.png")),
+                    picture::placeholder("a.png", 32, 32, false).unwrap(),
+                )
+                .unwrap();
             }
         });
     let t = w.wait("T-001", Status::MergeReview);

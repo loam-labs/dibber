@@ -220,6 +220,11 @@ fn settle_series(items: &mut [Asset], series: &[PlannedSeries]) -> Result<(), St
                 Some(_) => {}
                 None => first = first.or(Some((a.path.clone(), a.size()))),
             }
+            if s.framed {
+                // It starts from the set's tile. Icons based on the towers they
+                // stand for came out as bare towers.
+                a.based_on = None;
+            }
             a.series = Some(Series { name: name.to_string(), design: design.clone(), framed: s.framed, file: None });
             // A tile has rounded corners, and the plan forgot them once: white
             // corners on a dark page.
@@ -373,6 +378,20 @@ mod tests {
             set.items.iter().filter(|a| a.based_on.is_some()).count()
         };
         assert_eq!((bases(2), bases(3)), (2, 0));
+    }
+
+    #[test]
+    fn an_icon_with_the_sets_tile_is_not_a_changed_tower() {
+        let mut icon = image("icon.png");
+        icon["prompt"] = json!("A tower on a tile");
+        (icon["based_on"], icon["change"]) = (json!("tower.png"), json!("On a tile"));
+        let from = |framed: bool| {
+            let all = json!([{ "name": "Icons", "design": "Tile", "framed": framed, "images": ["icon.png", "b.png"] }]);
+            let images = [image("tower.png"), icon.clone(), image("b.png")];
+            let set = read(&json!({ "style": "Flat", "series": all, "images": images }).to_string(), 1, "").unwrap();
+            set.items.iter().find(|a| a.path == "icon.png").unwrap().based_on.is_some()
+        };
+        assert_eq!((from(true), from(false)), (false, true));
     }
 
     #[test]

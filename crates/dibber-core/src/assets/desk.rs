@@ -83,10 +83,13 @@ impl Desk {
         }
         (!list.is_empty()).then(|| {
             format!(
-                "These image files are grey placeholders of the right size, on purpose, whatever the ticket says about \
-                 placeholder art. Dibber puts the real image at the same path, with no change to the code. So a grey \
-                 box from one of these files is never a problem to fix, block on or escalate. Check that the code \
-                 loads the file and shows it in the right place and size.\n\n{list}"
+                "These image files are placeholders of the right size, on purpose, whatever the ticket says about \
+                 placeholder art: each a box in its own colour with a grid. Dibber puts the real image at the same path, \
+                 with no change to the code. So such a box is never a problem to fix, block on or escalate. Check \
+                 that the code loads the file and shows it in the right place and size. The squares of the grid are \
+                 {} pixels wide in the file: on a screenshot they show whether an image is stretched, cut or far too \
+                 large.\n\n{list}",
+                picture::GRID
             )
         })
     }
@@ -172,7 +175,7 @@ impl Tool for RequestAsset {
             let known = self.0.series().into_iter().find(|s| s.is(name)).cloned();
             asset.series = Some(known.with_context(|| format!("there is no set `{name}`. Leave `series` out."))?);
         }
-        let png = picture::placeholder(asset.width, asset.height, clear)?;
+        let png = picture::placeholder(&asset.path, asset.width, asset.height, clear)?;
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -258,7 +261,7 @@ mod tests {
         assert!(variant("later.png").is_err() && variant("crow.png").is_ok());
         assert_eq!(d.asked().unwrap()[1].asset.based_on.as_ref().unwrap().change, "Make it sad");
         let png = std::fs::read(ctx.root.join("art/gem.png")).unwrap();
-        assert_eq!(png, picture::placeholder(64, 32, true).unwrap());
+        assert_eq!(png, picture::placeholder("art/gem.png", 64, 32, true).unwrap());
         std::fs::write(ctx.root.join("mine.png"), "x").unwrap();
         for bad in ["crow.png", "mine.png", "../out.png", "notes.txt"] {
             assert!(ask(bad, 32).is_err(), "{bad}");

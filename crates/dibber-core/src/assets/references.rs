@@ -54,7 +54,7 @@ mod tests {
     fn finds_the_pictures_the_product_manager_names() {
         let dir = std::env::temp_dir().join(format!("dibber-references-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let png = picture::placeholder(32, 32, false).unwrap();
+        let png = picture::placeholder("a.png", 32, 32, false).unwrap();
         for name in ["mood.png", "my castle.PNG", "theirs.png"] {
             std::fs::write(dir.join(name), &png).unwrap();
         }

@@ -57,6 +57,18 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
+- The demo looks at the finished whole, not only at the scenarios. It uses the
+  app for a while, then Dibber looks at the screenshots with nothing else in
+  mind, and both list what looks broken or unfinished. Dibber makes tickets for
+  that and runs the demo again before it asks you. It does this up to twice, and
+  not when you asked to see every demo. The look at the screenshots needs a chat
+  model that reads images.
+- The demo hears about images that no code seems to use.
+- Agents can use what is drawn on a canvas, such as a game, a map or a chart.
+  `check_page` clicks, moves and drags the mouse at a point, and can run
+  JavaScript in the page.
+- Placeholder images have a colour of their own and a grid, so a stretched or
+  far too large picture shows before the real one is in.
 - Dibber learns each model's context window from the server instead of
   assuming 128k. It asks the server's model list, then the server's own
   settings, and remembers a size a too-long reply names. `context_tokens`

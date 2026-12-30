@@ -68,6 +68,8 @@ pub(super) enum ImageStep {
     Look(Look),
     /// The reviewer: after it approves, a look at the images where they're used.
     InPlace { desk: Desk, prompt: String },
+    /// The demo: after its scenarios, a look at the screenshots it took.
+    Screens { prompt: String, request: String },
 }
 
 /// What the refiner's run needs to plan images after its spec.
@@ -449,6 +451,10 @@ impl Orchestrator {
     /// is merged. `tasks` are the request's new tickets, in the plan's order.
     pub(super) fn fan_out_images(&mut self, parent: &Ticket, tasks: &[String]) -> Result<()> {
         let Some(plan) = parent.meta.assets.clone() else { return Ok(()) };
+        // Tickets that come later, from a demo, find them made.
+        if self.board.all().any(|t| t.meta.kind == Kind::Asset && t.meta.parent.as_deref() == Some(parent.id())) {
+            return Ok(());
+        }
         let skeleton = roles::open_skeleton(self.board.all()).map(|t| t.id().to_string());
         let can_wait: Vec<String> = tasks.iter().filter(|id| Some(*id) != skeleton.as_ref()).cloned().collect();
         let mut first = None;
@@ -520,6 +526,31 @@ impl Orchestrator {
             }
         }
         Ok(())
+    }
+
+    /// The finished images of a request.
+    pub(super) fn pictures_of(&self, request: &str) -> Vec<Asset> {
+        let made = |t: &&Ticket| t.meta.kind == Kind::Asset && t.meta.status == Status::Done;
+        let ours = self.board.all().filter(made).filter(|t| t.meta.parent.as_deref() == Some(request));
+        let items = ours.filter_map(|t| t.meta.assets.as_ref()).flat_map(|s| &s.items);
+        items.filter(|a| a.state == State::Accepted).cloned().collect()
+    }
+
+    /// Images of a request whose name appears in no file of the project. Made
+    /// and then forgotten: a map stayed bare with its trees in the repo.
+    pub(super) fn unused_pictures(&self, request: &str) -> Option<String> {
+        let base = self.base_ref();
+        let unused = |a: &Asset| {
+            let file = a.path.rsplit('/').next().unwrap_or(&a.path);
+            !git::code_names(&self.cfg.repo, &base, file.rsplit_once('.').map_or(file, |(stem, _)| stem))
+        };
+        let list: String = self
+            .pictures_of(request)
+            .iter()
+            .filter(|a| unused(a))
+            .map(|a| format!("- `{}`: {}\n", a.path, a.prompt))
+            .collect();
+        (!list.is_empty()).then_some(list)
     }
 
     /// What a ticket's agent may ask for (`assets/desk.rs`), if anyone can make it.
@@ -720,7 +751,7 @@ fn write_placeholder(a: &Asset, worktree: &Path) -> Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let png = picture::placeholder(a.width, a.height, a.transparent)?;
+    let png = picture::placeholder(&a.path, a.width, a.height, a.transparent)?;
     std::fs::write(&to, picture::encode(&png, &to)?).with_context(|| format!("writing {}", to.display()))
 }
 

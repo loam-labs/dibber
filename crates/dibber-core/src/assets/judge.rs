@@ -257,7 +257,9 @@ pub fn compare(
     // You chose these, or there are no rounds left.
     let can_go = |a: &Asset| new.contains(&a.path) && !picked.contains(&a.path) && a.round < MAX_ROUNDS;
     let mut rows: Vec<(Option<usize>, String, Vec<u8>)> = vec![];
-    for (i, a) in set.items.iter().enumerate().filter(|(_, a)| a.state == State::Accepted) {
+    // A surface has no subject and no outlines, so it is always the odd one.
+    let shown = |a: &Asset| a.state == State::Accepted && !a.repeats;
+    for (i, a) in set.items.iter().enumerate().filter(|(_, a)| shown(a)) {
         let Some(png) = a.best.as_ref().and_then(|b| std::fs::read(folder.join(format!("{b}.png"))).ok()) else {
             continue;
         };
@@ -392,7 +394,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dibber-judge-{}-{:p}", std::process::id(), set));
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["new", "old"] {
-            std::fs::write(dir.join(format!("{f}.png")), picture::placeholder(8, 8, true).unwrap()).unwrap();
+            std::fs::write(dir.join(format!("{f}.png")), picture::placeholder("a.png", 8, 8, true).unwrap()).unwrap();
         }
         let (mut replies, mut asked) = (replies.into_iter(), vec![]);
         let mut ask = |m: &[Msg], _: &[ToolSpec]| {
@@ -426,7 +428,7 @@ mod tests {
     fn the_odd_one_out_goes_back_but_not_what_you_picked() {
         let dir = std::env::temp_dir().join(format!("dibber-compare-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("x.png"), picture::placeholder(8, 8, true).unwrap()).unwrap();
+        std::fs::write(dir.join("x.png"), picture::placeholder("a.png", 8, 8, true).unwrap()).unwrap();
         let mut items: Vec<Asset> = ["key.png", "old.png", "new.png", "last.png"].map(asset).into();
         for a in &mut items {
             (a.state, a.best, a.round) = (State::Accepted, Some("x".into()), 1);
@@ -434,8 +436,11 @@ mod tests {
         items[3].round = MAX_ROUNDS;
         let samples =
             super::super::styles::Samples { shows: vec!["key.png".into()], picked: Some(0), ..Default::default() };
+        let mut grass = items[2].clone();
+        (grass.path, grass.repeats) = ("grass.png".into(), true);
+        items.push(grass);
         let set = AssetSet { samples: Some(samples), items, ..Default::default() };
-        let new = ["key.png", "new.png", "last.png"].map(String::from);
+        let new = ["key.png", "new.png", "last.png", "grass.png"].map(String::from);
         let states = |odd: Value| {
             let (mut s, mut seen) = (set.clone(), String::new());
             let mut ask = |m: &[Msg], _: &[ToolSpec]| {
@@ -445,7 +450,7 @@ mod tests {
                 Ok(S::call("compare_images", json!({ "shared": "x", "odd": odd })))
             };
             compare(&mut s, &new, &[], &dir, "p", &mut ask, &mut |_| {}).unwrap();
-            assert!(seen.contains("1. new.png\n"), "{seen}");
+            assert!(seen.contains("1. new.png\n") && !seen.contains("grass"), "a surface isn't compared: {seen}");
             s
         };
         let odd = |n: usize| json!({ "number": n, "why": "a photo", "description": "A drawn gem" });

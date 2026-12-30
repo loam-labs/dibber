@@ -496,19 +496,31 @@ pub fn encode(finished: &[u8], path: &Path) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// A stand-in of the right size: grey with a cross, so nobody mistakes it for art.
-pub fn placeholder(width: u32, height: u32, transparent: bool) -> Result<Vec<u8>> {
+/// The squares of a placeholder's grid.
+pub const GRID: u32 = 32;
+
+/// A stand-in until the real image is made: a box in a colour of its own with
+/// a grid and a rim. On plain grey nobody saw that a surface was drawn forty
+/// times too large, or which box was the road and which the grass.
+pub fn placeholder(path: &str, width: u32, height: u32, transparent: bool) -> Result<Vec<u8>> {
     let (w, h) = (width.max(1), height.max(1));
-    let line = (w.min(h) / 32).max(1) as i64;
+    let turn = path.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into())) % 360;
+    // A light, muted colour from its place on the colour wheel.
+    let part = |shift: f32| (turn as f32 + shift).to_radians().cos().mul_add(38.0, 178.0) as u8;
+    let fill = [part(0.0), part(240.0), part(120.0)];
+    let rim = (w.min(h) / 32).max(1);
     let img = RgbaImage::from_fn(w, h, |x, y| {
-        let along = (x as i64 * h as i64) / w as i64;
-        let cross = (y as i64 - along).abs() < line || (y as i64 - (h as i64 - 1 - along)).abs() < line;
-        let rim = (x as i64) < line || (y as i64) < line || (w - x) as i64 <= line || (h - y) as i64 <= line;
-        match (cross || rim, transparent) {
-            (true, _) => Rgba([120, 120, 120, 255]),
-            (false, true) => Rgba([170, 170, 170, 120]),
-            (false, false) => Rgba([200, 200, 200, 255]),
-        }
+        let edge = x < rim || y < rim || w - x <= rim || h - y <= rim;
+        let line = x % GRID == 0 || y % GRID == 0;
+        let shade = if edge {
+            0.45
+        } else if line {
+            0.75
+        } else {
+            1.0
+        };
+        let [r, g, b] = fill.map(|v| (f32::from(v) * shade) as u8);
+        Rgba([r, g, b, if transparent && !edge && !line { 150 } else { 255 }])
     });
     png(&DynamicImage::ImageRgba8(img))
 }
@@ -726,7 +738,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sheet_numbers_its_images() {
-        let one = placeholder(64, 64, true).unwrap();
+        let one = placeholder("a.png", 64, 64, true).unwrap();
         let img = image::load_from_memory(&sheet(&vec![one; 5]).unwrap()).unwrap().to_rgb8();
         assert_eq!(img.dimensions(), (1200, 600));
         // A 1 has no dot at its top left, a 5 has.
@@ -767,10 +779,11 @@ pub(crate) mod tests {
 
     #[test]
     fn placeholders_have_the_right_size_and_are_always_the_same() {
-        let p = placeholder(48, 20, true).unwrap();
+        let p = placeholder("a.png", 48, 20, true).unwrap();
         let img = image::load_from_memory(&p).unwrap();
         assert_eq!((img.width(), img.height()), (48, 20));
-        assert_eq!(p, placeholder(48, 20, true).unwrap());
+        assert_eq!(p, placeholder("a.png", 48, 20, true).unwrap());
+        assert_ne!(p, placeholder("b.png", 48, 20, true).unwrap(), "each has its own colour");
     }
 
     #[test]

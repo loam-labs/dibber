@@ -1,6 +1,12 @@
 //! Request acceptance: the demo run that walks a finished request's scenarios.
 
+use super::art::ImageStep;
 use super::*;
+use crate::workflow::Defect;
+
+/// How often a request goes back to work for what its demo found. After that
+/// it is for you to say what is good enough.
+const MAX_DEMO_FIXES: u32 = 2;
 
 impl Orchestrator {
     // ---------------- request acceptance (the demo) ----------------
@@ -36,7 +42,10 @@ impl Orchestrator {
                 attachments: vec![
                     ("Scenarios to answer".to_string(), numbered.join("\n")),
                     ("Checkout".to_string(), format!("The merged base `{base}` at {commit}, in your working folder.")),
-                ],
+                ]
+                .into_iter()
+                .chain(self.unused_pictures(id).map(|text| ("Pictures no code seems to use".to_string(), text)))
+                .collect(),
                 images: vec![],
                 open_items: vec![],
                 red_green: None,
@@ -51,7 +60,10 @@ impl Orchestrator {
                 .join("runs")
                 .join(id)
                 .join(format!("{}-demo.jsonl", Utc::now().format("%Y%m%d-%H%M%S"))),
-            images: None,
+            images: Some(ImageStep::Screens {
+                prompt: roles::load_prompt("demo_screens", &repo)?,
+                request: format!("{}\n\n{}", t.meta.title, t.section(sections::USER_STORY).unwrap_or("")),
+            }),
         };
         let run = self.track(id, Role::Demo, cancel);
         self.demo_base.insert(id.to_string(), (base, commit));
@@ -79,15 +91,18 @@ impl Orchestrator {
         };
         let expected = demo::scenarios(t.section(sections::ACCEPTANCE).unwrap_or(""));
         let failed = |why: String| Err(why);
+        let mut found = vec![];
         let result: Result<(String, crate::ticket::DemoSummary), String> = match outcome {
-            Outcome::SubmitDemo { scenarios, summary } => {
+            Outcome::SubmitDemo { scenarios, summary, defects } => {
                 let repo = self.cfg.repo.clone();
                 let shot = |name: &str| {
                     let file = crate::tools::browser::slug(name);
                     let path = format!("{}/shots/{id}/demo/{file}.png", DIBBER_DIR);
                     (!file.is_empty() && repo.join(&path).is_file()).then_some(path)
                 };
-                Ok(demo::card(&expected, &scenarios, &summary, &base, &commit, shot))
+                let done = demo::card(&expected, &scenarios, &summary, &defects, &base, &commit, shot);
+                found = defects;
+                Ok(done)
             }
             // The model server is down: it runs again once it is back.
             Outcome::ModelProblem { .. } => return Ok(()),
@@ -109,7 +124,15 @@ impl Orchestrator {
         };
         demo::record(&mut t, card, summary.clone());
         let gate = self.cfg.project.autonomy.acceptance;
-        let risks = autonomy::acceptance_risks(&summary);
+        // What it found is fixed before you look. You keep the first look when
+        // you asked to see every demo.
+        if gate != Gate::Always && !found.is_empty() && t.meta.demo_fixes < MAX_DEMO_FIXES {
+            return self.fix_what_the_demo_found(t, &found, (&model, &usage));
+        }
+        let mut risks = autonomy::acceptance_risks(&summary);
+        if !found.is_empty() {
+            risks.push("the demo still found something that looks wrong".into());
+        }
         // Anything short of "every scenario passed" waits, whatever the gate.
         let accept = gate != Gate::Always && risks.is_empty() && autonomy::passes(gate, &risks);
         if accept {
@@ -121,6 +144,23 @@ impl Orchestrator {
         if !accept {
             self.emit(Event::NeedsAttention { ticket: id.to_string(), status: Status::Acceptance });
         }
+        Ok(())
+    }
+
+    /// Back to work: the request gets tickets for the defects, and a new demo
+    /// follows when they are done.
+    fn fix_what_the_demo_found(&mut self, mut t: Ticket, found: &[Defect], run: (&str, &Usage)) -> Result<()> {
+        let id = t.id().to_string();
+        let pictures: String =
+            self.pictures_of(&id).iter().map(|a| format!("- `{}` {}. {}\n", a.path, a.size(), a.prompt)).collect();
+        let drafts = demo::fixes(&t.meta.title, found, &pictures);
+        t.append_section(sections::DEMO, "**Dibber fixes what looked wrong first**, then runs the demo again.");
+        t.meta.demo = None;
+        t.meta.demo_fixes += 1;
+        workflow::move_to(&mut t, Status::FannedOut)?;
+        self.save(t, Some(Status::Acceptance), "agent:demo", Some(run))?;
+        self.fan_out(&id, drafts)?;
+        self.emit(Event::Info(format!("{id}: the demo found something to fix first.")));
         Ok(())
     }
 

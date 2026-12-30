@@ -20,10 +20,15 @@ click, visible text, and sideways overflow. One call beats guessing from code.
    control you expected but isn't listed, a broken layout in a screenshot.
 4. Narrow screens: if the ticket mentions phones or narrow screens, check
    again with `"viewport": "mobile"` and fix any "horizontal overflow".
-5. Omit `target` to look at the current page again (e.g. after async work,
+5. A canvas (a game, a map, a chart, a drawing tool) has no elements to find.
+   Take a screenshot, read the position off it, and `click`, `hover` or `drag`
+   at `x` and `y`. The screenshot has the size of the screen, so its pixels are
+   the ones to use. Play it for real: do what the scenario does, wait, and look
+   again. To reach a late state, such as the last level, a `js` step can set it.
+6. Omit `target` to look at the current page again (e.g. after async work,
    with a `wait_ms` or `wait_for` step); giving `target` reloads it.
-6. Name a `screenshot` only when you want to see the picture; text is
-   usually enough and cheaper.
+7. Name a `screenshot` only when you want to see the picture; text is
+   usually enough and cheaper. On a canvas only the picture shows anything.
 
 ## For the coder's submit
 For visible changes, list `screenshots` in `submit_for_review`: the 1-3 pages
