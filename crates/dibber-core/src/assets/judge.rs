@@ -131,6 +131,9 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     });
 
     let mut text = format!("What it should show: {}\nStyle: {style}\nUsed at: {}\n", a.prompt.trim(), a.size());
+    if let Some(s) = &a.series {
+        text.push_str(&format!("One of a set, {}, all laid out like this: {}\n", s.name, s.design));
+    }
     if let Some(b) = &a.based_on {
         text.push_str(&format!("It was made by changing another image. The change: {}\n", b.change.trim()));
     }
@@ -230,6 +233,11 @@ struct Odd {
     description: String,
 }
 
+/// Which set an image is one of, for the list beside a sheet.
+pub fn in_set(a: &Asset) -> String {
+    a.series.as_ref().map(|s| format!(", one of the set {}", s.name.trim())).unwrap_or_default()
+}
+
 /// More on one sheet get too small to compare.
 const MAX_COMPARED: usize = 12;
 
@@ -254,7 +262,7 @@ pub fn compare(
             continue;
         };
         let from = a.based_on.as_ref().map(|b| format!(", a changed version of {}", b.path)).unwrap_or_default();
-        rows.push((can_go(a).then_some(i), format!("{}{from}", a.path), png));
+        rows.push((can_go(a).then_some(i), format!("{}{from}{}", a.path, in_set(a)), png));
     }
     // The ones it is about come first, then what they have to match.
     rows.sort_by_key(|(i, ..)| i.is_none());
@@ -266,6 +274,9 @@ pub fn compare(
     let pictures: Vec<Vec<u8>> = rows.iter().map(|(.., png)| png.clone()).collect();
     let Ok(sheet) = picture::sheet(&pictures) else { return Ok(()) };
     let mut text = format!("The style they should share: {}\n\n", set.style);
+    for s in set.series() {
+        text.push_str(&format!("The set {}, all laid out like this: {}\n\n", s.name, s.design));
+    }
     for (n, (_, what, _)) in rows.iter().enumerate() {
         text.push_str(&format!("{}. {what}\n", n + 1));
     }
@@ -442,6 +453,7 @@ mod tests {
         let back = &s.items[2];
         assert_eq!((back.state, back.change.as_ref().unwrap().instruction.as_str()), (State::Wanted, "A drawn gem"));
         assert_eq!(back.looks.last().unwrap().defect, "a photo");
+        assert_eq!(back.best, None, "it doesn't compete with the new ones");
         assert_eq!(states(json!([odd(2), odd(4)])), set, "yours, old ones and ones out of rounds stay");
         assert_eq!(states(json!([odd(1), odd(2), odd(3)])), set, "most of them can't be odd");
         std::fs::remove_dir_all(dir).unwrap();

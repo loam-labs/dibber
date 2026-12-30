@@ -71,6 +71,48 @@ pub fn finish_like(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result<V
     png(&DynamicImage::ImageRgba8(canvas)).map_err(|e| format!("{e:#}"))
 }
 
+/// `finish` for an image that shares its frame with `base`, from which it was
+/// made: cut out along the very same outline. A dark style darkens the
+/// backdrop too, and looking for it again ate a dark tile once.
+pub fn finish_framed(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let read = |b: &[u8]| image::load_from_memory(b).map(|i| i.to_rgb8());
+    let (Ok(img), Ok(base)) = (read(raw), read(base)) else { return finish(raw, width, height, true) };
+    if is_blank(&img) {
+        return Err("it is blank".into());
+    }
+    let Ok((mut cut, (x0, y0))) = cut_out(&base) else { return finish(raw, width, height, true) };
+    let (w, h) = cut.dimensions();
+    // Something sticks out: the frame moved or grew, so that outline doesn't
+    // fit. Less than the outline only means that the tile itself was eaten.
+    let moved = cut_out(&img).is_ok_and(|(own, at)| {
+        let past = |a: u32, b: u32| a.saturating_sub(b) * 40 > w.max(h);
+        past(x0, at.0) || past(y0, at.1) || past(at.0 + own.width(), x0 + w) || past(at.1 + own.height(), y0 + h)
+    });
+    if moved || img.dimensions() != base.dimensions() {
+        return finish(raw, width, height, true);
+    }
+    let outline = cut.clone();
+    for (x, y, p) in cut.enumerate_pixels_mut().filter(|(.., p)| p.0[3] > 0) {
+        let mut from = (x, y);
+        if p.0[3] < 255 {
+            // The rim is tinted by the backdrop, so it takes the colour beside it.
+            let beside = (y.saturating_sub(2)..=(y + 2).min(h - 1))
+                .flat_map(|j| (x.saturating_sub(2)..=(x + 2).min(w - 1)).map(move |i| (i, j)));
+            from = beside
+                .filter(|(i, j)| outline.get_pixel(*i, *j).0[3] == 255)
+                .min_by_key(|(i, j)| i.abs_diff(x) + j.abs_diff(y))
+                .unwrap_or(from);
+        }
+        let Rgb([r, g, b]) = *img.get_pixel(x0 + from.0, y0 + from.1);
+        *p = Rgba([r, g, b, p.0[3]]);
+    }
+    let mut canvas = RgbaImage::new(width, height);
+    let fitted = scale_down(cut, width, height);
+    let (x, y) = ((width - fitted.width()) / 2, (height - fitted.height()) / 2);
+    imageops::replace(&mut canvas, &fitted, x.into(), y.into());
+    png(&DynamicImage::ImageRgba8(canvas)).map_err(|e| format!("{e:#}"))
+}
+
 /// The subject alone, cropped, with everything else transparent, and where
 /// its corner was.
 fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
@@ -78,7 +120,10 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
     let (wu, hu) = (w as usize, h as usize);
     let at = |x: usize, y: usize| y * wu + x;
     let back = Backdrop::sample(img);
-    let far: Vec<f32> = img.enumerate_pixels().map(|(x, y, p)| back.distance(x, y, p)).collect();
+    // On a dark backdrop all colours are closer together: a wizard lost the
+    // staff he held. So there, less counts as the same.
+    let zoom = back.contrast();
+    let far: Vec<f32> = img.enumerate_pixels().map(|(x, y, p)| back.distance(x, y, p) * zoom).collect();
 
     // From the edges inwards, through everything that looks like backdrop.
     let mut out = vec![false; wu * hu];
@@ -227,6 +272,13 @@ impl Backdrop {
             corners: [corner(0, 0), corner(w - n, 0), corner(0, h - n), corner(w - n, h - n)],
             size: (w.max(2) as f32 - 1.0, h.max(2) as f32 - 1.0),
         }
+    }
+
+    /// How much weaker it is than the magenta that was asked for, from 1 up.
+    fn contrast(&self) -> f32 {
+        let strength = |c: &[f32; 3]| (c[0].max(c[2]) - c[1]).max(1.0);
+        let weakest = self.corners.iter().map(strength).fold(f32::MAX, f32::min);
+        (180.0 / weakest).clamp(1.0, 3.0)
     }
 
     /// How far a pixel is from the backdrop there, ignoring brightness: a
@@ -475,13 +527,48 @@ pub(crate) mod tests {
 
     /// Look at real drawings: `DIBBER_TEST_ART=<folder> cargo test cuts_out_real_art -- --ignored`
     #[test]
+    fn a_framed_set_is_cut_along_one_outline() {
+        // The same dark tile twice, the second time on a backdrop gone as dark.
+        let tile = |back: [u8; 3], x0: u32| {
+            let img = RgbImage::from_fn(200, 200, |x, y| {
+                let inside = (x0..x0 + 120).contains(&x) && (40..160).contains(&y);
+                let middle = (90..110).contains(&x) && (90..110).contains(&y);
+                Rgb(if middle {
+                    [250, 220, 40]
+                } else if inside {
+                    [40, 30, 50]
+                } else {
+                    back
+                })
+            });
+            png(&DynamicImage::ImageRgb8(img)).unwrap()
+        };
+        let base = tile([200, 30, 160], 40);
+        let member = tile([70, 35, 70], 40);
+        let read = |b: Vec<u8>| image::load_from_memory(&b).unwrap().to_rgba8();
+        let (a, b) = (read(finish(&base, 60, 60, true).unwrap()), read(finish_framed(&member, &base, 60, 60).unwrap()));
+        assert!(a.pixels().zip(b.pixels()).all(|(a, b)| a.0[3] == b.0[3]), "the same outline");
+        assert_eq!(b.get_pixel(10, 10).0, [40, 30, 50, 255], "the dark tile is whole");
+
+        // A tile somewhere else is cut out on its own.
+        let moved = tile([200, 30, 160], 60);
+        assert_eq!(finish_framed(&moved, &base, 60, 60), finish(&moved, 60, 60, true));
+    }
+
+    #[test]
     #[ignore = "needs a folder of drawings"]
     fn cuts_out_real_art() {
         let dir = std::path::PathBuf::from(std::env::var("DIBBER_TEST_ART").unwrap());
         for f in std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.path()) {
             let name = f.file_stem().unwrap().to_string_lossy().to_string();
             let t = std::time::Instant::now();
-            match finish(&std::fs::read(&f).unwrap(), 200, 200, true) {
+            let raw = std::fs::read(&f).unwrap();
+            // With a base, they are members of its framed set.
+            let made = match std::env::var("DIBBER_TEST_BASE") {
+                Ok(base) => finish_framed(&raw, &std::fs::read(base).unwrap(), 200, 200),
+                Err(_) => finish(&raw, 200, 200, true),
+            };
+            match made {
                 Ok(p) => {
                     std::fs::create_dir_all(dir.join("out")).unwrap();
                     std::fs::write(dir.join("out").join(format!("{name}.png")), for_judging(&p).unwrap()).unwrap();

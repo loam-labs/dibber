@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::ledger::{Asset, AssetSet, Look, Needed, State, Verdict};
+use super::ledger::{Asset, AssetSet, Look, Needed, Series, State, Verdict};
 use super::plan::AskModel;
 use crate::escalation::{Choice, Escalation};
 use crate::llm::{Msg, ToolSpec};
@@ -20,6 +20,10 @@ pub const OTHER_LOOKS: &str = "Show me other looks";
 /// The art guide's folder under `.agents/skills/`.
 pub const GUIDE: &str = "art-style";
 const STYLE_HEADING: &str = "## Style";
+const SETS_HEADING: &str = "## Sets";
+/// Images of one series on a look: one says how it is drawn, but only a few
+/// together show whether they look like a set.
+const SHOWN_OF_A_SERIES: usize = 3;
 
 /// Looks to choose from.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -67,7 +71,7 @@ impl Samples {
             .collect();
         options.push(Choice::new(OTHER_LOOKS, "Say what to change in the note", Some(Status::Review)));
         Escalation::system(
-            "Here is the main image in a few looks. Nothing else is drawn until you pick one.",
+            "Here are the first images in a few looks. Nothing else is drawn until you pick one.",
             "Which look should all images have?",
             options,
         )
@@ -125,6 +129,16 @@ impl AssetSet {
 struct Offer {
     main_image: String,
     looks: Vec<Offered>,
+    #[serde(default)]
+    series: Vec<Redesign>,
+}
+
+#[derive(Deserialize)]
+struct Redesign {
+    name: String,
+    design: String,
+    #[serde(default)]
+    framed: bool,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +163,12 @@ fn tool() -> ToolSpec {
                         "name": { "type": "string", "description": "Two to four words" },
                         "style": { "type": "string", "description": "The whole look, for the image model" }
                     }
+                } },
+                "series": { "type": "array", "description": "Only when they want a set laid out differently: its new design", "items": {
+                    "type": "object",
+                    "required": ["name", "design"],
+                    "properties": { "name": { "type": "string" }, "design": { "type": "string" },
+                        "framed": { "type": "boolean", "description": "Every image sits on the same tile, badge or frame" } }
                 } }
             }
         }),
@@ -167,6 +187,10 @@ pub fn offer(set: &mut AssetSet, prompt: &str, request: &str, ask: &mut AskModel
         format!("# Request\n\n{}\n\n# First idea for the style\n\n{}\n\n# Images\n\n", request.trim(), set.style);
     for a in set.items.iter().filter(can_show) {
         text.push_str(&format!("- `{}`: {}\n", a.path, a.prompt));
+    }
+    if !set.series().is_empty() {
+        text.push_str("\n# Sets among them, and what each shares\n\n");
+        set.series().iter().for_each(|s| text.push_str(&format!("- {}: {}\n", s.name, s.design)));
     }
     let before = set.samples.take().unwrap_or_default();
     if let Some(note) = &before.note {
@@ -195,15 +219,32 @@ pub fn offer(set: &mut AssetSet, prompt: &str, request: &str, ask: &mut AskModel
             if options.len() < 2 {
                 return Err("offer three looks, each with its own name and style".into());
             }
-            Ok((o.main_image, options))
+            Ok((o.main_image, options, o.series))
         });
         match read {
-            Ok((main, options)) => {
+            Ok((main, options, redesigned)) => {
+                for s in set.items.iter_mut().filter_map(|a| a.series.as_mut()) {
+                    let new = redesigned.iter().find(|n| s.is(&n.name) && !n.design.trim().is_empty());
+                    if let Some(new) = new.filter(|_| before.note.is_some()) {
+                        s.design = new.design.split_whitespace().collect::<Vec<_>>().join(" ");
+                        s.framed = new.framed;
+                    }
+                }
                 let shown = |a: &&Asset| can_show(a) && a.path == main.trim().trim_start_matches('/');
                 let main = set.items.iter().find(shown).or(set.items.iter().find(can_show)).expect("checked above");
                 // A figure and a scene together say more than either alone.
                 let other = set.items.iter().filter(can_show).find(|a| a.transparent != main.transparent);
-                let shows: Vec<String> = [Some(main), other].into_iter().flatten().map(|a| a.path.clone()).collect();
+                let mut shows: Vec<String> =
+                    [Some(main), other].into_iter().flatten().map(|a| a.path.clone()).collect();
+                let of = |s: &Series| {
+                    let mine = |a: &&Asset| can_show(a) && a.series.as_ref().is_some_and(|x| x.is(&s.name));
+                    set.items.iter().filter(mine).map(|a| a.path.clone()).collect::<Vec<_>>()
+                };
+                // The first of the biggest ones, as the plan lists them.
+                let biggest = set.series().into_iter().map(of).rev().max_by_key(Vec::len).unwrap_or_default();
+                let missing = SHOWN_OF_A_SERIES.saturating_sub(biggest.iter().filter(|p| shows.contains(p)).count());
+                let more: Vec<String> = biggest.into_iter().filter(|p| !shows.contains(p)).take(missing).collect();
+                shows.extend(more);
                 for a in set.items.iter_mut().filter(|a| shows.contains(&a.path)) {
                     a.needed = Needed::BeforeCode; // you see it now, so code can have it too
                 }
@@ -219,7 +260,7 @@ pub fn offer(set: &mut AssetSet, prompt: &str, request: &str, ask: &mut AskModel
 }
 
 /// The art guide's `SKILL.md`. `palette` is measured on the images you picked.
-pub fn guide(name: &str, style: &str, palette: &[String]) -> String {
+pub fn guide(name: &str, style: &str, palette: &[String], series: &[&Series]) -> String {
     let mut out = format!(
         "---\nname: {GUIDE}\ndescription: The look of this project's pictures. Read it before adding or styling \
          anything visual.\n---\n\n# Art style: {}\n\nDibber draws every image in this style. Edit it to change the \
@@ -230,7 +271,47 @@ pub fn guide(name: &str, style: &str, palette: &[String]) -> String {
     if !palette.is_empty() {
         out.push_str(&format!("\n## Palette\n\nThe main colours of the first images: {}.\n", palette.join(", ")));
     }
-    out
+    add_series(&out, series)
+}
+
+/// The guide with the series it doesn't list yet. What it says already is yours.
+pub fn add_series(guide: &str, series: &[&Series]) -> String {
+    let known = read_series(guide);
+    let new: String = series
+        .iter()
+        .filter(|s| !known.iter().any(|k| k.is(&s.name)))
+        .map(|s| format!("- **{}**: {}\n", s.name.trim(), s.design.trim()))
+        .collect();
+    if new.is_empty() {
+        return guide.to_string();
+    }
+    let text = guide.replace("\r\n", "\n");
+    match text.split_once(&format!("\n{SETS_HEADING}\n")) {
+        Some((before, rest)) => {
+            let end = rest.find("\n## ").unwrap_or(rest.len());
+            let (sets, after) = rest.split_at(end);
+            format!("{before}\n{SETS_HEADING}\n{}\n{new}{after}", sets.trim_end())
+        }
+        None => format!(
+            "{}\n\n{SETS_HEADING}\n\nImages of one set are laid out the same way. A new one follows its line here.\n\n{new}",
+            text.trim_end()
+        ),
+    }
+}
+
+/// The series an art guide lists.
+pub fn read_series(guide: &str) -> Vec<Series> {
+    let sets = guide.lines().skip_while(|l| l.trim_end() != SETS_HEADING).skip(1);
+    sets.take_while(|l| !l.starts_with("## "))
+        .filter_map(|l| l.trim().strip_prefix("- **")?.split_once("**:"))
+        .map(|(name, design)| Series {
+            name: name.trim().to_string(),
+            design: design.trim().to_string(),
+            framed: false,
+            file: None,
+        })
+        .filter(|s| !s.design.is_empty())
+        .collect()
 }
 
 /// The style an art guide asks for: its Style section, else all of it.
@@ -292,6 +373,26 @@ mod tests {
     }
 
     #[test]
+    fn a_look_shows_a_few_of_a_series_and_your_words_can_change_its_design() {
+        let mut s = set();
+        for n in ["fire.png", "ice.png", "heal.png", "wind.png"] {
+            s.items.push(Asset {
+                series: Some(Series { name: "Spells".into(), design: "Round tile".into(), framed: true, file: None }),
+                ..asset(n)
+            });
+        }
+        let mut other = looks(&["Ink", "Paper"]);
+        other["series"] = json!([{ "name": "spells", "design": "No tile" }]);
+        let said = offered(&mut s, vec![other.clone()]);
+        assert!(said[0].contains("- Spells: Round tile"), "{}", said[0]);
+        assert_eq!(s.samples.as_ref().unwrap().shows, ["crow.png", "field.png", "fire.png", "ice.png", "heal.png"]);
+        assert_eq!(s.series()[0].design, "Round tile", "nobody asked for another one");
+        s.samples.as_mut().unwrap().note = Some("No tiles please".into());
+        offered(&mut s, vec![other]);
+        assert_eq!(s.series()[0].design, "No tile");
+    }
+
+    #[test]
     fn a_pick_sets_the_style_and_finishes_what_you_saw() {
         let mut s = drawn();
         assert!(!s.answer_looks(Some("Try again"), ""), "another card's answer");
@@ -319,9 +420,20 @@ mod tests {
         }
     }
 
+    fn read_style_of(text: &str) -> String {
+        read_guide(text).unwrap()
+    }
+
     #[test]
     fn a_guide_gives_its_style_back() {
-        let text = guide("Ink", "Thick lines,\nmuted colours", &["#101010".into()]);
+        let series = |n: &str| Series { name: n.into(), design: format!("{n} on a tile"), framed: false, file: None };
+        let (spells, items) = (series("Spells"), series("Items"));
+        let text = guide("Ink", "Thick lines,\nmuted colours", &["#101010".into()], &[&spells]);
+        let more = add_series(&text.replace('\n', "\r\n"), &[&spells, &items]);
+        assert_eq!(read_series(&more), [spells, items]);
+        assert_eq!(add_series(&more, &[&series("ITEMS")]), more, "yours stays as it is");
+        assert_eq!(read_style_of(&more), "Thick lines, muted colours");
+        let text = guide("Ink", "Thick lines,\nmuted colours", &["#101010".into()], &[]);
         assert_eq!(read_guide(&text).unwrap(), "Thick lines, muted colours");
         assert_eq!(read_guide(&text.replace('\n', "\r\n")).unwrap(), "Thick lines, muted colours");
         assert_eq!(read_guide("---\nname: x\n---\nMy own words").unwrap(), "My own words");

@@ -381,9 +381,11 @@ your requests and bugs. The setup card can draft the file from your README.
   Screenshots go into the PR description.
 - **Images.** With an image model picked, each spec lists the images it needs,
   and approving the spec approves them. In a project without images yet, Dibber
-  first draws the main one in a few looks and asks you to pick. Your pick is
-  saved in `.agents/skills/art-style/SKILL.md`. Edit its Style section to change
-  the images that come next. Dibber unloads the chat model, makes
+  first draws the main one and a few of the largest set in a few looks and asks
+  you to pick. A set is a group of images people see together, such as a row of
+  icons, and the spec says what its images share. Your pick is saved in
+  `.agents/skills/art-style/SKILL.md`. Edit its Style section or a line under
+  Sets to change the images that come next. Dibber unloads the chat model, makes
   every image that is ready, loads the chat model again and looks at the
   results. Code that only needs an image's size starts with a placeholder.
   Rejected versions stay in `.dibber/assets/`, which git ignores. Replace

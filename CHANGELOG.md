@@ -19,11 +19,16 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
 - You pick the look of a project's images from pictures. Right after you
-  approve the spec, Dibber draws the main image in a few looks and asks which
-  one all images should have. Say what to change and it draws others. Nothing
-  else is drawn until you pick.
+  approve the spec, Dibber draws the main image and a few icons in a few looks
+  and asks which one all images should have. Say what to change and it draws
+  others. Nothing else is drawn until you pick.
+- Images that belong together, such as spell icons or the pictures beside a
+  page's features, are planned as a set. They share one frame, view and size
+  as well as a look, so they come out as if one person designed them. A new
+  one that joins the set later matches too.
 - The look you pick is saved in the project as an art guide, the Agent Skill
-  `art-style`. Later images follow it, and you can edit it.
+  `art-style`, with the design of each set. Later images follow it, and you can
+  edit it.
 - The same character in another state is made by changing its first image, so
   a dizzy crow stays the same crow. This works with Unsloth Studio and with
   servers that have the OpenAI image edits route.

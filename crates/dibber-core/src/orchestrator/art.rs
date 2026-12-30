@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::assets::desk::{Asked, Desk};
-use crate::assets::ledger::{Asset, AssetSet, Needed, State, TRY_AGAIN, USE_PLACEHOLDERS};
+use crate::assets::judge::in_set;
+use crate::assets::ledger::{Asset, AssetSet, Needed, Series, State, TRY_AGAIN, USE_PLACEHOLDERS};
 use crate::assets::pass::{self, Stop, Told, Work};
 use crate::assets::picture;
 use crate::assets::styles;
@@ -119,16 +120,21 @@ impl Orchestrator {
             return false;
         }
         if batch {
-            // Specs, reviews and fixes first: each may add images to the batch.
-            let status = |id: &String| self.board.get(id).map(|t| t.meta.status);
-            if ready.iter().any(|id| status(id) != Some(Status::Todo)) {
-                return false;
-            }
             // Code that can go on goes on, unless other work waits for the images.
             let waited_for = self.board.all().any(|t| {
                 !matches!(t.meta.status, Status::Done | Status::Dismissed)
                     && t.meta.depends_on.iter().any(|d| images.contains(d))
             });
+            // Specs, reviews and fixes first: each may add images to the batch.
+            // But a code ticket that goes back and forth can't hold up art that
+            // others wait for: it kept a set of icons waiting for minutes.
+            let first = |id: &String| {
+                let t = self.board.get(id);
+                t.is_none_or(|t| t.meta.status != Status::Todo && !(waited_for && t.meta.kind == Kind::Task))
+            };
+            if ready.iter().any(first) {
+                return false;
+            }
             if !ready.is_empty() && !waited_for {
                 return false;
             }
@@ -236,9 +242,14 @@ impl Orchestrator {
         let mut set = t.meta.assets.clone().context("the ticket lists no images")?;
         // The art guide counts, also when you edited it since the plan.
         if set.choosing().is_none()
-            && let Some(style) = self.art_guide()
+            && let Some((style, series)) = self.art_guide()
         {
             set.style = style;
+            for s in set.items.iter_mut().filter_map(|a| a.series.as_mut()) {
+                if let Some(known) = series.iter().find(|k| k.is(&s.name)) {
+                    s.design = known.design.clone();
+                }
+            }
             t.meta.assets = Some(set.clone());
         }
         workflow::start_claim(&mut t)?;
@@ -283,33 +294,38 @@ impl Orchestrator {
         })
     }
 
-    /// The style in the project's art guide, as merged.
-    fn art_guide(&self) -> Option<String> {
+    /// The style and the sets in the project's art guide, as merged.
+    fn art_guide(&self) -> Option<(String, Vec<Series>)> {
         let file = format!("{}:.agents/skills/{}/{}", self.base_ref(), styles::GUIDE, crate::skills::SKILL_FILE);
-        git::git(&self.cfg.repo, &["show", &file]).ok().as_deref().and_then(styles::read_guide)
+        let text = git::git(&self.cfg.repo, &["show", &file]).ok()?;
+        Some((styles::read_guide(&text)?, styles::read_series(&text)))
     }
 
     /// What the images share already: the art guide's style, or the one of
     /// the latest images in a project from before there were guides.
-    fn known_style(&self) -> Option<String> {
+    fn known_style(&self) -> Option<(String, Vec<Series>)> {
         self.art_guide().or_else(|| {
             let made = |t: &&Ticket| t.meta.kind == Kind::Asset && t.meta.status == Status::Done;
             let style = |t: &Ticket| t.meta.assets.as_ref().map(|s| s.style.clone()).filter(|s| !s.is_empty());
-            self.board.all().filter(made).filter_map(style).last()
+            Some((self.board.all().filter(made).filter_map(style).last()?, vec![]))
         })
     }
 
-    /// Merged images from other tickets, the latest first, to compare with.
+    /// Merged images from other tickets to compare with: the ones of the same
+    /// sets first, then the latest.
     fn finished_images(&self, t: &Ticket) -> Vec<(String, PathBuf)> {
         let mine = |path: &str| t.meta.assets.iter().flat_map(|s| &s.items).any(|a| a.path == path);
-        let mut found: Vec<(String, String, PathBuf)> = self
+        let sets = t.meta.assets.as_ref().map(AssetSet::series).unwrap_or_default();
+        let ours = |a: &Asset| a.series.as_ref().is_some_and(|s| sets.iter().any(|m| m.is(&s.name)));
+        let mut found: Vec<((bool, String), String, PathBuf)> = self
             .desk(t.id())
             .into_iter()
             .flat_map(|d| d.known)
             .filter(|(path, (_, a, merged))| *merged && a.state == State::Accepted && !mine(path))
             .filter_map(|(path, (id, a, _))| {
-                let file = self.asset_folder(&id).join(format!("{}.png", a.best?));
-                Some((id, path, file))
+                let what = format!("{path}{}", in_set(&a));
+                let rank = (ours(&a), id.clone());
+                Some((rank, what, self.asset_folder(&id).join(format!("{}.png", a.best?))))
             })
             .collect();
         found.sort_by(|a, b| b.0.cmp(&a.0));
@@ -326,6 +342,7 @@ impl Orchestrator {
     /// A variant of an image that an earlier ticket made needs that drawing
     /// in its own folder. Without it, it is drawn from its description.
     fn bring_base(&self, a: &mut Asset, inside: &[String], folder: &Path, n: usize) {
+        self.bring_frame(a, folder);
         let Some(on) = a.based_on.as_mut().filter(|b| !inside.contains(&b.path)) else { return };
         let known = self.desk("").and_then(|mut d| d.known.remove(&on.path));
         let best = known.filter(|(_, a, _)| a.state == State::Accepted).and_then(|(id, a, _)| Some((id, a.best?)));
@@ -341,6 +358,27 @@ impl Orchestrator {
         } else {
             a.based_on = None;
         }
+    }
+
+    /// One more image for a framed set of an earlier ticket: a drawing with
+    /// that frame comes along, so the new one sits on the very same tile. It is
+    /// the one that ticket started from: copies of copies drift in colour.
+    fn bring_frame(&self, a: &mut Asset, folder: &Path) {
+        let Some(s) = &mut a.series else { return };
+        s.file = None;
+        let known = self.desk("").map(|d| d.known).unwrap_or_default();
+        let made = known.into_values().filter(|(_, b, _)| b.state == State::Accepted && b.based_on.is_none());
+        let mut ours = made.filter(|(_, b, _)| b.series.as_ref().is_some_and(|x| x.framed && x.is(&s.name)));
+        let Some((id, ..)) = ours.next() else { return };
+        let set = self.board.get(&id).and_then(|t| t.meta.assets.as_ref());
+        let Some(best) = set.and_then(|set| set.frame(&s.name)) else { return };
+        s.framed = true;
+        let name = if best.starts_with("frame-") { best.clone() } else { format!("frame-{id}-{best}") };
+        let copied = std::fs::create_dir_all(folder).and_then(|()| {
+            let from = self.asset_folder(&id).join(format!("{best}.raw"));
+            std::fs::copy(from, folder.join(format!("{name}.raw")))
+        });
+        s.file = copied.ok().map(|_| name);
     }
 
     pub(super) fn transcript_path(&self, id: &str, role: Role) -> PathBuf {
@@ -364,11 +402,15 @@ impl Orchestrator {
         folders.dedup();
         folders.truncate(60);
         let list = |of: &[&str]| if of.is_empty() { "none".to_string() } else { of.join(", ") };
-        let style = self.known_style();
+        let known = self.known_style();
         let mut project = format!("Folders: {}\nImages it already has: {}", list(&folders), list(&images));
-        if let Some(style) = &style {
+        if let Some((style, series)) = &known {
             project.push_str(&format!("\nIts art style: {style}"));
+            for s in series {
+                project.push_str(&format!("\nIts set {}: {}", s.name, s.design));
+            }
         }
+        let style = known.map(|(style, _)| style);
         let bases: String = self
             .desk(t.id())
             .into_iter()
@@ -532,7 +574,7 @@ impl Orchestrator {
                 asset.best = Some(name);
             }
             let inside: Vec<String> = set.items.iter().map(|a| a.path.clone()).collect();
-            if asset.based_on.as_ref().is_some_and(|b| b.file.is_none()) {
+            if asset.series.is_some() || asset.based_on.as_ref().is_some_and(|b| b.file.is_none()) {
                 self.bring_base(&mut asset, &inside, &folder, set.items.len());
             }
             set.items.push(asset);
@@ -590,20 +632,27 @@ impl Orchestrator {
 
     /// The look you picked goes in the repo with its first images, for every
     /// image and agent that comes later. A guide that is there is yours.
+    /// Only sets it doesn't know yet are added.
     fn write_guide(&self, set: &AssetSet, folder: &Path, worktree: &Path) -> Result<()> {
+        let dir = crate::skills::project_dir(worktree).join(styles::GUIDE);
+        let file = dir.join(crate::skills::SKILL_FILE);
+        let series = set.series();
+        if file.exists() {
+            let text = std::fs::read_to_string(&file)?;
+            let more = styles::add_series(&text, &series);
+            if more != text {
+                std::fs::write(&file, more).with_context(|| format!("writing {}", file.display()))?;
+            }
+            return Ok(());
+        }
         let Some((samples, picked)) = set.samples.as_ref().and_then(|s| Some((s, s.options.get(s.picked?)?))) else {
             return Ok(());
         };
-        let dir = crate::skills::project_dir(worktree).join(styles::GUIDE);
-        let file = dir.join(crate::skills::SKILL_FILE);
-        if file.exists() {
-            return Ok(());
-        }
         let shown = set.items.iter().filter(|a| samples.shows.contains(&a.path) && a.state == State::Accepted);
         let pngs: Vec<Vec<u8>> =
             shown.filter_map(|a| std::fs::read(folder.join(format!("{}.png", a.best.as_ref()?))).ok()).collect();
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(&file, styles::guide(&picked.name, &picked.style, &picture::palette(&pngs)))
+        std::fs::write(&file, styles::guide(&picked.name, &picked.style, &picture::palette(&pngs), &series))
             .with_context(|| format!("writing {}", file.display()))
     }
 

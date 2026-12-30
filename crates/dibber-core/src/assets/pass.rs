@@ -143,9 +143,10 @@ pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&st
             }
             continue;
         }
-        let ready: Vec<(usize, Option<String>)> =
-            set.items.iter().enumerate().filter(|(_, a)| set.ready(a)).map(|(i, a)| (i, set.base_file(a))).collect();
-        for (i, base) in ready {
+        let ready: Vec<usize> = (0..set.items.len()).filter(|i| set.ready(&set.items[*i])).collect();
+        for i in ready {
+            // Asked now, not before: the first of a set may have been drawn just now.
+            let base = set.base_file(&set.items[i]);
             let a = &mut set.items[i];
             if stopped.is_some() || cancel.load(Ordering::Relaxed) {
                 break;
@@ -195,6 +196,14 @@ pub fn run(setup: &AssetSetup, work: Vec<Work>, retry: &[u64], tell: &dyn Fn(&st
     })
 }
 
+fn framed(a: &Asset) -> bool {
+    a.based_on.is_none() && a.series.as_ref().is_some_and(|s| s.framed)
+}
+
+fn same_set(a: &Asset, b: &Asset) -> bool {
+    matches!((&a.series, &b.series), (Some(x), Some(y)) if x.is(&y.name))
+}
+
 struct Maker<'a> {
     maker: &'a dyn AssetMaker,
     swap: &'a Swap,
@@ -207,13 +216,16 @@ impl Maker<'_> {
     fn samples(&self, set: &mut AssetSet, ticket: &str, folder: &Path) -> Result<usize, Stop> {
         std::fs::create_dir_all(folder).map_err(|e| Stop::Trouble(format!("{}: {e}", folder.display())))?;
         let AssetSet { samples: Some(samples), items, .. } = set else { return Ok(0) };
-        let (mut drawn, mut wrong) = (0, String::new());
+        let (mut drawn, mut wrong, mut can_edit) = (0, String::new(), true);
         for (o, option) in samples.options.iter_mut().enumerate() {
-            let mut made = vec![];
+            let mut made: Vec<Option<String>> = vec![];
             for (s, path) in samples.shows.iter().enumerate() {
                 let Some((i, a)) = items.iter().enumerate().find(|(_, a)| a.path == *path) else { continue };
                 let name = format!("look{}-{o}-{s}", samples.round);
                 let mut found = folder.join(format!("{name}.png")).exists();
+                let mate = |p: &String| items.iter().any(|b| b.path == *p && a.series.is_some() && same_set(a, b));
+                let first: Option<String> =
+                    samples.shows[..s].iter().zip(&made).find(|(p, _)| mate(p)).and_then(|(_, m)| m.clone());
                 for n in 0..SAMPLE_TRIES {
                     if found {
                         break;
@@ -222,8 +234,32 @@ impl Maker<'_> {
                         return Err(Stop::ChatCameBack(chat.to_string()));
                     }
                     // The same seed for every look, so that only the look differs.
-                    let raw = self.draw(&a.ask(&option.style, ticket, i, samples.round * SAMPLE_TRIES + n))?;
-                    match raw.and_then(|r| picture::finish(&r, a.width, a.height, a.transparent).map(|p| (r, p))) {
+                    let n = samples.round * SAMPLE_TRIES + n;
+                    let ask = || a.ask(&option.style, ticket, i, n);
+                    // A set on one tile starts from its first member in this look.
+                    let source = first
+                        .as_ref()
+                        .and_then(|f: &String| std::fs::read(folder.join(format!("{f}.raw"))).ok())
+                        .filter(|_| can_edit);
+                    let base = source.clone().filter(|_| a.transparent && framed(a));
+                    let edit =
+                        source.and_then(|raw| Some((raw, a.edit(first.as_deref(), &option.style, ticket, i, n)?.1)));
+                    let raw = match edit {
+                        Some((source, change)) => match self.call(|| self.maker.edit(&source, &change))? {
+                            Ok(Some(raw)) => Ok(raw),
+                            Ok(None) => {
+                                can_edit = false;
+                                self.draw(&ask())?
+                            }
+                            Err(e) => Err(e),
+                        },
+                        None => self.draw(&ask())?,
+                    };
+                    let finish = |r: &[u8]| match &base {
+                        Some(base) if can_edit => picture::finish_framed(r, base, a.width, a.height),
+                        _ => picture::finish(r, a.width, a.height, a.transparent),
+                    };
+                    match raw.and_then(|r| finish(&r).map(|p| (r, p))) {
                         Ok((raw, png)) => {
                             save(folder, &name, &raw, &png)?;
                             found = true;
@@ -270,7 +306,7 @@ impl Maker<'_> {
                 made.push(name); // from a pass that didn't get to finish
                 continue;
             }
-            let edit = a.edit(base, ticket, index, n).filter(|_| can_edit);
+            let edit = a.edit(base, style, ticket, index, n).filter(|_| can_edit);
             let edit = edit.and_then(|(src, ask)| Some((raw_of(&src)?, ask)));
             let drawn = match edit {
                 Some((source, ask)) => match self.call(|| self.maker.edit(&source, &ask))? {
@@ -285,6 +321,7 @@ impl Maker<'_> {
             };
             let finished = drawn.and_then(|raw| {
                 let png = match &base_raw {
+                    Some(base) if can_edit && framed(a) => picture::finish_framed(&raw, base, a.width, a.height)?,
                     Some(base) if can_edit => picture::finish_like(&raw, base, a.width, a.height)?,
                     _ => picture::finish(&raw, a.width, a.height, a.transparent)?,
                 };
@@ -359,7 +396,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::ledger::tests::asset;
-    use super::super::ledger::{BasedOn, Look, Verdict};
+    use super::super::ledger::{BasedOn, Look, Series, Verdict};
     use super::super::picture::tests::drawn;
     use super::super::styles::{Samples, StyleOption};
     use super::*;
@@ -457,6 +494,30 @@ pub(crate) mod tests {
         let asked = p.asked.lock().unwrap();
         assert_eq!(asked.len(), 7, "two each, and one unload at the end");
         assert_eq!(asked[6], "unload");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_framed_set_shares_its_first_members_frame_in_every_look() {
+        let dir = folder("framed");
+        let p = Painter::good();
+        let mut w = work("T-1", &["crow.png", "fire.png", "ice.png", "wind.png"], &dir);
+        for a in &mut w.set.items[1..] {
+            a.series = Some(Series { name: "Spells".into(), design: "A tile".into(), framed: true, file: None });
+        }
+        let look = |name: &str| StyleOption { name: name.into(), style: format!("{name} lines"), made: vec![] };
+        let shows = ["crow.png", "fire.png", "ice.png"].map(String::from).to_vec();
+        w.set.samples = Some(Samples { options: vec![look("Ink"), look("Wool")], shows, ..Default::default() });
+        let (_, done) = go(&setup(p.clone()), vec![w]).remove(0);
+        let how = || p.asked.lock().unwrap().iter().map(|a| a[..4].to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(how(), "make make edit make make edit unlo", "crow, fire, then ice from fire, per look");
+
+        let mut set = done.unwrap();
+        assert!(set.answer_looks(Some("Wool"), ""));
+        p.asked.lock().unwrap().clear();
+        go(&setup(p.clone()), vec![Work { set, ..work("T-1", &[], &dir) }]);
+        assert_eq!(how(), "edit edit unlo", "the wind too");
+        assert!(p.asked.lock().unwrap()[0].contains("Wool lines"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

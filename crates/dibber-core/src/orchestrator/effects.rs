@@ -99,14 +99,17 @@ impl Orchestrator {
         let parent_priority = self.board.get(parent_id).and_then(|p| p.meta.priority.clone());
         let parent_goal = self.board.get(parent_id).and_then(|p| p.meta.goal.clone());
         let mut ids: Vec<String> = vec![];
-        // An earlier request's walking skeleton that hasn't merged: this request's tasks wait for it.
-        let skeleton = roles::open_skeleton(self.board.all()).map(|t| t.id().to_string());
+        // A walking skeleton that hasn't merged, from an earlier request or this one: the
+        // other tasks wait for it, also when the refiner forgot to say so.
+        let mut skeleton = roles::open_skeleton(self.board.all()).map(|t| t.id().to_string());
         for d in drafts {
             let id = self.board.next_id(Kind::Task);
             let mut t = Ticket::new(&id, d.title.trim(), Kind::Task, Status::Todo);
             t.meta.parent = Some(parent_id.to_string());
             t.meta.depends_on = d.depends_on.iter().filter_map(|i| ids.get(*i).cloned()).collect();
-            if let Some(s) = skeleton.as_ref().filter(|_| !roles::is_skeleton(&t)) {
+            if roles::is_skeleton(&t) {
+                skeleton = skeleton.or(Some(id.clone()));
+            } else if let Some(s) = skeleton.as_ref().filter(|s| !t.meta.depends_on.contains(s)) {
                 t.meta.depends_on.push(s.clone());
             }
             t.meta.size = Some(d.size);

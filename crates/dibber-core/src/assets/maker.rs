@@ -6,6 +6,7 @@
 //! it is drawn again from its description.
 
 use std::fmt;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
@@ -71,15 +72,28 @@ pub struct ImageServer {
     server: ModelServer,
     host: String,
     /// Unsloth Studio: its own API also edits and unloads.
-    unsloth: bool,
+    unsloth: OnceLock<bool>,
 }
 
 impl ImageServer {
     pub fn new(server: ModelServer) -> Self {
         let host = host_of(&server.base_url);
-        let unsloth = call(&format!("{host}/v1/models"), server.api_key.as_deref(), None, Duration::from_secs(5))
-            .is_ok_and(|(code, v)| code == 200 && v["data"][0]["owned_by"] == "unsloth-studio");
-        Self { server, host, unsloth }
+        Self { server, host, unsloth: OnceLock::new() }
+    }
+
+    /// Is this Unsloth Studio, which edits images through a route of its own?
+    /// Only a real answer is remembered. Studio took nine seconds for its list
+    /// of models once, and with a shorter wait it passed for another server
+    /// that can't edit.
+    fn unsloth(&self) -> bool {
+        if let Some(known) = self.unsloth.get() {
+            return *known;
+        }
+        let key = self.server.api_key.as_deref();
+        match call(&format!("{}/v1/models", self.host), key, None, Duration::from_secs(30)) {
+            Ok((200, v)) => *self.unsloth.get_or_init(|| v["data"][0]["owned_by"] == "unsloth-studio"),
+            _ => false,
+        }
     }
 
     fn post(&self, path: &str, body: Value) -> Result<Value, MakeError> {
@@ -190,7 +204,7 @@ impl AssetMaker for ImageServer {
     }
 
     fn edit(&self, source: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
-        if !self.unsloth {
+        if !self.unsloth() {
             return self.standard_edit(source, ask);
         }
         // Which of the two a model takes depends on its family: FLUX.2 klein
@@ -221,7 +235,7 @@ impl AssetMaker for ImageServer {
     }
 
     fn unload(&self) -> Result<bool, MakeError> {
-        if !self.unsloth {
+        if !self.unsloth() {
             return Ok(false);
         }
         self.post("/api/inference/images/unload", json!({})).map(|_| true)
@@ -357,6 +371,18 @@ mod tests {
         let s = ImageServer::new(server(&http.url));
         assert_eq!(s.edit(b"before", &ask()).unwrap().unwrap(), b"after");
         assert!(s.unload().unwrap());
+    }
+
+    #[test]
+    fn no_answer_about_the_server_is_not_remembered() {
+        let busy = std::sync::atomic::AtomicBool::new(true);
+        let http = FakeHttp::start(move |_, path, _| match path {
+            "/v1/models" if busy.swap(false, std::sync::atomic::Ordering::SeqCst) => Reply::status(503, ""),
+            "/v1/models" => unsloth_models(),
+            _ => Reply::status(404, ""),
+        });
+        let s = ImageServer::new(server(&http.url));
+        assert_eq!((s.unsloth(), s.unsloth(), s.unsloth()), (false, true, true));
     }
 
     #[test]

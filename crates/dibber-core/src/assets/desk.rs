@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::ledger::{Asset, BasedOn, MAX_ROUNDS, State};
+use super::ledger::{Asset, BasedOn, MAX_ROUNDS, Series, State};
 use super::picture;
 use crate::tools::{Tool, ToolCtx, ToolResult, arg_opt_u64, arg_str};
 
@@ -56,6 +56,14 @@ impl Desk {
 }
 
 impl Desk {
+    /// The sets a new image can join.
+    fn series(&self) -> Vec<&Series> {
+        let mut all: Vec<&Series> = self.known.values().filter_map(|(_, a, _)| a.series.as_ref()).collect();
+        all.sort_by_key(|s| s.name.to_lowercase());
+        all.dedup_by(|a, b| a.is(&b.name));
+        all
+    }
+
     /// The merged images that can still be corrected.
     pub fn correctable(&self) -> impl Iterator<Item = &Asset> {
         let open = |a: &Asset| a.state == State::Accepted && a.round < MAX_ROUNDS;
@@ -121,14 +129,20 @@ impl Tool for RequestAsset {
          pictures: draw simple shapes, icons and gradients in code. One still image each, no sprite sheets."
     }
     fn parameters(&self) -> Value {
-        json!({"type":"object","properties":{
+        let mut all = json!({"type":"object","properties":{
             "path":{"type":"string","description":"Where it goes, e.g. a .png beside the project's other images."},
             "width":{"type":"integer"},"height":{"type":"integer"},
             "transparent":{"type":"boolean","description":"True for things drawn over a background."},
             "prompt":{"type":"string","description":"What it shows, in one or two sentences. The project's art style is added to it."},
             "based_on":{"type":"string","description":"Only for the same character or object in another state: the path of the generated image it is a changed version of."},
             "change":{"type":"string","description":"With based_on: what is different, as an instruction."}
-        },"required":["path","width","height","transparent","prompt"]})
+        },"required":["path","width","height","transparent","prompt"]});
+        let sets: Vec<&str> = self.0.series().iter().map(|s| s.name.as_str()).collect();
+        if !sets.is_empty() {
+            all["properties"]["series"] = json!({"type":"string","enum":sets,"description":
+                "The set it joins, when it is one more of them. Then `prompt` names only its subject."});
+        }
+        all
     }
     fn run(&self, args: Value, ctx: &ToolCtx) -> Result<ToolResult> {
         let path = path_arg(&args)?;
@@ -151,6 +165,10 @@ impl Tool for RequestAsset {
                 );
             }
             asset.based_on = Some(BasedOn { path: on, change: arg_str(&args, "change")?, file: None });
+        }
+        if let Some(name) = args.get("series").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            let known = self.0.series().into_iter().find(|s| s.is(name)).cloned();
+            asset.series = Some(known.with_context(|| format!("there is no set `{name}`. Leave `series` out."))?);
         }
         let png = picture::placeholder(asset.width, asset.height, clear)?;
         if let Some(dir) = to.parent() {

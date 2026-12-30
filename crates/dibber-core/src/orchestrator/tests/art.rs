@@ -207,7 +207,7 @@ fn a_flaw_is_edited_away_and_a_bad_fix_never_wins() {
     let [a, b] = &set(&t).items[..] else { panic!() };
     assert_eq!((a.best.as_deref(), a.round), (Some("0-r1-1"), 3), "the first drawing won twice");
     assert_eq!((b.best.as_deref(), b.round), (Some("1-r1-0"), 1), "accepted images aren't made again");
-    assert_eq!((made(&p, "make"), made(&p, "edit"), made(&p, "unload")), (4, 4, 3));
+    assert_eq!((made(&p, "make"), made(&p, "edit"), made(&p, "unload")), (6, 2, 3), "no second edit");
     let seen = format!("{:?}", model.seen.lock().unwrap()[2]);
     assert!(seen.contains("defect: Remove the text") && seen.contains("Number 3 is the best one"), "{seen:.900}");
     let log = t.section(sections::IMAGES).unwrap();
