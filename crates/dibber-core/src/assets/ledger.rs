@@ -447,6 +447,18 @@ impl Asset {
         }
     }
 
+    /// For the code that shows it: the file's size and the one it is planned to
+    /// have on screen. Told only that files are twice as large, a coder drew
+    /// enemies at the size of their files, wider than their road.
+    pub fn line(&self) -> String {
+        let shown = if self.repeats {
+            "Shown at its own size, repeated".into()
+        } else {
+            format!("Show it about {} pixels wide and {} high", self.width.div_ceil(2), self.height.div_ceil(2))
+        };
+        format!("- `{}` file {}. {shown}. {}\n", self.path, self.size(), self.prompt)
+    }
+
     /// "64x64, transparent".
     pub fn size(&self) -> String {
         let clear = match (self.transparent, self.repeats) {

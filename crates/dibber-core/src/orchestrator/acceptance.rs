@@ -2,6 +2,7 @@
 
 use super::art::ImageStep;
 use super::*;
+use crate::assets::ledger::Asset;
 use crate::workflow::Defect;
 
 /// How often a request goes back to work for what its demo found. After that
@@ -151,8 +152,7 @@ impl Orchestrator {
     /// follows when they are done.
     fn fix_what_the_demo_found(&mut self, mut t: Ticket, found: &[Defect], run: (&str, &Usage)) -> Result<()> {
         let id = t.id().to_string();
-        let pictures: String =
-            self.pictures_of(&id).iter().map(|a| format!("- `{}` {}. {}\n", a.path, a.size(), a.prompt)).collect();
+        let pictures: String = self.pictures_of(&id).iter().map(Asset::line).collect();
         let drafts = demo::fixes(&t.meta.title, found, &pictures);
         t.append_section(sections::DEMO, "**Dibber fixes what looked wrong first**, then runs the demo again.");
         t.meta.demo = None;

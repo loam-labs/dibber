@@ -496,7 +496,7 @@ impl Orchestrator {
             items.iter_mut().enumerate().for_each(|(n, a)| self.bring_base(a, &inside, &folder, n));
             t.set_section(sections::GOAL, "Make these images in one shared style.");
             t.set_section(sections::CONTEXT, format!("Part of {}: {}", parent.id(), parent.meta.title));
-            let files: String = items.iter().map(|a| format!("- `{}` {}. {}\n", a.path, a.size(), a.prompt)).collect();
+            let files: String = items.iter().map(Asset::line).collect();
             let set = AssetSet { style: plan.style.clone(), samples, items, unseen: false };
             t.set_section(sections::IMAGES, set.render());
             t.meta.assets = Some(set);
@@ -516,8 +516,9 @@ impl Orchestrator {
                 task.append_section(
                     sections::CONTEXT,
                     &format!(
-                        "{when}. Use the ones this ticket needs from their paths. They are about twice as large as they \
-                         should look on screen (skill `using-pictures`). Don't draw, replace or inline your \
+                        "{when}. Use the ones this ticket needs from their paths. The files are \
+                         larger than they should look on screen, so scale each to the size given here (skill \
+                         `using-pictures`). Don't draw, replace or inline your \
                          own.\n\n{files}"
                     ),
                 );

@@ -10,9 +10,11 @@ Good pictures still look cheap when they are all one size, squashed, or
 pasted on a grid. This holds for a web page, an app and a game alike.
 
 ## Size
-- Read the real width and height of each file. They are about twice the size
-  it is meant to be shown at. Scale with one factor, never width and height
-  apart.
+- The ticket says how large each picture is on screen. The file is about twice
+  that, so it always needs scaling. Without a size in the ticket, take half of
+  the file's. Scale with one factor, never width and height apart.
+- Hold it against the place it is in: what walks on a road is narrower than the
+  road, and a building is larger than those who walk past it.
 - Keep the sizes in one place in the code, as the height on screen of each
   thing. Compare them on a screenshot: what matters most is largest.
 - Scale down smoothly. Only pixel art is drawn with hard pixels.
@@ -34,7 +36,8 @@ pasted on a grid. This holds for a web page, an app and a game alike.
 
 ## Motion from one still picture
 - Walking: a small bob and a tilt of a few degrees. Turn around: flip it.
-- Hit: a white flash and a short squash. Death: shrink, fade and particles.
+- Hit: a short squash and a light tint for less than a tenth of a second. The
+  picture stays visible: filled with white it is a blob. Death: shrink, fade and particles.
 - Built or added: pop in slightly too large, then settle.
 - On a page, keep motion short and honour `prefers-reduced-motion`.
 
