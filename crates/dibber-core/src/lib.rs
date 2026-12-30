@@ -46,7 +46,8 @@
 //! 15. `product`: `.dibber/product.md` (vision, users, goals, non-goals,
 //!     constitution) that steers what agents refine and propose
 //! 16. `demo`: request-level acceptance: a demo run walks a finished
-//!     request's scenarios on the merged base, and you accept or reply
+//!     request's scenarios on the merged base. What looks broken is fixed
+//!     first, then you accept or reply
 //!
 //! 17. `bench`: a fixed suite of requests run headless to A/B a prompt,
 //!     skill or harness change (see docs/BENCHMARKS.md)

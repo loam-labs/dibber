@@ -4,9 +4,13 @@
 //! the request's GIVEN/WHEN/THEN scenarios on the merged base, like a sprint
 //! review, and answers each one with evidence. The answers become the
 //! request's `Demo` section: one screen with a line per scenario, screenshots
-//! and the commit it ran on. You accept, or reply and a follow-up request is
-//! filed. This file holds the pure parts: reading the scenarios, matching the
-//! demo's answers to them, and writing the card.
+//! and the commit it ran on.
+//!
+//! The demo also lists defects: what looks broken or unfinished. A second look
+//! at its screenshots (`first_look`) adds what it missed. They become tickets of
+//! the same request and the demo runs again, a few times at most. Then you
+//! accept, or reply and a follow-up request is filed. This file holds the pure
+//! parts, `orchestrator/acceptance.rs` the moves.
 
 use std::path::Path;
 
