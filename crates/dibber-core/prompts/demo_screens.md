@@ -20,8 +20,9 @@ Rules:
 - Only what you can see. Never guess at what a screenshot doesn't show.
 - Only what most users would notice. Leave out matters of taste, ideas for more,
   and a different style: the look was chosen by the product manager.
-- An animation caught in the middle, a tooltip, or a button that is grey because
-  it can't be used now is not a defect.
+- An animation caught in the middle, something moving in or out at the edge, two
+  things that pass each other, a tooltip, or a button that is grey because it
+  can't be used now is not a defect.
 - One entry for one cause, the most noticeable first, at most 9. An empty list is
   a good answer when it looks finished.
 - `where` names the part of the screen and when it shows. `sees` says what is

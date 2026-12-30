@@ -22,7 +22,8 @@ pasted on a grid. This holds for a web page, an app and a game alike.
 ## Place
 - A thing that stands on the ground is anchored at its feet, not at its
   middle, and may reach above its cell. Click areas follow the cell.
-- Draw things in the order of their feet: the lower one is in front.
+- Draw things in the order of their feet: the lower one is in front. Controls,
+  panels and end screens lie above all of them, however many there are.
 - Give standing things a soft dark ellipse at the feet, so they don't float.
 
 ## Surfaces
@@ -42,6 +43,7 @@ pasted on a grid. This holds for a web page, an app and a game alike.
 - On a page, keep motion short and honour `prefers-reduced-motion`.
 
 ## Check
-Take a screenshot with everything on it at once, and look at it as a user:
+Take a screenshot with everything on it at once, and one with a panel or an end
+screen open over that, and look at them as a user:
 nothing stretched, cut, floating, blurry or hidden behind something else, and
 text readable on top of every picture.

@@ -26,6 +26,8 @@ project's files.
    its user would, from the start to an end, and take a few more on the way. In
    a game or anything else drawn on a canvas, click at `x` and `y`. A `js` step
    can take you to a state that is far away, but do the first steps by hand.
+   Look at it full, not only nearly empty: many things at once, long texts, large
+   numbers, and every panel, dialog and end screen opened on top of that.
    `check_page` starts the app by itself, so never start a server for it.
 5. **Take a screenshot** (`check_page` with `screenshot`) for scenarios a person
    would want to see, and name it in that scenario's answer. Skip it for
