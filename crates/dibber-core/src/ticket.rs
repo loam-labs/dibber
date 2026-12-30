@@ -422,6 +422,9 @@ pub struct Meta {
     /// run yet (the scheduler starts it); "Run the demo again" clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demo: Option<DemoSummary>,
+    /// How often Dibber made tickets from what a demo of this request found.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub demo_fixes: u32,
     /// Off the board: a finished ticket filed under `.dibber/archive/`
     /// (see `archive.rs`). Its file and history are kept.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -499,6 +502,7 @@ impl Ticket {
                 setup_fix: None,
                 checks_owed: None,
                 demo: None,
+                demo_fixes: 0,
                 archived: false,
                 continuations: 0,
                 assets: None,

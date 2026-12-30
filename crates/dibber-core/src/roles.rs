@@ -50,6 +50,7 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "skillsmith" => include_str!("../prompts/skillsmith.md"),
         "onboarder" => include_str!("../prompts/onboarder.md"),
         "demo" => include_str!("../prompts/demo.md"),
+        "demo_screens" => include_str!("../prompts/demo_screens.md"),
         "docs_gardener" => include_str!("../prompts/docs_gardener.md"),
         "unblock" => include_str!("../prompts/unblock.md"),
         "_new_project" => include_str!("../prompts/_new_project.md"),
@@ -58,6 +59,8 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "asset_planner" => include_str!("../prompts/asset_planner.md"),
         "asset_in_place" => include_str!("../prompts/asset_in_place.md"),
         "asset_reviewer" => include_str!("../prompts/asset_reviewer.md"),
+        "asset_set" => include_str!("../prompts/asset_set.md"),
+        "asset_styles" => include_str!("../prompts/asset_styles.md"),
         _ => return None,
     })
 }

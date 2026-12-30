@@ -77,6 +77,7 @@ pub fn try_out(setup: &AssetSetup) -> Result<Trial> {
         width: 1024,
         height: 1024,
         seed: 1,
+        clear: false,
     })?;
     let made_in = making.elapsed();
     let mut stuck = swap.stuck.clone();
@@ -330,7 +331,8 @@ pub(crate) mod tests {
         let t = Instant::now();
         let swap = Swap::begin(&s, &|| false, &mut |n| println!("{n}")).unwrap().unwrap();
         println!("card is free after {:.1?}", t.elapsed());
-        let ask = Ask { prompt: "a red barrel, flat game sprite".into(), width: 1024, height: 1024, seed: 1 };
+        let ask =
+            Ask { prompt: "a red barrel, flat game sprite".into(), width: 1024, height: 1024, seed: 1, clear: false };
         let first = maker.make(&ask).unwrap();
         println!("first image after {:.1?}, {} bytes", t.elapsed(), first.len());
         let blue = Ask { prompt: "Make the barrel blue. Keep everything else the same.".into(), ..ask };

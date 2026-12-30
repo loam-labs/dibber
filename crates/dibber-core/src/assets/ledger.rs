@@ -11,13 +11,18 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::maker::{Ask, render_size};
-use super::picture::BACKDROP;
+use super::styles::Samples;
 
 /// First try plus two corrections, then you decide.
 pub const MAX_ROUNDS: u32 = 3;
 /// Drawn per round. A second one costs seconds while the model is loaded; a
 /// second round costs another swap.
 pub const CANDIDATES: u32 = 2;
+
+/// How the drawings of one image in a series differ. Another seed would draw
+/// another frame; other words with the same seed keep it.
+const WORDINGS: [&str; 4] =
+    ["", ", in its simplest and boldest shape", ", with a little more detail", ", drawn a little larger"];
 
 const MIN_SIDE: u32 = 16;
 const MAX_SIDE: u32 = 2048;
@@ -27,6 +32,9 @@ const MAX_SIDE: u32 = 2048;
 pub struct AssetSet {
     /// The one look they share.
     pub style: String,
+    /// The looks you choose from, before anything else is made (`styles.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<Samples>,
     pub items: Vec<Asset>,
     /// The chat model can't read images, so nobody has looked at these yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -42,8 +50,18 @@ pub struct Asset {
     pub height: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// A surface the code lays side by side with itself, such as grass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeats: bool,
     /// What it shows.
     pub prompt: String,
+    /// The same thing as another image, in another state: made by changing
+    /// that one, because a new drawing is never quite the same crow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<BasedOn>,
+    /// The set it belongs to, like the other spell icons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Series>,
     #[serde(default)]
     pub needed: Needed,
     /// In a plan: the proposed tickets that use it, counted from 0.
@@ -64,9 +82,51 @@ pub struct Asset {
     /// What the next round should do differently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,
+    /// What you said when you last sent it back. It counts in every later round.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
     /// What each look said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<Look>,
+}
+
+/// Images that are seen together and look designed together. The style says how
+/// they are drawn; this says how they are laid out. With the style alone, eight
+/// spell icons came out as eight good stickers, each with its own shape.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Series {
+    /// "Spell icons".
+    pub name: String,
+    /// What every one of them shares: the frame, the view, how big the subject is.
+    pub design: String,
+    /// They all sit on the same tile or badge. Words alone draw a slightly
+    /// different one each time, so the others are made by changing the first.
+    /// Without a frame that goes wrong: a calendar kept the coffee bag it
+    /// started from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub framed: bool,
+    /// A drawing with the frame, when an earlier ticket made it: a file name
+    /// like `Asset::best`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl Series {
+    pub fn is(&self, name: &str) -> bool {
+        self.name.trim().eq_ignore_ascii_case(name.trim())
+    }
+}
+
+/// The image a variant starts from.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct BasedOn {
+    pub path: String,
+    /// What is different, as an instruction: "Make the crow dizzy: ...".
+    pub change: String,
+    /// Its drawing, when an earlier ticket made it: a file name like
+    /// `Asset::best`. None = it is in the same set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// Does code wait for the image, or can a stand-in take its place?
@@ -184,7 +244,11 @@ impl Asset {
             width: width.clamp(MIN_SIDE, MAX_SIDE),
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             transparent,
+            repeats: false,
             prompt: prompt.trim().to_string(),
+            based_on: None,
+            asked: String::new(),
+            series: None,
             needed: Needed::default(),
             used_by: vec![],
             state: State::Wanted,
@@ -208,7 +272,8 @@ impl Asset {
     }
 
     /// What to ask the image model for. The seed follows from the ticket and
-    /// the try, so a pass that starts again asks for the same thing.
+    /// the try, so a pass that starts again asks for the same thing. A series
+    /// has one seed, also across tickets: the same frame comes out.
     pub fn ask(&self, style: &str, ticket: &str, index: usize, n: u32) -> Ask {
         let (width, height) = render_size(self.width, self.height);
         let subject = match &self.change {
@@ -216,38 +281,83 @@ impl Asset {
             Some(c) => c.instruction.clone(),
             None => self.prompt.clone(),
         };
-        let backdrop = if self.transparent { BACKDROP } else { "No text, no watermark." };
+        let clear = self.transparent;
+        let backdrop = match (clear, self.repeats) {
+            (true, _) => "",
+            (_, true) => {
+                "An even texture that looks the same everywhere and fills the picture to all four edges. Nothing large, \
+                 nothing unique, no border, no text."
+            }
+            _ => "It fills the picture to all four edges, with no border. No text, no watermark.",
+        };
         let say =
             |s: &str| if s.trim().is_empty() { String::new() } else { format!("{}. ", s.trim().trim_end_matches('.')) };
-        let prompt = format!("{}{}{backdrop}", say(subject.as_str()), say(style));
-        Ask { prompt, width, height, seed: seed(&format!("{ticket}/{index}/{}/{n}", self.next_look())) }
+        let Some(s) = &self.series else {
+            let prompt = format!("{}{}{backdrop}", say(subject.as_str()), say(style));
+            let seed = seed(&format!("{ticket}/{index}/{}/{n}", self.next_look()));
+            return Ask { prompt, width, height, seed, clear };
+        };
+        let wording = WORDINGS[n as usize % WORDINGS.len()];
+        let drawn = format!("{}{wording}", subject.trim().trim_end_matches('.'));
+        // The same words again: nothing usable came out, so only luck can help.
+        let again = self.change.as_ref().is_some_and(|c| c.instruction == self.prompt);
+        let luck = if again { self.next_look() } else { 0 };
+        let prompt = format!("{}{}{}{backdrop}", say(&s.design), say(&drawn), say(style));
+        Ask { prompt, width, height, seed: seed(&format!("{}/{luck}", s.name.trim().to_lowercase())), clear }
     }
 
-    /// The same for an edit of the best version so far, if that is what's next.
-    pub fn edit(&self, ticket: &str, index: usize, n: u32) -> Option<(String, Ask)> {
-        let change = self.change.as_ref().filter(|c| c.how == How::Edit)?;
-        let source = self.best.clone()?;
-        let backdrop = if self.transparent { " Keep the flat plain magenta background." } else { "" };
-        let prompt =
-            format!("{}. Keep everything else exactly the same.{backdrop}", change.instruction.trim_end_matches('.'));
-        Some((source, Ask { prompt, ..self.ask("", ticket, index, n) }))
+    /// The same for an edit, if that is what's next: of the best version so
+    /// far, or of `base`, the drawing a variant or a framed image starts from.
+    pub fn edit(&self, base: Option<&str>, style: &str, ticket: &str, index: usize, n: u32) -> Option<(String, Ask)> {
+        let (source, what) = match (&self.change, &self.best, &self.based_on) {
+            (Some(c), Some(best), _) if c.how == How::Edit => (best.as_str(), c.instruction.clone()),
+            (Some(c), _, Some(_)) => (base?, format!("Change it to show this: {}", c.instruction)),
+            (None, _, Some(b)) => (base?, b.change.clone()),
+            (_, _, None) if self.series.as_ref().is_some_and(|s| s.framed) => {
+                let subject = self.change.as_ref().map_or(&self.prompt, |c| &c.instruction);
+                // What stays comes first: asked to "replace the subject" with a
+                // stone shield, the model made the tile of stone too. And the
+                // old one must go, or an ice shard is a blue fireball.
+                let what = format!(
+                    "Keep the tile, its border and its flat colour inside exactly as they are. Remove the object in \
+                     the middle completely, and draw a different one in its place with a shape of its own, just as \
+                     big: {}{}. {}",
+                    subject.trim().trim_end_matches('.'),
+                    WORDINGS[n as usize % WORDINGS.len()],
+                    style.trim(),
+                );
+                return Some((base?.to_string(), Ask { prompt: what, ..self.ask("", ticket, index, n) }));
+            }
+            _ => return None,
+        };
+        let what = what.trim().trim_end_matches('.');
+        let prompt = format!("{what}. Keep everything else exactly the same.");
+        Some((source.to_string(), Ask { prompt, ..self.ask("", ticket, index, n) }))
     }
 
     /// Record a look. `best` is the candidate it picked.
     pub fn judge(&mut self, look: Look, best: Option<String>, instruction: String) {
+        // An edit that brought nothing better won't the second time: a slime's
+        // eye stayed cut off through three rounds. Draw it again instead.
+        let edited = self.change.take().is_some_and(|c| c.how == How::Edit);
+        let in_vain = edited && (best.is_none() || best == self.best);
         self.round += 1;
         if best.is_some() {
             self.best = best;
         }
         self.made.clear();
-        self.change = None;
         self.state = match look.verdict {
             Verdict::Accept if self.best.is_some() => State::Accepted,
             _ if self.round >= MAX_ROUNDS => State::Stuck,
             v => {
                 // Nothing to edit without a version to start from.
-                let edit = v == Verdict::Fix && self.best.is_some() && !instruction.trim().is_empty();
-                let instruction = if instruction.trim().is_empty() { self.prompt.clone() } else { instruction };
+                let edit = v == Verdict::Fix && self.best.is_some() && !instruction.trim().is_empty() && !in_vain;
+                let instruction = match instruction.trim() {
+                    "" => self.prompt.clone(),
+                    // It says what to change, and a drawing needs all of it.
+                    i if v == Verdict::Fix && !edit => format!("{}. {i}", self.prompt.trim_end_matches('.')),
+                    _ => instruction,
+                };
                 self.change = Some(Change {
                     how: if edit { How::Edit } else { How::Redo },
                     defect: look.defect.clone(),
@@ -259,9 +369,19 @@ impl Asset {
         self.looks.push(Look { image: self.best.clone(), ..look });
     }
 
+    /// Does `note` speak of it? "The gate has a white frame" means `gate.png`,
+    /// and "the slime" means `enemy_slime.png`.
+    pub fn is_named_in(&self, note: &str) -> bool {
+        let stem = self.name().rsplit_once('.').map_or(self.name(), |(stem, _)| stem).to_lowercase();
+        let note = note.to_lowercase();
+        let said: Vec<&str> = note.split(|c: char| !c.is_alphanumeric()).collect();
+        stem.split(|c: char| !c.is_alphanumeric()).any(|w| w.len() > 2 && said.contains(&w))
+    }
+
     /// Start over with what you asked for: your word resets the count.
-    fn send_back(&mut self, note: &str) {
+    pub fn send_back(&mut self, note: &str) {
         self.round = 0;
+        self.asked = note.trim().to_string();
         self.made.clear();
         self.state = State::Wanted;
         self.change = (!note.trim().is_empty()).then(|| Change {
@@ -294,6 +414,28 @@ impl Asset {
         self.state = State::Wanted;
     }
 
+    /// It was accepted alone, but doesn't belong with the others.
+    pub fn odd_one_out(&mut self, why: &str, description: &str) {
+        self.looks.push(Look {
+            number: self.next_look(),
+            verdict: Verdict::Redo,
+            saw: "Seen beside the others".into(),
+            defect: why.trim().to_string(),
+            image: self.best.clone(),
+        });
+        let new = if description.trim().is_empty() { &self.prompt } else { description.trim() };
+        self.change = Some(Change { how: How::Redo, defect: why.trim().to_string(), instruction: new.to_string() });
+        // Alone it looks fine, so it would win against the new ones again.
+        self.best = None;
+        self.state = State::Wanted;
+    }
+
+    /// The image it starts from was changed, so it is made again from the new one.
+    fn start_over(&mut self) {
+        (self.state, self.round, self.best, self.change) = (State::Wanted, 0, None, None);
+        self.made.clear();
+    }
+
     fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
@@ -310,9 +452,25 @@ impl Asset {
         }
     }
 
+    /// For the code that shows it: the file's size and the one it is planned to
+    /// have on screen. Told only that files are twice as large, a coder drew
+    /// enemies at the size of their files, wider than their road.
+    pub fn line(&self) -> String {
+        let shown = if self.repeats {
+            "Shown at its own size, repeated".into()
+        } else {
+            format!("Show it about {} pixels wide and {} high", self.width.div_ceil(2), self.height.div_ceil(2))
+        };
+        format!("- `{}` file {}. {shown}. {}\n", self.path, self.size(), self.prompt)
+    }
+
     /// "64x64, transparent".
     pub fn size(&self) -> String {
-        let clear = if self.transparent { ", transparent" } else { "" };
+        let clear = match (self.transparent, self.repeats) {
+            (true, _) => ", transparent",
+            (_, true) => ", repeats without a seam",
+            _ => "",
+        };
         format!("{}x{}{clear}", self.width, self.height)
     }
 }
@@ -320,7 +478,56 @@ impl Asset {
 impl AssetSet {
     /// Anything left for a pass?
     pub fn wants(&self) -> bool {
-        self.items.iter().any(|a| a.state == State::Wanted)
+        self.items.iter().any(|a| self.ready(a))
+    }
+
+    /// Can a pass make it now? A variant waits until its base is decided.
+    pub fn ready(&self, a: &Asset) -> bool {
+        a.state == State::Wanted && self.base(a).is_none_or(|b| matches!(b.state, State::Accepted | State::Placeholder))
+    }
+
+    /// The image in this set that `a` is a variant of.
+    fn base(&self, a: &Asset) -> Option<&Asset> {
+        let on = a.based_on.as_ref()?;
+        self.items.iter().find(|b| b.path == on.path)
+    }
+
+    /// The drawing that a framed set's other members were made from.
+    pub fn frame(&self, name: &str) -> Option<String> {
+        let ours = || {
+            let member = |a: &&Asset| a.based_on.is_none() && a.series.as_ref().is_some_and(|s| s.is(name));
+            self.items.iter().filter(member)
+        };
+        let brought = ours().find_map(|a| a.series.as_ref()?.file.clone());
+        brought.or_else(|| ours().filter(|a| a.state == State::Accepted).find_map(|a| a.best.clone()))
+    }
+
+    /// The drawing a variant or a framed image starts from: a file name like
+    /// `Asset::best`. None for the first of a set, which is drawn from words.
+    pub fn base_file(&self, a: &Asset) -> Option<String> {
+        if let (None, Some(s)) = (&a.based_on, a.series.as_ref().filter(|s| s.framed)) {
+            let others = || {
+                let ours = |b: &&Asset| b.path != a.path && b.series.as_ref().is_some_and(|x| x.is(&s.name));
+                self.items.iter().filter(ours).filter(|b| b.based_on.is_none())
+            };
+            let accepted = || others().filter(|b| b.state == State::Accepted).find_map(|b| b.best.clone());
+            return s.file.clone().or_else(accepted).or_else(|| others().find_map(|b| b.made.first().cloned()));
+        }
+        match self.base(a) {
+            Some(b) => b.best.clone().filter(|_| b.state == State::Accepted),
+            None => a.based_on.as_ref()?.file.clone(),
+        }
+    }
+
+    /// The series its images belong to, each once.
+    pub fn series(&self) -> Vec<&Series> {
+        let mut found: Vec<&Series> = vec![];
+        for s in self.items.iter().filter_map(|a| a.series.as_ref()) {
+            if !found.iter().any(|f| f.is(&s.name)) {
+                found.push(s);
+            }
+        }
+        found
     }
 
     /// Every image is decided, one way or the other.
@@ -334,9 +541,18 @@ impl AssetSet {
 
     /// Your answer to the card about images that are stuck or couldn't be made.
     pub fn answered(&mut self, label: &str, note: &str) {
+        // The same looks with other seeds: the last ones may have failed.
+        if label == TRY_AGAIN
+            && self.choosing().is_some()
+            && let Some(s) = &mut self.samples
+        {
+            s.round += 1;
+        }
         for a in self.items.iter_mut().filter(|a| matches!(a.state, State::Stuck | State::Wanted)) {
             match label {
                 TRY_AGAIN if a.state == State::Stuck => a.send_back(note),
+                // A variant may still wait for the image this is about.
+                USE_BEST if a.state == State::Wanted => {}
                 USE_BEST if a.best.is_some() => a.state = State::Accepted,
                 USE_BEST | USE_PLACEHOLDERS => a.state = State::Placeholder,
                 _ => {}
@@ -359,13 +575,35 @@ impl AssetSet {
                 a.send_back(&words.join(" "));
             }
         }
+        let changed: Vec<String> =
+            self.items.iter().filter(|a| a.state == State::Wanted).map(|a| a.path.clone()).collect();
+        for a in self.items.iter_mut().filter(|a| a.state == State::Accepted) {
+            if a.based_on.as_ref().is_some_and(|b| changed.contains(&b.path)) {
+                a.start_over();
+            }
+        }
     }
 
     /// The Images section of a ticket.
     pub fn render(&self) -> String {
-        let mut out = format!("Style: {}\n\n", self.style.trim());
+        let mut out = match self.choosing() {
+            Some(s) => {
+                let mut out =
+                    "You pick the style from pictures before anything else is drawn. The looks:\n\n".to_string();
+                s.options.iter().for_each(|o| out.push_str(&format!("- **{}**: {}\n", o.name, o.style)));
+                let shows: Vec<String> = s.shows.iter().map(|p| format!("`{p}`")).collect();
+                format!("{out}\nEach is shown with {}.\n\n", shows.join(" and "))
+            }
+            None => format!("Style: {}\n\n", self.style.trim()),
+        };
+        for s in self.series() {
+            out.push_str(&format!("{}, all drawn like this: {}\n\n", s.name.trim(), s.design.trim()));
+        }
         for a in &self.items {
             out.push_str(&format!("- `{}` {}, {}. {}\n", a.path, a.size(), a.standing(), a.prompt.trim()));
+            if let Some(b) = &a.based_on {
+                out.push_str(&format!("  - Made from `{}`: {}\n", b.path, b.change.trim()));
+            }
             for l in &a.looks {
                 let why = if l.defect.is_empty() { &l.saw } else { &l.defect };
                 out.push_str(&format!("  - Look {}: {}. {}\n", l.number, l.said(), why.trim()));
@@ -408,16 +646,56 @@ pub(crate) mod tests {
         let mut a = asset("crow.png");
         a.judge(look(Verdict::Fix, "no beak"), Some("0-r1-0".into()), "Add a yellow beak".into());
         assert_eq!(a.state, State::Wanted);
-        let (source, ask) = a.edit("T-1", 0, 0).unwrap();
+        let (source, ask) = a.edit(None, "Flat", "T-1", 0, 0).unwrap();
         assert_eq!(source, "0-r1-0");
         assert!(ask.prompt.starts_with("Add a yellow beak. Keep everything else"));
         // The fix made it worse: the reviewer still prefers the first.
         a.judge(look(Verdict::Redo, "a blob"), Some("0-r1-0".into()), "A black crow, side view".into());
         assert_eq!(a.best.as_deref(), Some("0-r1-0"));
-        assert!(a.edit("T-1", 0, 0).is_none());
+        assert!(a.edit(None, "Flat", "T-1", 0, 0).is_none());
         assert!(a.ask("Flat", "T-1", 0, 0).prompt.starts_with("A black crow, side view. Flat. "));
         a.judge(look(Verdict::Fix, "still odd"), None, "Fix it".into());
         assert_eq!((a.state, a.best.as_deref()), (State::Stuck, Some("0-r1-0")));
+    }
+
+    #[test]
+    fn an_edit_is_repeated_only_if_the_last_one_helped() {
+        for (second, how) in [("0-r2-0", How::Edit), ("0-r1-0", How::Redo)] {
+            let mut a = asset("slime.png");
+            a.judge(look(Verdict::Fix, "eye cut off"), Some("0-r1-0".into()), "Move the eye".into());
+            a.judge(look(Verdict::Fix, "no mouth"), Some(second.into()), "Add a mouth".into());
+            let c = a.change.unwrap();
+            assert_eq!(c.how, how, "{second}");
+            assert_eq!(c.instruction.starts_with(&a.prompt), how == How::Redo, "a drawing needs the whole description");
+        }
+    }
+
+    #[test]
+    fn a_framed_set_starts_from_its_first_member_and_a_loose_one_from_words() {
+        let set = |framed: bool, file: Option<String>| {
+            let series = Some(Series { name: "Spells".into(), design: "A tile".into(), framed, file });
+            let spell = |p: &str| Asset { series: series.clone(), ..asset(p) };
+            AssetSet { items: vec![spell("fire.png"), spell("ice.png")], ..Default::default() }
+        };
+        let mut s = set(true, None);
+        assert_eq!(s.base_file(&s.items[1]), None, "nothing is drawn yet");
+        s.items[0].made = vec!["0-r1-0".into()];
+        assert_eq!(s.base_file(&s.items[1]).as_deref(), Some("0-r1-0"), "drawn in this pass");
+        (s.items[0].state, s.items[0].best) = (State::Accepted, Some("0-r1-1".into()));
+        let base = s.base_file(&s.items[1]);
+        assert_eq!(base.as_deref(), Some("0-r1-1"));
+        let (from, ask) = s.items[1].edit(base.as_deref(), "Flat lines", "T-1", 1, 0).unwrap();
+        assert_eq!(from, "0-r1-1");
+        assert!(ask.prompt.starts_with("Keep the tile") && ask.prompt.contains("Flat lines"), "{}", ask.prompt);
+        assert_eq!(s.base_file(&s.items[0]), None, "the first one has only itself");
+        assert_eq!(s.frame("spells").as_deref(), Some("0-r1-1"));
+
+        let s = set(true, Some("frame-T-1-x".into()));
+        assert_eq!(s.base_file(&s.items[0]).as_deref(), Some("frame-T-1-x"), "from an earlier ticket");
+        let mut s = set(false, None);
+        s.items[0].made = vec!["0-r1-0".into()];
+        assert_eq!(s.base_file(&s.items[1]), None);
+        assert!(s.items[1].edit(Some("0-r1-0"), "Flat", "T-1", 1, 0).is_none());
     }
 
     #[test]
@@ -433,7 +711,7 @@ pub(crate) mod tests {
         (with.state, with.best, with.round) = (State::Stuck, Some("0-r3-1".into()), 3);
         let mut without = asset("b.png");
         without.state = State::Stuck;
-        let set = AssetSet { style: "Flat".into(), items: vec![with, without], unseen: false };
+        let set = AssetSet { style: "Flat".into(), items: vec![with, without], ..Default::default() };
         let states = |label: &str| {
             let mut s = set.clone();
             s.answered(label, "make it blue");
@@ -464,6 +742,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_variant_waits_for_its_base_and_starts_from_it() {
+        let mut dizzy = asset("dizzy.png");
+        dizzy.based_on = Some(BasedOn { path: "crow.png".into(), change: "Make it dizzy".into(), file: None });
+        let mut set = AssetSet { items: vec![dizzy, asset("crow.png")], ..Default::default() };
+        let ready = |s: &AssetSet| (s.ready(&s.items[0]), s.wants());
+        assert_eq!(ready(&set), (false, true));
+        (set.items[1].state, set.items[1].best) = (State::Stuck, Some("1-r3-0".into()));
+        assert_eq!(ready(&set), (false, false), "your answer about the crow comes first");
+        set.answered(USE_BEST, "");
+        assert_eq!((set.items[0].state, ready(&set)), (State::Wanted, (true, true)));
+        let base = set.base_file(&set.items[0]);
+        let (source, ask) = set.items[0].edit(base.as_deref(), "Flat", "T-1", 0, 0).unwrap();
+        assert_eq!(source, "1-r3-0");
+        assert!(ask.prompt.starts_with("Make it dizzy. Keep everything else"), "{}", ask.prompt);
+        // Drawn wrong: again from the crow, not from nothing.
+        set.items[0].judge(look(Verdict::Redo, "a penguin"), Some("0-r1-0".into()), "A crow with stars".into());
+        let (source, ask) = set.items[0].edit(base.as_deref(), "Flat", "T-1", 0, 0).unwrap();
+        assert!(source == "1-r3-0" && ask.prompt.starts_with("Change it to show this: A crow with stars."));
+        // Another crow means another dizzy crow.
+        (set.items[0].state, set.items[0].round) = (State::Accepted, 2);
+        set.send_back(&[("crow.png".into(), "rounder".into())], "");
+        let d = &set.items[0];
+        assert_eq!((d.state, d.round, d.best.as_ref(), set.ready(d)), (State::Wanted, 0, None, false));
+    }
+
+    #[test]
     fn only_image_files_inside_the_project() {
         assert!(usable_path("public/art/crow.png") && usable_path("a.JPG"));
         for bad in ["", "../a.png", "/a.png", "C:/a.png", ".git/a.png", ".dibber/a.png", "a.svg", "a"] {
@@ -473,7 +777,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_ticket_round_trips() {
-        let set = AssetSet { style: "Flat".into(), items: vec![asset("a.png")], unseen: false };
+        let set = AssetSet { style: "Flat".into(), items: vec![asset("a.png")], ..Default::default() };
         let yaml = serde_yaml::to_string(&set).unwrap();
         assert!(!yaml.contains("looks") && !yaml.contains("state"), "nothing to say yet:\n{yaml}");
         assert_eq!(serde_yaml::from_str::<AssetSet>(&yaml).unwrap(), set);

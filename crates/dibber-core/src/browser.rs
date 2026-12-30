@@ -19,13 +19,14 @@ use std::cell::Cell;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
-use headless_chrome::protocol::cdp::{Emulation, Page};
+use headless_chrome::browser::tab::point::Point;
+use headless_chrome::protocol::cdp::{Emulation, Input, Page, Runtime};
 use headless_chrome::{Browser, LaunchOptions, Tab};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,13 +41,24 @@ use crate::tools::truncate;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Step {
-    /// Click an element, found by CSS `selector` or by its visible `text`.
+    /// Click an element, found by CSS `selector` or by its visible `text`, or
+    /// a point. A canvas (a game, a map, a chart) has no elements to find.
     Click {
         #[serde(default)]
         selector: Option<String>,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
     },
+    /// Move the mouse to a point without clicking.
+    Hover { x: f64, y: f64 },
+    /// Press the mouse at a point, move it to another and let go.
+    Drag { x: f64, y: f64, to_x: f64, to_y: f64 },
+    /// Run JavaScript in the page and report what it returns.
+    Js { script: String },
     /// Click into a field and type.
     Type { selector: String, text: String },
     /// Press a key, e.g. "Enter", "Tab", "Escape".
@@ -105,6 +117,8 @@ pub struct PageReport {
     pub failed_requests: Vec<String>,
     pub controls: Vec<String>,
     pub text: String,
+    /// What the `js` steps returned.
+    pub answers: Vec<String>,
     /// Steps that couldn't be done (the rest still ran).
     pub step_errors: Vec<String>,
     pub png: Option<Vec<u8>>,
@@ -132,6 +146,9 @@ impl PageReport {
         }
         if !self.step_errors.is_empty() {
             out.push_str(&format!("step problems:{}\n", list(&self.step_errors)));
+        }
+        if !self.answers.is_empty() {
+            out.push_str(&format!("js returned:{}\n", list(&self.answers)));
         }
         out.push_str(&format!("console errors/warnings:{}\n", list(&self.console)));
         if !self.logs.is_empty() {
@@ -409,6 +426,48 @@ pub struct Session {
     /// ES modules and `fetch`). `None` if it couldn't start: then `file://`.
     files: Option<FilesServer>,
     viewport: Cell<[u32; 2]>,
+    /// How long the page may leave a call unanswered (`FROZEN_AFTER`).
+    patience: Duration,
+}
+
+/// A page that doesn't answer for this long is stuck in a script. No step
+/// waits longer than 10 s on purpose, and `js` gives up on a promise after 20.
+const FROZEN_AFTER: Duration = Duration::from_secs(30);
+const FROZEN: &str = "the page froze: a script ran without ever ending, so Dibber stopped it. Look for a loop that \
+                      never ends, in the app or in the script you ran. Open the page again before you go on";
+
+/// Stops a script that never ends. Without it the call waits an hour, with
+/// everything that needs the browser behind it. Ends when dropped.
+struct Watch {
+    alive: mpsc::Sender<()>,
+    froze: Arc<AtomicBool>,
+}
+
+impl Watch {
+    fn new(tab: &Arc<Tab>, patience: Duration) -> Self {
+        let (alive, news) = mpsc::channel();
+        let (tab, froze) = (tab.clone(), Arc::new(AtomicBool::new(false)));
+        let flag = froze.clone();
+        std::thread::spawn(move || {
+            loop {
+                match news.recv_timeout(patience) {
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        flag.store(true, Ordering::Relaxed);
+                        let _ = tab.call_method(Runtime::TerminateExecution(None));
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        Self { alive, froze }
+    }
+
+    /// The page got this far. An error if it was frozen since the last call.
+    fn check(&self) -> Result<()> {
+        let _ = self.alive.send(());
+        if self.froze.swap(false, Ordering::Relaxed) { bail!(FROZEN) } else { Ok(()) }
+    }
 }
 
 /// Injected into every page before its own scripts: records console errors,
@@ -523,7 +582,15 @@ impl Session {
             run_immediately: None,
         })?;
         let files = if preview.is_none() { FilesServer::start(root).ok() } else { None };
-        let s = Self { tab, _browser: browser, preview, root: root.to_path_buf(), files, viewport: Cell::new([w, h]) };
+        let s = Self {
+            tab,
+            _browser: browser,
+            preview,
+            root: root.to_path_buf(),
+            files,
+            viewport: Cell::new([w, h]),
+            patience: FROZEN_AFTER,
+        };
         // The window size includes browser chrome; pin the page area itself.
         s.set_viewport(w, h, false)?;
         Ok(s)
@@ -604,6 +671,7 @@ impl Session {
 
     /// Open `target` (or stay on the current page), run `steps`, report.
     pub fn check(&self, target: Option<&str>, steps: &[Step], capture: Capture) -> Result<PageReport> {
+        let watch = Watch::new(&self.tab, self.patience);
         // Nothing open yet: no target means the home page, not about:blank.
         let target =
             target.filter(|t| !t.trim().is_empty()).or_else(|| (self.tab.get_url() == "about:blank").then_some("/"));
@@ -613,13 +681,21 @@ impl Session {
             self.tab.wait_until_navigated().with_context(|| format!("loading {url}"))?;
         }
         self.settle();
-        let mut step_errors = vec![];
+        let (mut step_errors, mut answers) = (vec![], vec![]);
+        if let Err(e) = watch.check() {
+            step_errors.push(format!("opening the page: {e:#}"));
+        }
         for (i, step) in steps.iter().enumerate() {
-            if let Err(e) = self.step(step) {
+            let done = match step {
+                Step::Js { script } => self.js_answer(script).map(|a| answers.push(a)),
+                step => self.step(step),
+            };
+            self.settle();
+            // Frozen explains whatever else went wrong.
+            if let Err(e) = watch.check().and(done) {
                 step_errors.push(format!("step {} {}: {e:#}", i + 1, serde_json::to_string(step).unwrap_or_default()));
                 break; // later steps usually depend on this one
             }
-            self.settle();
         }
         let raw = self.tab.evaluate(REPORT, false)?.value.context("page report was empty")?;
         let v: Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
@@ -649,6 +725,7 @@ impl Session {
             failed_requests: strings("failed"),
             controls: strings("controls"),
             text: truncate(v["text"].as_str().unwrap_or_default().trim(), 4000),
+            answers,
             step_errors,
             png,
         })
@@ -676,6 +753,7 @@ impl Session {
     /// Open `url` and return the page's HTML after its scripts have run
     /// (`fetch_url` on pages built by scripts).
     pub fn rendered_html(&self, url: &str) -> Result<String> {
+        let _watch = Watch::new(&self.tab, self.patience);
         self.tab.navigate_to(url).with_context(|| format!("opening {url}"))?;
         self.tab.wait_until_navigated().with_context(|| format!("loading {url}"))?;
         self.settle();
@@ -702,7 +780,19 @@ impl Session {
 
     fn step(&self, step: &Step) -> Result<()> {
         match step {
-            Step::Click { selector, text } => {
+            Step::Click { x: Some(x), y: Some(y), .. } => self.mouse(&[(*x, *y), (*x, *y)])?,
+            Step::Hover { x, y } => {
+                self.on_screen(*x, *y)?;
+                self.tab.move_mouse_to_point(Point { x: *x, y: *y })?;
+            }
+            Step::Drag { x, y, to_x, to_y } => {
+                let at = |t: f64| (x + (to_x - x) * t, y + (to_y - y) * t);
+                self.mouse(&[at(0.0), at(0.25), at(0.5), at(0.75), at(1.0)])?;
+            }
+            Step::Js { script } => {
+                self.js_answer(script)?;
+            }
+            Step::Click { selector, text, .. } => {
                 let css = self.mark(selector.as_deref(), text.as_deref())?;
                 self.tab.find_element(&css)?.click()?;
             }
@@ -749,6 +839,70 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    fn on_screen(&self, x: f64, y: f64) -> Result<()> {
+        let [w, h] = self.viewport.get().map(f64::from);
+        if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+            bail!("{x},{y} is off the screen, which is {w}x{h}. Count from its top left corner");
+        }
+        Ok(())
+    }
+
+    /// Press at the first point, pass the others and let go at the last. A
+    /// game reads the mouse once per frame, so each part gets a few.
+    fn mouse(&self, way: &[(f64, f64)]) -> Result<()> {
+        use Input::DispatchMouseEventTypeOption::{MouseMoved, MousePressed, MouseReleased};
+        for (x, y) in way {
+            self.on_screen(*x, *y)?;
+        }
+        let send = |kind, (x, y): (f64, f64), held| -> Result<()> {
+            self.tab.call_method(Input::DispatchMouseEvent {
+                Type: kind,
+                x,
+                y,
+                button: Some(if held { Input::MouseButton::Left } else { Input::MouseButton::None }),
+                buttons: Some(u32::from(held)),
+                click_count: Some(u32::from(held)),
+                modifiers: None,
+                timestamp: None,
+                force: None,
+                tangential_pressure: None,
+                tilt_x: None,
+                tilt_y: None,
+                twist: None,
+                delta_x: None,
+                delta_y: None,
+                pointer_Type: None,
+            })?;
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(())
+        };
+        let (Some(first), Some(last)) = (way.first(), way.last()) else { return Ok(()) };
+        send(MouseMoved, *first, false)?;
+        send(MousePressed, *first, true)?;
+        for at in &way[1..] {
+            if at != first {
+                send(MouseMoved, *at, true)?;
+            }
+        }
+        // The release names the button that goes up.
+        send(MouseReleased, *last, true)
+    }
+
+    /// What `script` returns, as text. It may be an expression, or statements
+    /// with a `return`, and may wait for promises.
+    fn js_answer(&self, script: &str) -> Result<String> {
+        let js = format!(
+            "(async () => {{ const s = {}; const F = (async () => {{}}).constructor; let f; \
+             try {{ f = new F('return (' + s + '\\n)'); }} catch {{ f = new F(s); }} \
+             try {{ const late = new Promise(r => setTimeout(() => r('still not finished after 20 s'), 20000)); \
+             const v = await Promise.race([f(), late]); return typeof v === 'string' ? v : JSON.stringify(v) ?? 'nothing'; }} \
+             catch (e) {{ return 'failed: ' + e; }} }})()",
+            js_str(script)
+        );
+        let answer = self.tab.evaluate(&js, true)?.value;
+        Ok(truncate(answer.as_ref().and_then(Value::as_str).unwrap_or("nothing"), 2000))
     }
 
     /// Find an element by selector or visible text and tag it, so DevTools
@@ -819,7 +973,7 @@ mod tests {
             r##"[{"action":"click","text":"Save"},{"action":"type","selector":"#q","text":"hi"},{"action":"wait_ms","ms":50}]"##,
         )
         .unwrap();
-        assert_eq!(steps[0], Step::Click { selector: None, text: Some("Save".into()) });
+        assert_eq!(steps[0], Step::Click { selector: None, text: Some("Save".into()), x: None, y: None });
         assert_eq!(steps.len(), 3);
     }
 
@@ -838,6 +992,10 @@ mod tests {
         assert!(t.contains("- error: boom"));
         assert!(t.contains("failed requests: none"));
         assert!(t.contains("console.log (last 1):\n- score=3"), "{t}");
+    }
+
+    fn parse(steps: &str) -> Vec<Step> {
+        serde_json::from_str(steps).unwrap()
     }
 
     /// Real browser against a file page. Skips when no browser is installed.
@@ -865,14 +1023,34 @@ mod tests {
         assert!(r.logs.iter().any(|c| c == r#"ready {"n":2}"#), "{r:?}");
         assert!(r.controls.iter().any(|c| c.contains("Greet") && c.contains("#go")), "{r:?}");
 
-        let r =
-            s.check(None, &[Step::Click { selector: None, text: Some("Greet".into()) }], Capture::Viewport).unwrap();
+        let r = s.check(None, &parse(r#"[{"action":"click","text":"Greet"}]"#), Capture::Viewport).unwrap();
         assert!(r.step_errors.is_empty(), "{r:?}");
         assert!(r.text.contains("Hello, Ada"), "{}", r.text);
         assert!(r.png.as_deref().is_some_and(|p| p.starts_with(b"\x89PNG")));
         assert_eq!(r.viewport, [1280, 800]);
         assert_eq!(r.overflow_width, None);
         assert!(r.layout.is_empty(), "{:?}", r.layout);
+
+        // A canvas has nothing to find: the mouse goes to a point.
+        std::fs::write(
+            dir.join("canvas.html"),
+            r#"<!doctype html><title>Canvas</title><body style="margin:0"><canvas id="c" width="300" height="200"></canvas>
+               <p id="o"></p><script>const say = e => o.textContent += e.type + ' ' + e.offsetX + ',' + e.offsetY + '; ';
+               for (const t of ['click', 'mousedown', 'mouseup']) c.addEventListener(t, say);
+               c.addEventListener('mousemove', e => { if (e.buttons && e.offsetX === 60) say(e); });</script>"#,
+        )
+        .unwrap();
+        let steps = r#"[{"action":"click","x":40,"y":50},{"action":"drag","x":20,"y":20,"to_x":100,"to_y":20},
+            {"action":"hover","x":5,"y":5},{"action":"js","script":"document.title.length + 1"},
+            {"action":"js","script":"const t = document.title; return { t }"},{"action":"js","script":"nope.x"}]"#;
+        let r = s.check(Some("canvas.html"), &parse(steps), Capture::None).unwrap();
+        assert!(r.step_errors.is_empty(), "{r:?}");
+        assert!(r.text.contains("mousedown 40,50; mouseup 40,50; click 40,50;"), "{}", r.text);
+        assert!(r.text.contains("mousedown 20,20; mousemove 60,20; mouseup 100,20;"), "{}", r.text);
+        assert_eq!(r.answers[..2], ["7", r#"{"t":"Canvas"}"#]);
+        assert!(r.answers[2].contains("failed: ReferenceError"), "{:?}", r.answers);
+        let r = s.check(None, &parse(r#"[{"action":"click","x":4000,"y":50}]"#), Capture::None).unwrap();
+        assert!(r.step_errors[0].contains("off the screen, which is 1280x800"), "{r:?}");
 
         // A grid that spills out of its card while the page hides it: no page
         // overflow, but the layout check sees it.
@@ -931,6 +1109,33 @@ mod tests {
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A coder's script looped forever in a game. The call waited for an hour,
+    /// and so did the checks and the submit behind it.
+    #[test]
+    fn a_frozen_page_is_stopped_and_the_browser_goes_on() {
+        if find_browser("").is_err() {
+            eprintln!("skipping: no Chrome/Edge/Chromium installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dibber-frozen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), r#"<title>Loop</title><button onclick="for(;;);">Go</button>"#).unwrap();
+        let mut s = Session::launch(&PreviewConfig::default(), None, &dir).unwrap();
+        s.patience = Duration::from_secs(4);
+        for step in [r#"{"action":"js","script":"while(true){}"}"#, r#"{"action":"click","text":"Go"}"#] {
+            let start = Instant::now();
+            let r = s.check(Some("/"), &parse(&format!("[{step}]")), Capture::Viewport).unwrap();
+            assert!(r.step_errors.iter().any(|e| e.contains("the page froze")), "{step}: {r:?}");
+            assert!(start.elapsed() < Duration::from_secs(40), "{step}: {:?}", start.elapsed());
+        }
+        let r = s.check(Some("/"), &parse(r#"[{"action":"js","script":"1 + 1"}]"#), Capture::None).unwrap();
+        assert!(r.answers == ["2"] && r.step_errors.is_empty(), "{r:?}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `[preview] start` runs a real server on a free port and stops it on drop.
     /// Needs Python and a browser: `cargo test -p dibber-core -- --ignored`.
     #[test]

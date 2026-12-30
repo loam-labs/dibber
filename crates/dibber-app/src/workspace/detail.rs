@@ -152,6 +152,7 @@ impl Workspace {
                         let raised = e.raised_by.map_or("dibber", |r| r.as_str());
                         let mut opts = v_flex().gap_1();
                         for (i, o) in e.options.iter().enumerate() {
+                            opts = opts.children(self.render_look(s, t, &o.label, c));
                             let label = if i == 0 { format!("Recommended: {}", o.label) } else { o.label.clone() };
                             opts = opts.child(
                                 v_flex()
@@ -958,34 +959,20 @@ impl Workspace {
         )
     }
 
+    /// The pictures of a look you can pick, above its button on the card.
+    fn render_look(&self, s: &Session, t: &Ticket, name: &str, c: Colors) -> Option<AnyElement> {
+        let samples = t.meta.assets.as_ref()?.choosing()?;
+        let i = samples.options.iter().position(|o| o.name == name)?;
+        let made = samples.options[i].made.iter().flatten().enumerate();
+        let pictures = made.map(|(n, file)| asset_picture(s, t, format!("look-{i}-{n}"), Some(file), 200., c));
+        Some(h_flex().gap(px(space::M)).pt(px(space::M)).flex_wrap().children(pictures).into_any_element())
+    }
+
     /// The images of an asset ticket: each with where it stands, and the
     /// version every look was about. Click one to open it full size.
     pub(super) fn render_images(&self, s: &Session, t: &Ticket, c: Colors) -> Option<AnyElement> {
         let set = t.meta.assets.as_ref().filter(|_| t.meta.kind == Kind::Asset)?;
-        let folder = s.repo.join(dibber_core::config::DIBBER_DIR).join("assets").join(t.id());
-        let picture = |id: String, name: Option<&String>| -> AnyElement {
-            // Mid grey, so that dark and light art both show.
-            let frame = h_flex()
-                .flex_none()
-                .size(px(96.))
-                .justify_center()
-                .overflow_hidden()
-                .border_1()
-                .border_color(c.border)
-                .bg(gpui_kit::rgb(0x808080));
-            match name.map(|n| folder.join(format!("{n}.png"))).filter(|p| p.is_file()) {
-                Some(file) => {
-                    let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
-                    frame
-                        .id(SharedString::from(id))
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| cx.open_url(&url))
-                        .child(img(file).max_w(px(94.)).max_h(px(94.)))
-                        .into_any_element()
-                }
-                None => frame.into_any_element(),
-            }
-        };
+        let picture = |id: String, name: Option<&String>| asset_picture(s, t, id, name, 96., c);
         let list = set.items.iter().enumerate().map(|(i, a)| {
             // What was drawn since the last look isn't in the history yet.
             let fresh = a.made.first();
@@ -1019,7 +1006,7 @@ impl Workspace {
             v_flex()
                 .gap(px(space::L))
                 .child(div().t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child(sections::IMAGES))
-                .child(div().t_secondary().child(format!("Style: {}", set.style)))
+                .when(set.choosing().is_none(), |d| d.child(div().t_secondary().child(format!("Style: {}", set.style))))
                 .children(list)
                 .into_any_element(),
         )
@@ -1175,6 +1162,32 @@ pub(super) fn hard_breaks(text: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// One picture from an asset ticket's folder, framed. Click it to open it full size.
+fn asset_picture(s: &Session, t: &Ticket, id: String, name: Option<&String>, side: f32, c: Colors) -> AnyElement {
+    let folder = s.repo.join(dibber_core::config::DIBBER_DIR).join("assets").join(t.id());
+    // Mid grey, so that dark and light art both show.
+    let frame = h_flex()
+        .flex_none()
+        .size(px(side))
+        .justify_center()
+        .overflow_hidden()
+        .border_1()
+        .border_color(c.border)
+        .bg(gpui_kit::rgb(0x808080));
+    match name.map(|n| folder.join(format!("{n}.png"))).filter(|p| p.is_file()) {
+        Some(file) => {
+            let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+            frame
+                .id(SharedString::from(id))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .child(img(file).max_w(px(side - 2.)).max_h(px(side - 2.)))
+                .into_any_element()
+        }
+        None => frame.into_any_element(),
+    }
 }
 
 /// A Conversation or Escalations section as chat turns: an avatar and who

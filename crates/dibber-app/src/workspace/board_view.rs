@@ -15,9 +15,11 @@ impl Workspace {
             .bg(c.surface)
             .border_1()
             .border_color(c.border_strong)
+            .on_drop(cx.listener(|this, dropped, window, cx| this.drop_pictures(dropped, window, cx)))
             .child(div().t_strong().child("New request"))
             .child(Input::new(&self.intake_title))
             .child(Textarea::new(&self.intake_text))
+            .child(div().t_tertiary().text_color(c.fg2).child("Drop pictures here to show the look you have in mind."))
             .child(
                 h_flex()
                     .gap(px(space::S))
@@ -37,6 +39,17 @@ impl Workspace {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Pictures dropped on a request: it names them, and Dibber looks at them
+    /// when it plans the look of the project's own (`assets/references.rs`).
+    fn drop_pictures(&mut self, dropped: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = self.intake_text.read(cx).value().trim_end().to_string();
+        for p in dropped.paths().iter().filter(|p| p.is_file()) {
+            text.push_str(&format!("\n{}", p.display()));
+        }
+        self.intake_text.update(cx, |s, cx| s.set_value(text.trim_start().to_string(), window, cx));
+        cx.notify();
     }
 
     /// Drop `moved` before `before` (or at the end) of `column`: pin the new order.

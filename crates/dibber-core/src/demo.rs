@@ -4,14 +4,23 @@
 //! the request's GIVEN/WHEN/THEN scenarios on the merged base, like a sprint
 //! review, and answers each one with evidence. The answers become the
 //! request's `Demo` section: one screen with a line per scenario, screenshots
-//! and the commit it ran on. You accept, or reply and a follow-up request is
-//! filed. This file holds the pure parts: reading the scenarios, matching the
-//! demo's answers to them, and writing the card.
+//! and the commit it ran on.
+//!
+//! The demo also lists defects: what looks broken or unfinished. A second look
+//! at its screenshots (`first_look`) adds what it missed. They become tickets of
+//! the same request and the demo runs again, a few times at most. Then you
+//! accept, or reply and a follow-up request is filed. This file holds the pure
+//! parts, `orchestrator/acceptance.rs` the moves.
+
+use std::path::Path;
 
 use anyhow::{Result, bail};
+use serde_json::json;
 
+use crate::assets::plan::AskModel;
+use crate::llm::{Msg, ToolSpec};
 use crate::ticket::{DemoSummary, Ticket, sections};
-use crate::workflow::DemoScenario;
+use crate::workflow::{Defect, DemoScenario, Outcome, TicketDraft};
 
 /// The scenarios of a request's Acceptance section, by name. A scenario is a
 /// block starting with a `Scenario: <name>` line; a spec written as bare
@@ -92,6 +101,7 @@ pub fn card(
     expected: &[String],
     answers: &[DemoScenario],
     summary: &str,
+    defects: &[Defect],
     base: &str,
     commit: &str,
     shot_path: impl Fn(&str) -> Option<String>,
@@ -122,7 +132,132 @@ pub fn card(
     if !summary.trim().is_empty() {
         out.push_str(&format!("\n\n{}", summary.trim()));
     }
+    if !defects.is_empty() {
+        out.push_str("\n\n**What looked wrong**\n");
+        for d in defects {
+            let [place, sees, should] = [&d.place, &d.sees, &d.should].map(|s| one_line(s, 300));
+            out.push_str(&format!("\n- {place}: {sees} Expected: {should}"));
+        }
+    }
     (out, sum)
+}
+
+/// Screenshots one look takes.
+const MAX_SCREENS: usize = 6;
+
+/// The demo's screenshots in the order it took them: no two the same, and when
+/// there are many, a few from start to end.
+pub fn screens(folder: &Path) -> Vec<Vec<u8>> {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort();
+    let mut all: Vec<Vec<u8>> = vec![];
+    for shot in files.iter().filter_map(|(_, f)| std::fs::read(f).ok()) {
+        if !all.contains(&shot) {
+            all.push(shot);
+        }
+    }
+    let (n, last) = (all.len(), all.len().saturating_sub(1));
+    let keep = |i: &usize| n <= MAX_SCREENS || (0..MAX_SCREENS).any(|k| k * last / (MAX_SCREENS - 1) == *i);
+    all.into_iter().enumerate().filter(|(i, _)| keep(i)).map(|(_, s)| s).collect()
+}
+
+/// What looks broken or unfinished on `shots`, besides what is `known`.
+pub fn first_look(
+    shots: Vec<Vec<u8>>,
+    prompt: &str,
+    request: &str,
+    known: &[Defect],
+    ask: &mut AskModel,
+) -> Result<Vec<Defect>, Box<Outcome>> {
+    #[derive(serde::Deserialize)]
+    struct Seen {
+        #[serde(default)]
+        defects: Vec<Defect>,
+    }
+    let known: String = known.iter().map(|d| format!("- {}: {}\n", d.place, d.sees)).collect();
+    let mut text = format!("What was asked for: {request}\n\n{} screenshots, in order.", shots.len());
+    if !known.is_empty() {
+        text.push_str(&format!("\n\nKnown already:\n{known}"));
+    }
+    let tool = ToolSpec {
+        name: "list_defects".into(),
+        description: "What looks broken or unfinished.".into(),
+        parameters: json!({"type":"object","properties":{"defects": defects_schema("Empty when it looks finished")},
+            "required":["defects"]}),
+    };
+    let reply = ask(&[Msg::System(prompt.to_string()), Msg::UserImages { text, images: shots }], &[tool])?;
+    let read = reply.tool_calls.first().and_then(|c| serde_json::from_str::<Seen>(&c.arguments).ok());
+    let mut seen = read.map(|s| s.defects).unwrap_or_default();
+    seen.truncate(MAX_DEFECTS);
+    Ok(seen)
+}
+
+/// Defects one answer lists: three tickets of work.
+pub const MAX_DEFECTS: usize = 9;
+
+/// The schema of a list of `Defect`s.
+pub fn defects_schema(about: &str) -> serde_json::Value {
+    json!({"type":"array","description":format!("Most noticeable first, at most {MAX_DEFECTS}. {about}"),
+        "items":{"type":"object","properties":{
+            "where":{"type":"string","description":"The screen and its state, e.g. 'the map after the game loads'"},
+            "sees":{"type":"string","description":"What the user sees, with numbers or places on the screen"},
+            "should":{"type":"string","description":"What they should see instead"}
+        },"required":["where","sees","should"]}})
+}
+
+/// Defects one ticket takes, like the scenarios of any other.
+const DEFECTS_A_TICKET: usize = 3;
+
+/// The tickets that fix what a demo found, one after the other: they often
+/// touch the same screen. `pictures` lists the images the project has.
+pub fn fixes(title: &str, defects: &[Defect], pictures: &str) -> Vec<TicketDraft> {
+    let parts = defects.len().div_ceil(DEFECTS_A_TICKET);
+    let clean = |s: &str| one_line(s, 400).trim_end_matches('.').to_string();
+    let mut out: Vec<TicketDraft> = vec![];
+    for (n, some) in defects.chunks(DEFECTS_A_TICKET).enumerate() {
+        let bdd: Vec<String> = some
+            .iter()
+            .map(|d| {
+                format!(
+                    "Scenario: {}\n  GIVEN {}\n  WHEN the user looks at it\n  THEN {}\n  AND no longer: {}",
+                    one_line(&d.sees, 80),
+                    clean(&d.place),
+                    clean(&d.should),
+                    clean(&d.sees)
+                )
+            })
+            .collect();
+        let part = if parts > 1 { format!(" ({} of {parts})", n + 1) } else { String::new() };
+        let mut pointers = "The demo of the finished request found these. Look at each on the running app first, find \
+                            its cause, and look again after the fix."
+            .to_string();
+        if !pictures.is_empty() {
+            pointers.push_str(&format!("\n\nPictures the project has:\n{pictures}"));
+        }
+        out.push(TicketDraft {
+            title: format!("Fix what the demo of {title} showed{part}"),
+            user_story: "As a user, I want the finished thing to look and work right, so that I trust it.".into(),
+            goal: "What the demo found is gone.".into(),
+            bdd: bdd.join("\n\n"),
+            pointers,
+            depends_on: n.checked_sub(1).into_iter().collect(),
+            size: crate::ticket::Size::S,
+            tier: None,
+            why_not_split: None,
+            value: None,
+            risk: None,
+            confidence: None,
+            class: None,
+            goal_id: None,
+        });
+    }
+    out
 }
 
 /// The Demo section of a demo that couldn't run (the numbers say why).
@@ -198,17 +333,61 @@ mod tests {
         assert!(check(&expected, &[answer("Greeting", true), answer("2", false)]).is_ok());
     }
 
+    fn defect(n: usize) -> Defect {
+        Defect { place: format!("screen {n}"), sees: format!("blurry {n}"), should: format!("sharp {n}") }
+    }
+
+    #[test]
+    fn a_look_at_the_screens_sees_a_few_from_start_to_end() {
+        let dir = std::env::temp_dir().join(format!("dibber-screens-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        for n in 0..11u8 {
+            std::fs::write(dir.join(format!("{n:02}.png")), [n]).unwrap();
+            std::fs::write(dir.join(format!("{n:02}-again.png")), [n]).unwrap();
+        }
+        let shots = screens(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(shots.len(), MAX_SCREENS);
+        assert!(screens(&dir).is_empty());
+
+        let mut heard = String::new();
+        let mut ask = |m: &[Msg], _: &[ToolSpec]| {
+            heard = format!("{m:?}");
+            let one = json!({"where": "map", "sees": "huge", "should": "small"});
+            Ok(crate::llm::ScriptedProvider::call("list_defects", json!({"defects": vec![one; 12]})))
+        };
+        let seen = first_look(shots, "p", "A shop", &[defect(3)], &mut ask).unwrap();
+        assert_eq!((seen.len(), seen[0].sees.as_str()), (MAX_DEFECTS, "huge"));
+        assert!(heard.contains("A shop") && heard.contains("Known already") && heard.contains("blurry 3"), "{heard}");
+    }
+
+    #[test]
+    fn defects_become_small_tickets_one_after_the_other() {
+        let found: Vec<Defect> = (1..=4).map(defect).collect();
+        let made = fixes("Shop", &found, "- `a.png` 32x32. A pear.");
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0].title, "Fix what the demo of Shop showed (1 of 2)");
+        assert_eq!((made[0].depends_on.clone(), made[1].depends_on.clone()), (vec![], vec![0]));
+        assert_eq!((scenarios(&made[0].bdd).len(), scenarios(&made[1].bdd).len()), (3, 1), "{}", made[0].bdd);
+        assert!(made[1].bdd.contains("GIVEN screen 4") && made[1].bdd.contains("THEN sharp 4"), "{}", made[1].bdd);
+        assert!(made[0].pointers.contains("`a.png`"));
+        assert!(fixes("Shop", &[], "").is_empty());
+    }
+
     #[test]
     fn the_card_has_a_line_per_scenario_and_counts_them() {
         let expected = vec!["Greeting".to_string(), "Empty cart".to_string()];
         let mut a = answer("1", true);
         a.screenshot = Some("home".into());
-        let (card, sum) = card(&expected, &[a, answer("Empty cart", false)], "Mostly works.", "main", "abc1234", |n| {
-            Some(format!(".dibber/shots/R-001/demo/{n}.png"))
-        });
+        let (card, sum) =
+            card(&expected, &[a, answer("Empty cart", false)], "Mostly works.", &[defect(1)], "main", "abc1234", |n| {
+                Some(format!(".dibber/shots/R-001/demo/{n}.png"))
+            });
         assert!(card.contains("Ran on `main` at abc1234."), "{card}");
         assert!(card.contains("- ✓ **Greeting**: ran it [screenshot](.dibber/shots/R-001/demo/home.png)"), "{card}");
         assert!(card.contains("- ✗ **Empty cart**: ran it") && card.contains("Mostly works."), "{card}");
+        assert!(card.contains("**What looked wrong**\n\n- screen 1: blurry 1 Expected: sharp 1"), "{card}");
         assert_eq!((sum.passed, sum.total, sum.failed.clone()), (1, 2, vec!["Empty cart".to_string()]));
         assert!(!sum.all_passed());
         assert_eq!(screenshots(&card), vec![("Greeting".to_string(), ".dibber/shots/R-001/demo/home.png".to_string())]);

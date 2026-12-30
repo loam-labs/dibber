@@ -47,6 +47,7 @@ use crate::workflow::Role;
 const BUILTIN: &[(&str, &str)] = &[
     ("check-page", include_str!("../prompts/skills/check-page/SKILL.md")),
     ("merge-conflicts", include_str!("../prompts/skills/merge-conflicts/SKILL.md")),
+    ("using-pictures", include_str!("../prompts/skills/using-pictures/SKILL.md")),
     (WEB_SKILL, include_str!("../prompts/skills/web-research/SKILL.md")),
     ("writing-tests", include_str!("../prompts/skills/writing-tests/SKILL.md")),
 ];

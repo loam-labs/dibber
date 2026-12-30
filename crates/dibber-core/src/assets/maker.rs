@@ -1,16 +1,20 @@
 //! Asks a server to make one asset: a request in, a file's bytes out.
 //!
 //! Images use the OpenAI images API (`POST /v1/images/generations`), which
-//! most local image servers speak. That API can't say "change this one thing",
-//! so editing is an extra some servers have; the others make a new image.
+//! most local image servers speak. Changing an image goes through its edits
+//! route or Unsloth Studio's own API. Not every server or model can; for those
+//! it is drawn again from its description.
 
 use std::fmt;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 
+use super::picture::{self, BACKDROP};
 use crate::llm::ModelServer;
 use crate::llm::residency::{call, host_of};
 
@@ -26,6 +30,62 @@ pub struct Ask {
     pub width: u32,
     pub height: u32,
     pub seed: u32,
+    /// Nothing behind the subject. How to ask for that depends on the model,
+    /// so the prompt says nothing about the background.
+    pub clear: bool,
+}
+
+/// How a model draws a picture without a background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clear {
+    /// Qwen-Image-2.1: real transparency, when the prompt says so in the words
+    /// it was trained on.
+    Words,
+    /// OpenAI's models: real transparency, as a setting.
+    Setting,
+    /// The others: on a flat colour that `picture` takes out.
+    Backdrop,
+}
+
+impl Clear {
+    fn of(model: &str) -> Self {
+        let m = model.to_lowercase().replace('_', "-");
+        if m.contains("qwen-image-2.1") {
+            Clear::Words
+        } else if m.contains("gpt-image") {
+            Clear::Setting
+        } else {
+            Clear::Backdrop
+        }
+    }
+
+    /// The whole prompt for a new picture.
+    fn draw(self, prompt: &str) -> String {
+        const ALONE: &str =
+            "One single subject, whole and centred with empty space around it. No shadow, no ground, no text.";
+        let prompt = prompt.trim();
+        match self {
+            Clear::Words => format!(
+                "This is an RGBA image with transparency. {prompt} {ALONE} The image has alpha channel and the \
+                 background is transparent."
+            ),
+            Clear::Setting => format!("{prompt} {ALONE} The background is transparent."),
+            Clear::Backdrop => format!("{prompt} {BACKDROP}"),
+        }
+    }
+
+    /// The same for changing one.
+    fn change(self, prompt: &str) -> String {
+        let prompt = prompt.trim();
+        match self {
+            Clear::Words => format!(
+                "This is an RGBA image with transparency. {prompt} The image has alpha channel and the background \
+                 stays transparent."
+            ),
+            Clear::Setting => format!("{prompt} Keep the background transparent."),
+            Clear::Backdrop => format!("{prompt} Keep the flat plain magenta background."),
+        }
+    }
 }
 
 /// Why there is no image.
@@ -70,15 +130,34 @@ pub struct ImageServer {
     server: ModelServer,
     host: String,
     /// Unsloth Studio: its own API also edits and unloads.
-    unsloth: bool,
+    unsloth: OnceLock<bool>,
+    /// It was asked for real transparency and drew a background.
+    opaque: AtomicBool,
 }
 
 impl ImageServer {
     pub fn new(server: ModelServer) -> Self {
         let host = host_of(&server.base_url);
-        let unsloth = call(&format!("{host}/v1/models"), server.api_key.as_deref(), None, Duration::from_secs(5))
-            .is_ok_and(|(code, v)| code == 200 && v["data"][0]["owned_by"] == "unsloth-studio");
-        Self { server, host, unsloth }
+        Self { server, host, unsloth: OnceLock::new(), opaque: AtomicBool::new(false) }
+    }
+
+    fn clear(&self) -> Clear {
+        if self.opaque.load(Ordering::Relaxed) { Clear::Backdrop } else { Clear::of(&self.server.model) }
+    }
+
+    /// Is this Unsloth Studio, which edits images through a route of its own?
+    /// Only a real answer is remembered. Studio took nine seconds for its list
+    /// of models once, and with a shorter wait it passed for another server
+    /// that can't edit.
+    fn unsloth(&self) -> bool {
+        if let Some(known) = self.unsloth.get() {
+            return *known;
+        }
+        let key = self.server.api_key.as_deref();
+        match call(&format!("{}/v1/models", self.host), key, None, Duration::from_secs(30)) {
+            Ok((200, v)) => *self.unsloth.get_or_init(|| v["data"][0]["owned_by"] == "unsloth-studio"),
+            _ => false,
+        }
     }
 
     fn post(&self, path: &str, body: Value) -> Result<Value, MakeError> {
@@ -91,6 +170,53 @@ impl ImageServer {
             }
             Ok((200..=299, v)) => Ok(v),
             Ok((code, v)) => Err(classify(code, &v, &self.server)),
+        }
+    }
+
+    /// `POST /v1/images/edits`, which takes a form with a file. Servers without
+    /// it answer in many ways, so any refusal means "can't".
+    fn standard_edit(&self, source: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
+        const LINE: &str = "dibber-form-7d1f0c52a94e";
+        let mut form = vec![];
+        let size = format!("{}x{}", ask.width, ask.height);
+        let mut fields =
+            vec![("model", self.server.model.as_str()), ("prompt", &ask.prompt), ("size", &size), ("n", "1")];
+        if ask.clear && self.clear() == Clear::Setting {
+            fields.extend([("background", "transparent"), ("output_format", "png")]);
+        }
+        for (name, value) in fields {
+            let head = format!("--{LINE}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+            form.extend(head.into_bytes());
+        }
+        let head = format!(
+            "--{LINE}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"image.png\"\r\n\
+             Content-Type: image/png\r\n\r\n"
+        );
+        form.extend(head.into_bytes());
+        form.extend(source);
+        form.extend(format!("\r\n--{LINE}--\r\n").into_bytes());
+        let mut req = ureq::AgentBuilder::new()
+            .timeout(MAKE_TIMEOUT)
+            .build()
+            .post(&format!("{}/v1/images/edits", self.host))
+            .set("Content-Type", &format!("multipart/form-data; boundary={LINE}"));
+        if let Some(k) = self.server.api_key.as_deref() {
+            req = req.set("Authorization", &format!("Bearer {k}"));
+        }
+        match req.send_bytes(&form) {
+            Ok(r) => {
+                let v: Value = r.into_json().unwrap_or_default();
+                Ok(self.picture(&v["data"][0]).ok())
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let said = r.into_string().unwrap_or_default();
+                let body = serde_json::from_str(&said).unwrap_or(Value::String(said));
+                match classify(code, &body, &self.server) {
+                    MakeError::Refused(_) => Ok(None),
+                    e => Err(e),
+                }
+            }
+            Err(e) => Err(MakeError::Down(format!("The image server at {} didn't answer: {e}", self.host))),
         }
     }
 
@@ -121,16 +247,18 @@ impl ImageServer {
         )?;
         Ok(bytes)
     }
-}
 
-impl AssetMaker for ImageServer {
-    fn make(&self, ask: &Ask) -> Result<Vec<u8>, MakeError> {
-        let standard = json!({
+    fn draw(&self, ask: &Ask) -> Result<Vec<u8>, MakeError> {
+        let mut standard = json!({
             "model": self.server.model,
             "prompt": ask.prompt,
             "size": format!("{}x{}", ask.width, ask.height),
             "n": 1,
         });
+        if ask.clear && self.clear() == Clear::Setting {
+            standard["background"] = json!("transparent");
+            standard["output_format"] = json!("png");
+        }
         let mut full = standard.clone();
         full["response_format"] = json!("b64_json");
         full["seed"] = json!(ask.seed);
@@ -143,10 +271,38 @@ impl AssetMaker for ImageServer {
         };
         self.picture(&v["data"][0])
     }
+}
+
+impl AssetMaker for ImageServer {
+    fn make(&self, ask: &Ask) -> Result<Vec<u8>, MakeError> {
+        if !ask.clear {
+            return self.draw(ask);
+        }
+        let way = self.clear();
+        let made = self.draw(&Ask { prompt: way.draw(&ask.prompt), ..ask.clone() })?;
+        if way == Clear::Backdrop || picture::is_clear(&made) {
+            return Ok(made);
+        }
+        // The server or this build of the model doesn't do it after all.
+        self.opaque.store(true, Ordering::Relaxed);
+        self.draw(&Ask { prompt: Clear::Backdrop.draw(&ask.prompt), ..ask.clone() })
+    }
 
     fn edit(&self, source: &[u8], ask: &Ask) -> Result<Option<Vec<u8>>, MakeError> {
-        if !self.unsloth {
-            return Ok(None);
+        let (mut ask, mut source) = (ask.clone(), source.to_vec());
+        if ask.clear {
+            // A drawing on the backdrop, from another model or an older pass, keeps it.
+            let clear = picture::is_clear(&source);
+            let way = if clear { self.clear() } else { Clear::Backdrop };
+            if clear && way == Clear::Backdrop {
+                source = picture::on_backdrop(&source).unwrap_or(source);
+            }
+            ask.prompt = way.change(&ask.prompt);
+            ask.clear = way != Clear::Backdrop;
+        }
+        let (ask, source) = (&ask, &source[..]);
+        if !self.unsloth() {
+            return self.standard_edit(source, ask);
         }
         // Which of the two a model takes depends on its family: FLUX.2 klein
         // refuses `edit` and follows the same instruction as `reference`.
@@ -163,7 +319,13 @@ impl AssetMaker for ImageServer {
             // Only the OpenAI route loads the model by itself, so the smallest
             // image it makes comes first when a pass starts with an edit.
             if matches!(&answer, Err(MakeError::Refused(m)) if m.contains("model is loaded")) {
-                self.make(&Ask { prompt: "A plain grey square".into(), width: 256, height: 256, seed: 1 })?;
+                self.make(&Ask {
+                    prompt: "A plain grey square".into(),
+                    width: 256,
+                    height: 256,
+                    seed: 1,
+                    clear: false,
+                })?;
                 answer = self.post("/api/inference/images/generate", body);
             }
             match answer {
@@ -176,7 +338,7 @@ impl AssetMaker for ImageServer {
     }
 
     fn unload(&self) -> Result<bool, MakeError> {
-        if !self.unsloth {
+        if !self.unsloth() {
             return Ok(false);
         }
         self.post("/api/inference/images/unload", json!({})).map(|_| true)
@@ -259,7 +421,7 @@ mod tests {
     }
 
     fn ask() -> Ask {
-        Ask { prompt: "a red barrel".into(), width: 1024, height: 512, seed: 7 }
+        Ask { prompt: "a red barrel".into(), width: 1024, height: 512, seed: 7, clear: false }
     }
 
     fn unsloth_models() -> Reply {
@@ -280,8 +442,83 @@ mod tests {
         });
         let s = ImageServer::new(server(&http.url));
         assert_eq!(s.make(&ask()).unwrap(), b"png");
-        assert_eq!(s.edit(b"x", &ask()).unwrap(), None, "the standard API has no edit");
+        assert_eq!(s.edit(b"x", &ask()).unwrap(), None, "a server without the edits route");
         assert!(!s.unload().unwrap());
+    }
+
+    /// One that is clear at the left, and one that isn't.
+    fn drawings() -> [Vec<u8>; 2] {
+        [0, 255].map(|left| {
+            let img = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba([9, 200, 9, if x < 4 { left } else { 255 }]));
+            let mut out = std::io::Cursor::new(vec![]);
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        })
+    }
+
+    fn named(url: &str, model: &str) -> ImageServer {
+        ImageServer::new(ModelServer { model: model.into(), ..server(url) })
+    }
+
+    #[test]
+    fn real_transparency_is_asked_for_the_way_the_model_knows() {
+        let [clear, _] = drawings();
+        let http = FakeHttp::start(move |_, _, body| {
+            let prompt = body["prompt"].as_str().unwrap();
+            let words = prompt.starts_with("This is an RGBA image with transparency. a red barrel");
+            let setting = body["background"] == "transparent";
+            let pink = prompt.contains("magenta");
+            let wants = match body["model"].as_str().unwrap() {
+                "unsloth/Qwen-Image-2.1-FP8" => (true, false, false),
+                "gpt-image-2.6-flare" => (false, true, false),
+                _ => (false, false, true),
+            };
+            assert_eq!((words, setting, pink), wants);
+            Reply::json(json!({ "data": [{ "b64_json": BASE64.encode(&clear) }] }))
+        });
+        for model in ["unsloth/Qwen-Image-2.1-FP8", "gpt-image-2.6-flare", "klein"] {
+            named(&http.url, model).make(&Ask { clear: true, ..ask() }).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_model_that_draws_a_background_anyway_gets_the_backdrop() {
+        let [_, solid] = drawings();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let (log, b64) = (asked.clone(), BASE64.encode(&solid));
+        let http = FakeHttp::start(move |_, _, body| {
+            log.lock().unwrap().push(body["prompt"].as_str().unwrap().contains("magenta"));
+            Reply::json(json!({ "data": [{ "b64_json": b64 }] }))
+        });
+        let s = named(&http.url, "qwen-image-2.1");
+        (0..2).for_each(|_| assert_eq!(s.make(&Ask { clear: true, ..ask() }).unwrap(), solid));
+        assert_eq!(*asked.lock().unwrap(), [false, true, true], "found out once");
+    }
+
+    #[test]
+    fn a_clear_picture_goes_on_the_backdrop_for_a_model_without_transparency() {
+        let [clear, _] = drawings();
+        let http = FakeHttp::start(|_, path, body| match path {
+            "/v1/models" => unsloth_models(),
+            "/api/inference/images/generate" => {
+                let sent = BASE64.decode(body["init_image"].as_str().unwrap()).unwrap();
+                let words = body["prompt"].as_str().unwrap().contains("transparent");
+                let said = format!("{} {words}", picture::is_clear(&sent));
+                Reply::json(json!({ "images": [{ "b64_json": BASE64.encode(said) }] }))
+            }
+            _ => Reply::status(404, ""),
+        });
+        let edit = |model: &str| named(&http.url, model).edit(&clear, &Ask { clear: true, ..ask() }).unwrap().unwrap();
+        assert_eq!((edit("klein"), edit("Qwen-Image-2.1-FP8")), (b"false false".to_vec(), b"true true".to_vec()));
+    }
+
+    #[test]
+    fn edits_through_the_standard_route_where_there_is_one() {
+        let http = FakeHttp::start(|_, path, _| match path {
+            "/v1/images/edits" => Reply::json(json!({ "data": [{ "b64_json": BASE64.encode("after") }] })),
+            _ => Reply::status(404, ""),
+        });
+        assert_eq!(ImageServer::new(server(&http.url)).edit(b"before", &ask()).unwrap().unwrap(), b"after");
     }
 
     #[test]
@@ -303,6 +540,18 @@ mod tests {
         let s = ImageServer::new(server(&http.url));
         assert_eq!(s.edit(b"before", &ask()).unwrap().unwrap(), b"after");
         assert!(s.unload().unwrap());
+    }
+
+    #[test]
+    fn no_answer_about_the_server_is_not_remembered() {
+        let busy = std::sync::atomic::AtomicBool::new(true);
+        let http = FakeHttp::start(move |_, path, _| match path {
+            "/v1/models" if busy.swap(false, std::sync::atomic::Ordering::SeqCst) => Reply::status(503, ""),
+            "/v1/models" => unsloth_models(),
+            _ => Reply::status(404, ""),
+        });
+        let s = ImageServer::new(server(&http.url));
+        assert_eq!((s.unsloth(), s.unsloth(), s.unsloth()), (false, true, true));
     }
 
     #[test]

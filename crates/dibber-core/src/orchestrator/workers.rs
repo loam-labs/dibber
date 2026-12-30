@@ -1,9 +1,10 @@
 //! Scheduling, starting and finishing worker runs, and the worker side (`Job`, `Transcript`).
 
-use super::art::{ImageStep, Look, PICTURES};
+use super::art::{ImageStep, Look, PICTURES, choosing};
 use super::*;
 use crate::assets;
 use crate::assets::desk::{RequestAsset, SendBackAsset};
+use crate::assets::ledger::State;
 use crate::llm::{ChatResponse, Msg, ToolSpec};
 
 impl Orchestrator {
@@ -74,7 +75,7 @@ impl Orchestrator {
                 None => false,
             })
             .filter(|t| !self.running.contains_key(t.id()))
-            .filter(|t| self.board.deps_done(t))
+            .filter(|t| self.board.deps_done(t) || choosing(t))
             .map(|t| (rank(t.meta.status), t))
             .collect();
         ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| priority::order(a.1, b.1, prio)));
@@ -350,7 +351,9 @@ impl Orchestrator {
                 "{id}: {}\n\nAssisted-by: Dibber",
                 self.board.get(id).map(|t| t.meta.title.as_str()).unwrap_or("")
             );
-            if let Err(e) = git::commit_work(&self.worktree_path(id), &msg) {
+            let trunk_fix = self.board.get(id).is_some_and(|t| t.meta.trunk_fix);
+            let commit = if trunk_fix { git::commit_trunk_fix } else { git::commit_work };
+            if let Err(e) = commit(&self.worktree_path(id), &msg) {
                 outcome = Outcome::Failed { error: format!("committing the work failed: {e:#}") };
             }
         }
@@ -532,6 +535,7 @@ impl Job {
                     &mut on_event,
                 );
                 self.look_in_place(&outcome, &mut on_event);
+                let outcome = self.look_at_screens(outcome, &mut on_event);
                 self.plan_images(outcome, &mut on_event)
             }
             Err(e) => Outcome::Failed { error: format!("The project's services didn't start: {e:#}") },
@@ -587,8 +591,27 @@ impl Job {
             return outcome;
         }
         on_event(AgentEvent::Text { text: "\nPlanning the images it needs...\n".into() });
+        let references = if self.provider.vision() { assets::references::load(&p.references) } else { vec![] };
+        if !references.is_empty() {
+            on_event(AgentEvent::Text {
+                text: format!("Looking at the reference pictures you gave ({})...\n", references.len()),
+            });
+        }
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
-        match assets::plan::plan(&p.prompt, &p.request, spec, &p.project, &mut ask) {
+        let planned = assets::plan::plan(&p.prompt, &p.request, spec, &p.project, &mut ask).and_then(|images| {
+            let Some(mut set) = images else { return Ok(None) };
+            match &p.style {
+                Some(style) => set.style = style.clone(),
+                None => match assets::styles::offer(&mut set, &p.styles_prompt, &p.request, references, &mut ask) {
+                    Ok(()) => {}
+                    // The plan is fine without looks to choose from.
+                    Err(e) if matches!(*e, Outcome::Failed { .. }) => {}
+                    Err(e) => return Err(e),
+                },
+            }
+            Ok(Some(set))
+        });
+        match planned {
             Ok(images) => spec.images = images,
             Err(e) => match *e {
                 Outcome::Failed { error } => {
@@ -627,15 +650,56 @@ impl Job {
         }
     }
 
+    /// The demo is done: look at its screenshots with nothing else in mind.
+    /// With scenarios to answer it walked past enemies wider than their road.
+    fn look_at_screens(&self, mut outcome: Outcome, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
+        let (Some(ImageStep::Screens { prompt, request }), Outcome::SubmitDemo { defects, .. }) =
+            (&self.images, &mut outcome)
+        else {
+            return outcome;
+        };
+        let shots = self.ctx.shots_dir.as_deref().map(demo::screens).unwrap_or_default();
+        if shots.is_empty() || !self.provider.vision() {
+            return outcome;
+        }
+        on_event(AgentEvent::Text { text: "\nLooking at the screenshots as a whole...\n".into() });
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
+        // Without an answer the demo still stands.
+        let seen = demo::first_look(shots, prompt, request, defects, &mut ask).unwrap_or_default();
+        for d in &seen {
+            on_event(AgentEvent::Text { text: format!("{}: {}\n", d.place, d.sees) });
+        }
+        defects.extend(seen);
+        outcome
+    }
+
     fn look_at_images(&mut self, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
-        let Some(ImageStep::Look(Look { mut set, folder, prompt })) = self.images.take() else {
+        let Some(ImageStep::Look(look)) = self.images.take() else {
             return Outcome::Cancelled;
         };
+        let Look { mut set, folder, prompt, set_prompt, others, styles_prompt, request, references } = look;
         let sees = self.provider.vision();
         let events = std::cell::RefCell::new(on_event);
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, &mut |e| (events.borrow_mut())(e));
         let mut say = |text: String| (events.borrow_mut())(AgentEvent::Text { text });
-        match assets::judge::judge(&mut set, &folder, &prompt, sees, &mut ask, &mut say) {
+        if set.choosing().is_some() {
+            say("Writing other looks...\n".into());
+            let references = if sees { assets::references::load(&references) } else { vec![] };
+            return match assets::styles::offer(&mut set, &styles_prompt, &request, references, &mut ask) {
+                Ok(()) => Outcome::Images(Box::new(set)),
+                Err(outcome) => *outcome,
+            };
+        }
+        let made: Vec<String> = set.items.iter().filter(|a| a.state == State::Made).map(|a| a.path.clone()).collect();
+        let looked = assets::judge::judge(&mut set, &folder, &prompt, sees, &mut ask, &mut say).and_then(|()| {
+            if !sees {
+                return Ok(());
+            }
+            let others: Vec<(String, Vec<u8>)> =
+                others.into_iter().filter_map(|(path, file)| Some((path, std::fs::read(file).ok()?))).collect();
+            assets::judge::compare(&mut set, &made, &others, &folder, &set_prompt, &mut ask, &mut say)
+        });
+        match looked {
             Ok(()) => Outcome::Images(Box::new(set)),
             Err(outcome) => *outcome,
         }

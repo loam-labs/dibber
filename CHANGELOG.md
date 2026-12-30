@@ -18,12 +18,57 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Dibber looks at each image it made. A chat model that reads images accepts
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
+- You pick the look of a project's images from pictures. Right after you
+  approve the spec, Dibber draws the main image and a few icons in a few looks
+  and asks which one all images should have. Say what to change and it draws
+  others. Nothing else is drawn until you pick. If you like a look but not one
+  of its images, pick it and say in the note what to change.
+- Your art direction comes first. Describe a look, name something it should feel
+  like, or drop pictures on the request box: the looks Dibber draws are then
+  close takes on it to choose from. Without a direction it asks once, and shows
+  looks that clearly differ. Reference pictures need a chat model that reads
+  images.
+- Images get the size they need: a boss is larger than a small enemy, and a tall
+  tower gets a tall picture. Coders get a guide, the built-in skill
+  `using-pictures`, for putting them on screen well.
+- Surfaces that repeat, such as grass or paper, join up with themselves without
+  a seam.
+- Images without a background use real transparency when the image model can
+  draw it, such as Qwen-Image-2.1 and OpenAI's GPT Image models. For others,
+  Dibber has them drawn on a plain colour and takes it out, also from gaps,
+  glows and painted shadows.
+- Ground tiles and other full pictures lose the white margin and border that
+  image models like to draw around them.
+- Images that belong together, such as spell icons or the pictures beside a
+  page's features, are planned as a set. They share one frame and view as well
+  as a look, so they come out as if one person designed them. A new
+  one that joins the set later matches too.
+- The look you pick is saved in the project as an art guide, the Agent Skill
+  `art-style`, with the design of each set. Later images follow it, and you can
+  edit it.
+- The same character in another state is made by changing its first image, so
+  a dizzy crow stays the same crow. This works with Unsloth Studio and with
+  servers that have the OpenAI image edits route.
+- Dibber looks at a project's images side by side and has one that doesn't
+  match the others drawn again.
 - When a reviewer approves a change, Dibber looks again at the images on its
   screenshots. One with stray letters or a wrong subject goes back for a
   correction, and the change still merges.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
+- The demo looks at the finished whole, not only at the scenarios. It uses the
+  app for a while, then Dibber looks at the screenshots with nothing else in
+  mind, and both list what looks broken or unfinished. Dibber makes tickets for
+  that and runs the demo again before it asks you. It does this up to twice, and
+  not when you asked to see every demo. The look at the screenshots needs a chat
+  model that reads images.
+- The demo hears about images that no code seems to use.
+- Agents can use what is drawn on a canvas, such as a game, a map or a chart.
+  `check_page` clicks, moves and drags the mouse at a point, and can run
+  JavaScript in the page.
+- Placeholder images have a colour of their own and a grid, so a stretched or
+  far too large picture shows before the real one is in.
 - Dibber learns each model's context window from the server instead of
   assuming 128k. It asks the server's model list, then the server's own
   settings, and remembers a size a too-long reply names. `context_tokens`
@@ -88,6 +133,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- A page stuck in a script that never ends no longer holds up a ticket.
+  Dibber stops the script after 30 seconds and tells the agent the page froze.
+- A ticket that repairs the base branch can now commit a lockfile that only
+  changed its indentation. Dibber undid that change every time, so the ticket
+  failed each review while all other merges waited for it.
 - Before and after screenshots are taken when the coder submits. A page
   that fails on the ticket's branch sends the work back once, and a fix
   round takes the screenshots again, so an old error page no longer

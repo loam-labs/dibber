@@ -105,8 +105,14 @@ fn check(outcome: &mut Outcome, ctx: &ToolCtx) -> Result<()> {
     if let Outcome::RequestChanges { feedback, .. } = outcome {
         check_findings(feedback)?;
     }
-    if let Outcome::SubmitDemo { scenarios, .. } = outcome {
+    if let Outcome::SubmitDemo { scenarios, defects, .. } = outcome {
         crate::demo::check(&ctx.demo_scenarios, scenarios)?;
+        if defects.len() > crate::demo::MAX_DEFECTS {
+            anyhow::bail!(
+                "at most {} defects: keep the ones a user notices first, and join what has one cause",
+                crate::demo::MAX_DEFECTS
+            );
+        }
     }
     let follow_ups = match outcome {
         Outcome::SubmitForReview { follow_ups, .. }
@@ -311,8 +317,9 @@ pub fn submit_demo() -> Finish {
                 "evidence":{"type":"string","description":"One or two sentences: what you ran or did and what you saw (a command and its result, a check_page report). For a failure: what the user sees instead"},
                 "screenshot":{"type":"string","description":"Optional: the name of a check_page screenshot you took that shows it"}
             },"required":["scenario","passed","evidence"]}},
-            "summary":{"type":"string","description":"2-4 sentences for the product manager: did the request work, and what to look at first if not"}
-        },"required":["scenarios","summary"]}),
+            "summary":{"type":"string","description":"2-4 sentences for the product manager: did the request work, and what to look at first if not"},
+            "defects": crate::demo::defects_schema("Everything a user would call broken or unfinished that you saw this run. Not things you couldn't check. Empty when there is nothing")
+        },"required":["scenarios","summary","defects"]}),
     }
 }
 

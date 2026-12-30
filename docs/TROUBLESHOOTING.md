@@ -43,6 +43,7 @@ missing ones.
   chat server you free the memory yourself.
 - The chat model was loaded again by another program: Dibber stops and tries
   again after two minutes.
+- None of the looks could be drawn: **Try again** draws the same looks anew.
 - **Keep the placeholders** carries on without the images.
 
 ## Docker is missing, or the project says "not isolated"

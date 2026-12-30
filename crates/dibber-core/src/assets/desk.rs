@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::ledger::{Asset, MAX_ROUNDS, State};
+use super::ledger::{Asset, BasedOn, MAX_ROUNDS, Series, State};
 use super::picture;
 use crate::tools::{Tool, ToolCtx, ToolResult, arg_opt_u64, arg_str};
 
@@ -56,6 +56,14 @@ impl Desk {
 }
 
 impl Desk {
+    /// The sets a new image can join.
+    fn series(&self) -> Vec<&Series> {
+        let mut all: Vec<&Series> = self.known.values().filter_map(|(_, a, _)| a.series.as_ref()).collect();
+        all.sort_by_key(|s| s.name.to_lowercase());
+        all.dedup_by(|a, b| a.is(&b.name));
+        all
+    }
+
     /// The merged images that can still be corrected.
     pub fn correctable(&self) -> impl Iterator<Item = &Asset> {
         let open = |a: &Asset| a.state == State::Accepted && a.round < MAX_ROUNDS;
@@ -75,10 +83,13 @@ impl Desk {
         }
         (!list.is_empty()).then(|| {
             format!(
-                "These image files are grey placeholders of the right size, on purpose, whatever the ticket says about \
-                 placeholder art. Dibber puts the real image at the same path, with no change to the code. So a grey \
-                 box from one of these files is never a problem to fix, block on or escalate. Check that the code \
-                 loads the file and shows it in the right place and size.\n\n{list}"
+                "These image files are placeholders of the right size, on purpose, whatever the ticket says about \
+                 placeholder art: each a box in its own colour with a grid. Dibber puts the real image at the same path, \
+                 with no change to the code. So such a box is never a problem to fix, block on or escalate. Check \
+                 that the code loads the file and shows it in the right place and size. The squares of the grid are \
+                 {} pixels wide in the file: on a screenshot they show whether an image is stretched, cut or far too \
+                 large.\n\n{list}",
+                picture::GRID
             )
         })
     }
@@ -121,12 +132,21 @@ impl Tool for RequestAsset {
          pictures: draw simple shapes, icons and gradients in code. One still image each, no sprite sheets."
     }
     fn parameters(&self) -> Value {
-        json!({"type":"object","properties":{
+        let mut all = json!({"type":"object","properties":{
             "path":{"type":"string","description":"Where it goes, e.g. a .png beside the project's other images."},
             "width":{"type":"integer"},"height":{"type":"integer"},
             "transparent":{"type":"boolean","description":"True for things drawn over a background."},
-            "prompt":{"type":"string","description":"What it shows and in which style, in one or two sentences."}
-        },"required":["path","width","height","transparent","prompt"]})
+            "repeats":{"type":"boolean","description":"True for a surface you lay side by side with itself: its edges will match."},
+            "prompt":{"type":"string","description":"What it shows, in one or two sentences. The project's art style is added to it."},
+            "based_on":{"type":"string","description":"Only for the same character or object in another state: the path of the generated image it is a changed version of."},
+            "change":{"type":"string","description":"With based_on: what is different, as an instruction."}
+        },"required":["path","width","height","transparent","prompt"]});
+        let sets: Vec<&str> = self.0.series().iter().map(|s| s.name.as_str()).collect();
+        if !sets.is_empty() {
+            all["properties"]["series"] = json!({"type":"string","enum":sets,"description":
+                "The set it joins, when it is one more of them. Then `prompt` names only its subject."});
+        }
+        all
     }
     fn run(&self, args: Value, ctx: &ToolCtx) -> Result<ToolResult> {
         let path = path_arg(&args)?;
@@ -140,8 +160,22 @@ impl Tool for RequestAsset {
         let side = |key: &str| arg_opt_u64(&args, key).with_context(|| format!("missing number '{key}'"));
         let clear = args.get("transparent").and_then(Value::as_bool).unwrap_or(false);
         let (w, h) = (side("width")?.min(9999) as u32, side("height")?.min(9999) as u32);
-        let asset = Asset::new(&path, w, h, clear, &arg_str(&args, "prompt")?).map_err(anyhow::Error::msg)?;
-        let png = picture::placeholder(asset.width, asset.height, clear)?;
+        let mut asset = Asset::new(&path, w, h, clear, &arg_str(&args, "prompt")?).map_err(anyhow::Error::msg)?;
+        asset.repeats = !clear && args.get("repeats").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(on) = args.get("based_on").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let on = on.trim_start_matches("./").replace('\\', "/");
+            if !self.0.known.get(&on).is_some_and(|(_, a, merged)| *merged && a.state == State::Accepted) {
+                bail!(
+                    "`{on}` isn't a finished image Dibber made, so nothing can be based on it. Leave `based_on` out."
+                );
+            }
+            asset.based_on = Some(BasedOn { path: on, change: arg_str(&args, "change")?, file: None });
+        }
+        if let Some(name) = args.get("series").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            let known = self.0.series().into_iter().find(|s| s.is(name)).cloned();
+            asset.series = Some(known.with_context(|| format!("there is no set `{name}`. Leave `series` out."))?);
+        }
+        let png = picture::placeholder(&asset.path, asset.width, asset.height, clear)?;
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -219,8 +253,15 @@ mod tests {
         ask("art/gem.png", 64).unwrap(); // changed its mind: still one image
         let asked = d.asked().unwrap();
         assert_eq!((asked.len(), asked[0].asset.width), (1, 64));
+        let variant = |on: &str| {
+            let args = json!({"path": "sad.png", "width": 32, "height": 32, "transparent": true, "prompt": "A sad crow",
+                              "based_on": on, "change": "Make it sad"});
+            RequestAsset(d.clone()).run(args, &ctx)
+        };
+        assert!(variant("later.png").is_err() && variant("crow.png").is_ok());
+        assert_eq!(d.asked().unwrap()[1].asset.based_on.as_ref().unwrap().change, "Make it sad");
         let png = std::fs::read(ctx.root.join("art/gem.png")).unwrap();
-        assert_eq!(png, picture::placeholder(64, 32, true).unwrap());
+        assert_eq!(png, picture::placeholder("art/gem.png", 64, 32, true).unwrap());
         std::fs::write(ctx.root.join("mine.png"), "x").unwrap();
         for bad in ["crow.png", "mine.png", "../out.png", "notes.txt"] {
             assert!(ask(bad, 32).is_err(), "{bad}");

@@ -17,6 +17,10 @@ Call `judge_image` once.
 
 Letters nobody asked for are always a defect, however good the rest is.
 
+A picture without a background has no shadow on the ground, because the code draws one. So never miss it, also when the request names it. One that is there is a defect only when it looks like a stray mark, and then the instruction is "Remove the shadow on the ground".
+
+What the product manager said about an earlier version is a must. Check it first, and send the picture back when it isn't met.
+
 Look for: the wrong subject or the wrong number of them, a missing or extra part, parts cut off, leftover background, stray text, a style that doesn't match, and anything unreadable at the size it is used. When an earlier defect is named, check first that it is gone and that nothing else broke.
 
 Sending an image back costs time, so do it for a defect a user would notice, not for taste. Soft shading, a slight gradient or a slightly different shade of a colour is no defect.

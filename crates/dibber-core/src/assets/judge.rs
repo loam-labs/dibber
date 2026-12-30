@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::ledger::{Asset, AssetSet, Look, State, Verdict};
+use super::ledger::{Asset, AssetSet, Look, MAX_ROUNDS, State, Verdict};
 use super::picture;
 use super::plan::AskModel;
 use crate::llm::{Msg, ToolSpec};
@@ -118,7 +118,9 @@ pub fn judge(
 fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut AskModel) -> Result<(), Box<Outcome>> {
     // The best version so far competes with the new ones.
     let mut names = a.made.clone();
-    let earlier = a.best.clone().filter(|b| !names.contains(b));
+    // Not the one you sent back: it won again, and a slime kept its legs.
+    let refused = a.round == 0 && !a.asked.is_empty();
+    let earlier = a.best.clone().filter(|b| !names.contains(b) && !refused);
     names.extend(earlier.clone());
     let (mut images, mut finished) = (vec![], vec![]);
     names.retain(|n| {
@@ -131,6 +133,19 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     });
 
     let mut text = format!("What it should show: {}\nStyle: {style}\nUsed at: {}\n", a.prompt.trim(), a.size());
+    if let Some(s) = &a.series {
+        text.push_str(&format!("One of a set, {}, all laid out like this: {}\n", s.name, s.design));
+    }
+    if let Some(b) = &a.based_on {
+        text.push_str(&format!("It was made by changing another image. The change: {}\n", b.change.trim()));
+    }
+    if !a.asked.is_empty() {
+        text.push_str(&format!(
+            "The product manager sent an earlier version back and said: {}\nWhat of that is about this picture has to be \
+             met, and goes before the other wishes.\n",
+            a.asked
+        ));
+    }
     if let Some(l) = a.looks.last().filter(|l| !l.defect.is_empty()) {
         text.push_str(&format!("The last look found this defect: {}\n", l.defect));
     }
@@ -212,6 +227,109 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct Compared {
+    #[serde(default)]
+    odd: Vec<Odd>,
+}
+
+#[derive(Deserialize)]
+struct Odd {
+    number: usize,
+    #[serde(default)]
+    why: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// Which set an image is one of, for the list beside a sheet.
+pub fn in_set(a: &Asset) -> String {
+    a.series.as_ref().map(|s| format!(", one of the set {}", s.name.trim())).unwrap_or_default()
+}
+
+/// More on one sheet get too small to compare.
+const MAX_COMPARED: usize = 12;
+
+/// All images side by side: does one look as if another artist made it? Alone,
+/// each can be fine. `new` are the paths accepted just now, the only ones that
+/// can go back; `others` are finished images from earlier tickets.
+pub fn compare(
+    set: &mut AssetSet,
+    new: &[String],
+    others: &[(String, Vec<u8>)],
+    folder: &Path,
+    prompt: &str,
+    ask: &mut AskModel,
+    say: &mut dyn FnMut(String),
+) -> Result<(), Box<Outcome>> {
+    let picked: Vec<String> = set.samples.iter().filter(|s| s.picked.is_some()).flat_map(|s| s.shows.clone()).collect();
+    // You chose these, or there are no rounds left.
+    let can_go = |a: &Asset| new.contains(&a.path) && !picked.contains(&a.path) && a.round < MAX_ROUNDS;
+    let mut rows: Vec<(Option<usize>, String, Vec<u8>)> = vec![];
+    // A surface has no subject and no outlines, so it is always the odd one.
+    let shown = |a: &Asset| a.state == State::Accepted && !a.repeats;
+    for (i, a) in set.items.iter().enumerate().filter(|(_, a)| shown(a)) {
+        let Some(png) = a.best.as_ref().and_then(|b| std::fs::read(folder.join(format!("{b}.png"))).ok()) else {
+            continue;
+        };
+        let from = a.based_on.as_ref().map(|b| format!(", a changed version of {}", b.path)).unwrap_or_default();
+        rows.push((can_go(a).then_some(i), format!("{}{from}{}", a.path, in_set(a)), png));
+    }
+    // The ones it is about come first, then what they have to match.
+    rows.sort_by_key(|(i, ..)| i.is_none());
+    rows.extend(others.iter().map(|(path, png)| (None, path.clone(), png.clone())));
+    rows.truncate(MAX_COMPARED);
+    if rows.len() < 2 || rows.iter().all(|(i, ..)| i.is_none()) {
+        return Ok(());
+    }
+    let pictures: Vec<Vec<u8>> = rows.iter().map(|(.., png)| png.clone()).collect();
+    let Ok(sheet) = picture::sheet(&pictures) else { return Ok(()) };
+    let mut text = format!("The style they should share: {}\n\n", set.style);
+    for s in set.series() {
+        text.push_str(&format!("The set {}, all laid out like this: {}\n\n", s.name, s.design));
+    }
+    for (n, (_, what, _)) in rows.iter().enumerate() {
+        text.push_str(&format!("{}. {what}\n", n + 1));
+    }
+    let tool = ToolSpec {
+        name: "compare_images".into(),
+        description: "Which images don't belong with the others.".into(),
+        parameters: json!({
+            "type": "object",
+            "required": ["shared", "odd"],
+            "properties": {
+                "shared": { "type": "string", "description": "What most of them have in common" },
+                "odd": { "type": "array", "items": {
+                    "type": "object",
+                    "required": ["number", "why", "description"],
+                    "properties": {
+                        "number": { "type": "integer" },
+                        "why": { "type": "string", "description": "The difference anyone would see" },
+                        "description": { "type": "string", "description": "A new description that would fit" }
+                    }
+                } }
+            }
+        }),
+    };
+    let reply = ask(&[Msg::System(prompt.to_string()), Msg::UserImages { text, images: vec![sheet] }], &[tool])?;
+    // Each image passed its own look already, so an unclear answer changes nothing.
+    let read = reply.tool_calls.first().and_then(|c| serde_json::from_str::<Compared>(&c.arguments).ok());
+    let odd = read.map(|c| c.odd).unwrap_or_default();
+    // When most of them are odd, there is no common look to be odd against.
+    if odd.len() * 2 > rows.len() {
+        return Ok(());
+    }
+    for o in odd.iter().filter(|o| !is_none(&o.why)) {
+        let Some((Some(i), ..)) = o.number.checked_sub(1).and_then(|n| rows.get(n)) else { continue };
+        let a = &mut set.items[*i];
+        if a.state == State::Accepted {
+            a.odd_one_out(&o.why, &o.description);
+            say(format!("`{}` doesn't match the others: {}\n", a.path, o.why.trim()));
+        }
+    }
+    Ok(())
+}
+
 /// One generated image as a user sees it.
 #[derive(Deserialize)]
 struct Placed {
@@ -285,7 +403,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dibber-judge-{}-{:p}", std::process::id(), set));
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["new", "old"] {
-            std::fs::write(dir.join(format!("{f}.png")), picture::placeholder(8, 8, true).unwrap()).unwrap();
+            std::fs::write(dir.join(format!("{f}.png")), picture::placeholder("a.png", 8, 8, true).unwrap()).unwrap();
         }
         let (mut replies, mut asked) = (replies.into_iter(), vec![]);
         let mut ask = |m: &[Msg], _: &[ToolSpec]| {
@@ -308,11 +426,69 @@ mod tests {
     fn made() -> AssetSet {
         let mut a = asset("crow.png");
         (a.state, a.made) = (State::Made, vec!["new".into()]);
-        AssetSet { style: "Flat".into(), items: vec![a], unseen: false }
+        AssetSet { style: "Flat".into(), items: vec![a], ..Default::default() }
     }
 
     fn verdict(v: Value) -> ChatResponse {
         S::call("judge_image", v)
+    }
+
+    #[test]
+    fn the_odd_one_out_goes_back_but_not_what_you_picked() {
+        let dir = std::env::temp_dir().join(format!("dibber-compare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.png"), picture::placeholder("a.png", 8, 8, true).unwrap()).unwrap();
+        let mut items: Vec<Asset> = ["key.png", "old.png", "new.png", "last.png"].map(asset).into();
+        for a in &mut items {
+            (a.state, a.best, a.round) = (State::Accepted, Some("x".into()), 1);
+        }
+        items[3].round = MAX_ROUNDS;
+        let samples =
+            super::super::styles::Samples { shows: vec!["key.png".into()], picked: Some(0), ..Default::default() };
+        let mut grass = items[2].clone();
+        (grass.path, grass.repeats) = ("grass.png".into(), true);
+        items.push(grass);
+        let set = AssetSet { samples: Some(samples), items, ..Default::default() };
+        let new = ["key.png", "new.png", "last.png", "grass.png"].map(String::from);
+        let states = |odd: Value| {
+            let (mut s, mut seen) = (set.clone(), String::new());
+            let mut ask = |m: &[Msg], _: &[ToolSpec]| {
+                if let Msg::UserImages { text, .. } = &m[1] {
+                    seen = text.clone();
+                }
+                Ok(S::call("compare_images", json!({ "shared": "x", "odd": odd })))
+            };
+            compare(&mut s, &new, &[], &dir, "p", &mut ask, &mut |_| {}).unwrap();
+            assert!(seen.contains("1. new.png\n") && !seen.contains("grass"), "a surface isn't compared: {seen}");
+            s
+        };
+        let odd = |n: usize| json!({ "number": n, "why": "a photo", "description": "A drawn gem" });
+        let s = states(json!([odd(1), odd(9)]));
+        let back = &s.items[2];
+        assert_eq!((back.state, back.change.as_ref().unwrap().instruction.as_str()), (State::Wanted, "A drawn gem"));
+        assert_eq!(back.looks.last().unwrap().defect, "a photo");
+        assert_eq!(back.best, None, "it doesn't compete with the new ones");
+        assert_eq!(states(json!([odd(2), odd(4)])), set, "yours, old ones and ones out of rounds stay");
+        assert_eq!(states(json!([odd(1), odd(2), odd(3)])), set, "most of them can't be odd");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_you_sent_back_cannot_win_and_your_words_are_heard() {
+        let mut set = made();
+        set.items[0].best = Some("old".into());
+        set.items[0].send_back("No legs");
+        (set.items[0].state, set.items[0].made) = (State::Made, vec!["new".into()]);
+        let fix =
+            json!({ "saw": "a crow", "best": 1, "verdict": "redo", "defect": "legs", "instruction": "A round ball" });
+        let asked = run(&mut set, true, vec![verdict(fix)]);
+        assert!(asked[0].contains("said: No legs") && !asked[0].contains("best one from before"), "{}", asked[0]);
+        assert_eq!(set.items[0].best.as_deref(), Some("new"));
+        // The next round still knows, and now the best so far takes part.
+        (set.items[0].state, set.items[0].made) = (State::Made, vec!["newer".into()]);
+        set.items[0].best = Some("old".into());
+        let asked = run(&mut set, true, vec![verdict(json!({ "saw": "a ball", "best": 1, "verdict": "accept" }))]);
+        assert!(asked[0].contains("said: No legs") && asked[0].contains("best one from before"), "{}", asked[0]);
     }
 
     #[test]
