@@ -1,7 +1,8 @@
 //! dibber-core: the agile process on rails, with no UI.
 //!
 //! Reading order for humans:
-//! 1. `ticket`: the self-contained artifact every agent works from
+//! 1. `ticket`: the self-contained artifact every agent works from;
+//!    `research`: what the refiner looked up, kept on it
 //! 2. `workflow`: the rails (who does what, which moves are legal)
 //! 3. `agent`: the LLM loop (prompt -> model -> tools -> outcome)
 //! 4. `roles` + `prompts/`: what each agent is told and which tools it gets;
@@ -97,6 +98,7 @@ pub mod orchestrator;
 pub mod priority;
 pub mod proc;
 pub mod product;
+pub mod research;
 pub mod retro;
 pub mod review;
 pub mod roles;

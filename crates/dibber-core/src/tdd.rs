@@ -5,7 +5,8 @@
 //!
 //! 1. find the test files the change adds or edits (`[tdd] test_paths`);
 //! 2. build a "red" tree: the code from before the change plus those tests;
-//! 3. run the checks that passed before the change in that tree.
+//! 3. run the project's setup there, so its packages are installed;
+//! 4. run the checks that passed before the change in that tree.
 //!
 //! If one fails there, the tests catch the change's absence: **proven**. If they all
 //! pass, the new tests would pass without the change (they test nothing new).
@@ -35,7 +36,8 @@ pub struct TddConfig {
     pub red_green: bool,
     /// Globs for test files; a pattern without `/` matches a file name anywhere.
     pub test_paths: Vec<String>,
-    /// Run in the red tree before the checks, e.g. `npm ci` (empty = nothing).
+    /// Run in the red tree before the checks, e.g. `npm ci` (empty = the
+    /// `[preview]` setup).
     pub setup: String,
 }
 
@@ -127,8 +129,9 @@ pub struct Plan {
 }
 
 /// Run the proof in `ctx.root` (the coder's worktree, changes not yet
-/// committed). `green` are the checks that passed before the change.
-pub fn prove(plan: &Plan, green: &[String], ctx: &ToolCtx) -> Proof {
+/// committed). `green` are the checks that passed before the change, `broken`
+/// the ones that didn't: those can't take part, and one of them may be the tests.
+pub fn prove(plan: &Plan, green: &[String], broken: &[String], ctx: &ToolCtx) -> Proof {
     let tests = match changed_tests(&ctx.root, &plan.base_ref, &plan.config.test_paths) {
         Ok(t) => t,
         Err(e) => return Proof::unchecked(vec![], format!("couldn't list the changed files: {e:#}")),
@@ -139,9 +142,17 @@ pub fn prove(plan: &Plan, green: &[String], ctx: &ToolCtx) -> Proof {
     if green.is_empty() {
         return Proof::unchecked(tests, "no check passed before the change, so there's nothing to compare");
     }
+    if ctx.toolchain.is_some() {
+        // The red tree would run on this machine, where the project's tools may be missing.
+        return Proof::unchecked(tests, "the project runs in a dev container, and this comparison can't yet");
+    }
     let result = red_run(plan, &tests, green, ctx);
     let _ = std::fs::remove_dir_all(&plan.red_root);
     match result {
+        Ok(red) if red.is_empty() && !broken.is_empty() => {
+            let left_out = broken.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
+            Proof::unchecked(tests, format!("{left_out} already failed before the change, so it was left out"))
+        }
         Ok(red) if red.is_empty() => Proof { verdict: Verdict::NotRed, tests, red_checks: red, note: String::new() },
         Ok(red) => Proof { verdict: Verdict::Proven, tests, red_checks: red, note: String::new() },
         Err(e) => Proof::unchecked(tests, format!("{e:#}")),
@@ -168,7 +179,10 @@ fn red_run(plan: &Plan, tests: &[String], green: &[String], ctx: &ToolCtx) -> an
     if !plan.config.setup.trim().is_empty() {
         let out = run_shell(&plan.config.setup, &red_ctx, red_ctx.command_timeout)?;
         if !out.starts_with("exit code: 0") {
-            anyhow::bail!("[tdd] setup failed in the red tree: {}", out.lines().take(3).collect::<Vec<_>>().join(" "));
+            anyhow::bail!(
+                "the setup failed on the code from before the change: {}",
+                out.lines().take(3).collect::<Vec<_>>().join(" ")
+            );
         }
     }
     let mut red = vec![];
@@ -250,7 +264,7 @@ mod tests {
         // Test first (want 2), then the code (have 2): uncommitted, as at submit.
         write(&repo, "tests/want.txt", "2\n");
         write(&repo, "have.txt", "2\n");
-        let p = prove(&plan(red_root.clone()), std::slice::from_ref(&check), &ctx(&repo));
+        let p = prove(&plan(red_root.clone()), std::slice::from_ref(&check), &[], &ctx(&repo));
         assert_eq!(p.verdict, Verdict::Proven, "{p:?}");
         assert_eq!(p.tests, vec!["tests/want.txt"]);
         assert!(p.line().contains("proven") && !red_root.exists());
@@ -261,18 +275,40 @@ mod tests {
         let (repo, red_root, check) = world("tdd-not-red");
         write(&repo, "tests/extra.txt", "unrelated\n");
         write(&repo, "have.txt", "1\n");
-        let p = prove(&plan(red_root), &[check], &ctx(&repo));
+        let p = prove(&plan(red_root.clone()), std::slice::from_ref(&check), &[], &ctx(&repo));
         assert_eq!(p.verdict, Verdict::NotRed, "{p:?}");
         assert!(p.line().contains("NOT proven"));
+        // The tests themselves didn't run before the change: that says nothing about them.
+        let p = prove(&plan(red_root), &[check], &["npm test".into()], &ctx(&repo));
+        assert_eq!(p.verdict, Verdict::Unchecked, "{p:?}");
+        assert!(p.line().contains("`npm test` already failed"), "{}", p.line());
+    }
+
+    #[test]
+    fn the_setup_runs_before_the_comparison() {
+        let (repo, red_root, _) = world("tdd-setup");
+        write(&repo, ".gitignore", "installed.txt\n");
+        git::commit_all(&repo, "ignore").unwrap();
+        // A check that needs what the setup installs, and a test that proves nothing.
+        write(&repo, "installed.txt", "x\n");
+        write(&repo, "tests/extra.txt", "unrelated\n");
+        let check = "git hash-object installed.txt".to_string();
+        let mut p = plan(red_root);
+        assert_eq!(prove(&p, std::slice::from_ref(&check), &[], &ctx(&repo)).verdict, Verdict::Proven, "for no reason");
+        p.config.setup = "echo x> installed.txt".into();
+        assert_eq!(prove(&p, std::slice::from_ref(&check), &[], &ctx(&repo)).verdict, Verdict::NotRed);
+        p.config.setup = "exit 3".into();
+        let failed = prove(&p, &[check], &[], &ctx(&repo));
+        assert!(failed.verdict == Verdict::Unchecked && failed.note.contains("setup failed"), "{failed:?}");
     }
 
     #[test]
     fn no_tests_and_nothing_green() {
         let (repo, red_root, check) = world("tdd-none");
         write(&repo, "have.txt", "2\n");
-        assert_eq!(prove(&plan(red_root.clone()), &[check], &ctx(&repo)).verdict, Verdict::NoTests);
+        assert_eq!(prove(&plan(red_root.clone()), &[check], &[], &ctx(&repo)).verdict, Verdict::NoTests);
         write(&repo, "src/a.test.js", "x");
-        assert_eq!(prove(&plan(red_root), &[], &ctx(&repo)).verdict, Verdict::Unchecked);
+        assert_eq!(prove(&plan(red_root), &[], &[], &ctx(&repo)).verdict, Verdict::Unchecked);
     }
 
     #[test]

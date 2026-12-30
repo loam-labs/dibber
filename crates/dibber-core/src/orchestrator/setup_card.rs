@@ -175,6 +175,7 @@ impl Orchestrator {
                 .join(ONBOARD)
                 .join(format!("{}-onboarder.jsonl", Utc::now().format("%Y%m%d-%H%M%S"))),
             images: None,
+            first_look: None,
         };
         let run = self.track(ONBOARD, Role::Onboarder, cancel);
         self.emit(Event::RunStarted { ticket: ONBOARD.to_string(), role: Role::Onboarder, model });
@@ -334,6 +335,7 @@ impl Orchestrator {
         self.cfg.project.services = fresh.services;
         self.cfg.project.format = fresh.format;
         self.cfg.project.lsp = fresh.lsp;
+        self.emit_app(self.app_state.clone()); // the Run button may work now
         if onboarding::wants_agents_chore(&repo, &draft, self.board.all()) {
             let chore_id = self.board.next_id(Kind::Chore);
             self.save(onboarding::agents_chore(chore_id.clone(), &draft), None, "dibber", None)?;

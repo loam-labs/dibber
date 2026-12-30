@@ -246,7 +246,7 @@ max_size = "S"          # biggest ticket that can pass a "risky" gate
 # Red-green proof: re-run the new tests against the old code.
 [tdd]
 red_green = true
-setup = "npm ci"        # prepares the old-code tree, if needed
+setup = "npm ci"        # prepares the old code; the [preview] setup if left out
 
 # Web search and page reading for agents (no key needed).
 [web]
@@ -404,7 +404,7 @@ your requests and bugs. The setup card can draft the file from your README.
   finished tickets and proposes process changes. Both are off by default, so
   they spend no tokens until you want them. **Run now** runs one once. You can
   also write your own.
-- **Role prompts.** Put `coder.md`, `reviewer.md` or `refiner.md` in
+- **Role prompts.** Put `coder.md`, `reviewer.md`, `review_look.md` or `refiner.md` in
   `.dibber/roles/` to replace the built-in prompt for that project, or in
   `~/.dibber/roles/` for all projects. The built-ins are in
   `crates/dibber-core/prompts/`.

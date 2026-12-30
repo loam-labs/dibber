@@ -16,7 +16,10 @@ fn request_to_merged_code_end_to_end() {
         "e2e",
         vec![
             // refiner
-            S::call("ask_user", json!({"questions": ["Which greeting?"]})),
+            S::call(
+                "ask_user",
+                json!({"questions": ["Which greeting?"], "research": [{"fact": "Hello is polite", "source": "a.example"}]}),
+            ),
             S::call("propose_spec", spec),
             // coder
             S::call("write_file", json!({"path": "hello.txt", "content": "hello\n"})),
@@ -42,6 +45,8 @@ fn request_to_merged_code_end_to_end() {
 
     let t = w.wait("T-001", Status::MergeReview);
     assert!(t.section(sections::WORK_LOG).unwrap().contains("added hello.txt"));
+    // Looked up before the questions, and still there for the coder two runs later.
+    assert!(t.section(sections::RESEARCH).unwrap().contains("- Hello is polite (a.example, checked "));
     assert_eq!(t.meta.parent.as_deref(), Some("R-001"));
 
     w.human("T-001", HumanAction::ApproveMerge);

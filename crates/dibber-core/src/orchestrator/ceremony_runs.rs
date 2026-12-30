@@ -97,6 +97,7 @@ impl Orchestrator {
                 .join("ceremonies")
                 .join(format!("{}-{name}.jsonl", Utc::now().format("%Y%m%d-%H%M%S"))),
             images: None,
+            first_look: None,
         };
         let role = job.spec.role;
         let run = self.track(&key, role, cancel);

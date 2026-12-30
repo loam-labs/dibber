@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets::ledger::{AssetSet, TRY_AGAIN, USE_BEST, USE_PLACEHOLDERS};
 use crate::escalation::{Answer, Choice, Escalation, Question};
+use crate::research::Fact;
 use crate::shots::{Shot, ShotRequest};
 use crate::tdd::Proof;
 use crate::ticket::{Kind, Lead, LeadKind, LeadStatus, PriorityClass, Size, Status, Ticket, sections};
@@ -96,9 +97,14 @@ impl Default for Rules {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Outcome {
     /// Refiner: needs answers before it can write the spec.
-    AskUser { questions: Vec<Question> },
+    AskUser {
+        questions: Vec<Question>,
+        /// What it looked up this run, for the runs that follow.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        research: Vec<Fact>,
+    },
     /// Refiner: spec + fan-out ready for the human's approval.
-    ProposeSpec(SpecProposal),
+    ProposeSpec(Box<SpecProposal>),
     /// Coder: work committed in the worktree.
     SubmitForReview {
         work_log: String,
@@ -239,6 +245,9 @@ pub struct SpecProposal {
     /// Calls the refiner made instead of asking you (see `assumptions.rs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumptions: Vec<crate::assumptions::Assumed>,
+    /// What the refiner looked up this run, for the tickets this becomes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub research: Vec<Fact>,
     /// The images it needs, planned right after (`assets/plan.rs`); filled in
     /// by Dibber, not the refiner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -702,6 +711,11 @@ pub fn continue_after_budget(t: &mut Ticket, handoff: &str) -> Result<()> {
 // Agents -> tickets
 // ---------------------------------------------------------------------------
 
+/// Keep what the refiner looked up. The date is the one agents are told is today.
+fn record_research(t: &mut Ticket, facts: &[Fact]) {
+    crate::research::record(t, facts, &chrono::Local::now().format("%Y-%m-%d").to_string());
+}
+
 /// Apply an agent's outcome to a ticket and say what the orchestrator must do next.
 pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<Effect> {
     use Status::*;
@@ -732,12 +746,14 @@ pub fn apply_outcome(t: &mut Ticket, outcome: Outcome, rules: &Rules) -> Result<
             escalate(t, back, e)?;
         }
 
-        (Refining, Outcome::AskUser { questions }) => {
+        (Refining, Outcome::AskUser { questions, research }) => {
+            record_research(t, &research);
             t.append_section(sections::CONVERSATION, &Question::ask_markdown(&questions));
             t.meta.questions = questions;
             move_to(t, AwaitingUser)?;
         }
         (Refining, Outcome::ProposeSpec(p)) => {
+            record_research(t, &p.research);
             t.set_section(sections::USER_STORY, &p.user_story);
             t.set_section(sections::ACCEPTANCE, &p.scenarios);
             t.set_section(sections::PROPOSED_TICKETS, render_proposal(&p)?);
@@ -1728,7 +1744,7 @@ mod tests {
             Question { question: "Theme?".into(), why: String::new(), options: vec!["Neon".into()] },
             Question::new("Anything to avoid?"),
         ];
-        apply_outcome(&mut r, Outcome::AskUser { questions: qs }, &rules).unwrap();
+        apply_outcome(&mut r, Outcome::AskUser { questions: qs, research: vec![] }, &rules).unwrap();
         assert_eq!(r.meta.questions.len(), 3);
         assert!(r.section(sections::CONVERSATION).unwrap().contains("Breakout (recommended) / Snake"));
 
@@ -1752,7 +1768,12 @@ mod tests {
         let rules = Rules::default();
         let mut r = Ticket::new("R-001", "login", Kind::Request, Status::Intake);
         start_claim(&mut r).unwrap();
-        apply_outcome(&mut r, Outcome::AskUser { questions: vec![Question::new("Which users?")] }, &rules).unwrap();
+        apply_outcome(
+            &mut r,
+            Outcome::AskUser { questions: vec![Question::new("Which users?")], research: vec![] },
+            &rules,
+        )
+        .unwrap();
         assert_eq!(r.meta.status, Status::AwaitingUser);
         apply_human(&mut r, HumanAction::Answer { text: "Admins".into() }, &Rules::default()).unwrap();
         assert_eq!(r.meta.status, Status::Intake);
@@ -1780,9 +1801,10 @@ mod tests {
             scenarios: "GIVEN".into(),
             tickets: vec![draft.clone()],
             assumptions: vec![],
+            research: vec![],
             images: None,
         };
-        apply_outcome(&mut r, Outcome::ProposeSpec(spec), &rules).unwrap();
+        apply_outcome(&mut r, Outcome::ProposeSpec(Box::new(spec)), &rules).unwrap();
         assert_eq!(r.meta.status, Status::SpecReview);
 
         // The proposal survives a save/load round trip of the ticket file.
@@ -1937,9 +1959,10 @@ mod tests {
             scenarios: "Scenario: already shipped".into(),
             tickets: vec![],
             assumptions: vec![],
+            research: vec![],
             images: None,
         };
-        apply_outcome(&mut r, Outcome::ProposeSpec(spec), &rules).unwrap();
+        apply_outcome(&mut r, Outcome::ProposeSpec(Box::new(spec)), &rules).unwrap();
         assert!(r.section(sections::PROPOSED_TICKETS).unwrap().contains("nothing is left to build"));
         let fx = apply_human(&mut r, HumanAction::ApproveSpec, &rules).unwrap();
         assert_eq!((r.meta.status, fx), (Status::Done, Effect::None));

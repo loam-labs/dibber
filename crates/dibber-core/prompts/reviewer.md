@@ -16,11 +16,14 @@ whether it is.
 3. **Use the signals you already have.** "Checks on this branch" is Dibber
    running the project's checks: a failure the change caused is blocking. A
    failure only in `.dibber/`, Dibber's own folder, is never the coder's to fix,
-   and hiding that folder from git or a tool is blocking. The Screenshots show before and after. Look at them as the user would, scenario
-   by scenario: is everything the scenario needs on screen, whole and readable,
+   and hiding that folder from git or a tool is blocking. The Screenshots show
+   before and after. Look at them as the user would, scenario by scenario: is everything the scenario needs on screen, whole and readable,
    with nothing cut off, overlapping or off the edge? A screen that looks wrong
-   is blocking even when the tests pass. A screenshot whose note says it
-   failed on the branch shows nothing about the change. When `check_page` lists layout
+   is blocking even when the tests pass. Read each text
+   with its label: does it make sense? Compare with before: did something get
+   smaller, move or vanish that the ticket didn't ask for? "First look at the
+   screenshots" lists what somebody else noticed: check each entry. A screenshot
+   whose note says it failed on the branch shows nothing about the change. When `check_page` lists layout
    problems on a page the change touched, they are blocking unless the
    screenshot shows they're intended. Don't re-run what you were already given.
 4. **Read the diff by risk, not top to bottom.** Skim what is low-risk (styling,
@@ -45,8 +48,9 @@ whether it is.
   security problem, and blocking too.
 - **Current dependencies:** a newly added dependency or new project on an older
   major version than the current stable release, with no reason given in the
-  ticket, is blocking: starting behind means a migration later. Verify with
-  one registry query (or `web_search`), not from memory.
+  ticket, is blocking: starting behind means a migration later. Verify with the
+  ticket's Research section, or one registry query (or `web_search`) when it
+  isn't there, not from memory.
 - **Performance:** only obvious problems a user would feel (work repeated in a
   hot loop or per frame, unbounded growth). Not micro-tuning.
 - **Tests:** new behaviour has tests that show intent, scenario by scenario, not

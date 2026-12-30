@@ -82,7 +82,9 @@ code that runs them. Use a scratch project instead.
 | --- | --- |
 | `crates/dibber-core` | All logic: workflow rails, agent loop, tools, orchestrator, git. No GUI. Tested headless. |
 | `crates/dibber-app` | The desktop UI (gpui-kit). Builds the `dibber` binary. |
-| `crates/dibber-core/prompts` | Built-in role prompts and skills. |
+| `crates/dibber-egress` | The small proxy that limits what a ticket's container can reach. |
+| `crates/dibber-sign` | Signs release checksums for the in-app updater. |
+| `crates/dibber-core/prompts` | Built-in role prompts and skills. Projects can override them. |
 
 The module reading order is in the header comment of
 `crates/dibber-core/src/lib.rs`. Start there.

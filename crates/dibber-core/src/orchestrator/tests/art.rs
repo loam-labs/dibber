@@ -59,6 +59,7 @@ fn seeing(name: &str, model: S, maker: Arc<Painter>, before: impl FnOnce(&Path))
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     (w, model)
@@ -342,6 +343,7 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
         ),
         S::call("approve", json!({ "notes": "ok", "summary": "ok" })),
         verdict(1, "accept", ""), // the gem
+        belongs(),                // beside the crow, which stands until its correction is merged
         verdict(3, "accept", ""), // the crow: the first one was better after all
     ];
     let p = Painter::good();
@@ -380,5 +382,81 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
     let report = crate::retro::report(&w.repo, &tickets, None, Utc::now());
     assert!(report.contains("## Images") && report.contains("made 3 images"), "{report}");
     assert!(report.contains("`crow.png` was looked at 3 times: Lost on the dark sky"), "{report}");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_correction_that_was_turned_down_is_not_asked_for_again() {
+    let back = || {
+        S::call(
+            "send_back_asset",
+            json!({ "path": "crow.png", "problem": "It looks dried out", "change": "Make it green" }),
+        )
+    };
+    let script = vec![
+        S::call("submit_for_review", json!({ "work_log": "nothing to change" })),
+        back(),
+        S::call("approve", json!({ "notes": "ok", "summary": "ok" })),
+        // T-003, after the correction was dismissed
+        S::call("submit_for_review", json!({ "work_log": "nothing to change" })),
+        back(),
+        S::call("approve", json!({ "notes": "ok", "summary": "ok" })),
+    ];
+    let (mut w, model) = world("art-turned-down", script, Painter::good(), |r| {
+        asset_ticket(r, &["crow.png", "sky.png"], Status::Done);
+        let mut b = Board::load(r).unwrap();
+        let mut art = b.get("T-001").unwrap().clone();
+        art.meta.parent = Some("R-001".into());
+        for a in &mut art.meta.assets.as_mut().unwrap().items {
+            (a.state, a.best) = (State::Accepted, Some("0-r1-0".into()));
+        }
+        b.save(art).unwrap();
+        for after in ["T-001", "T-002"] {
+            let mut t = b.create(Kind::Task, "Code", Status::Todo).unwrap();
+            t.meta.parent = Some("R-001".into());
+            t.meta.depends_on = vec![after.into()];
+            b.save(t).unwrap();
+        }
+        let folder = r.join(DIBBER_DIR).join("assets/T-001");
+        std::fs::create_dir_all(&folder).unwrap();
+        for ext in ["png", "raw"] {
+            std::fs::write(folder.join(format!("0-r1-0.{ext}")), picture::placeholder("a.png", 8, 8, true).unwrap())
+                .unwrap();
+        }
+    });
+    w.wait("T-002", Status::MergeReview);
+    let correction = w.wait("T-004", Status::Todo);
+    assert_eq!(set(&correction).items[0].path, "crow.png");
+    w.human("T-004", HumanAction::Dismiss { reason: "I like it".into() });
+    w.wait("T-004", Status::Dismissed);
+    w.human("T-002", HumanAction::ApproveMerge);
+    w.wait("T-003", Status::MergeReview);
+    assert!(!w.board.contains_key("T-005"), "no second ticket for the same complaint");
+    let seen = format!("{:?}", model.seen.lock().unwrap());
+    assert!(seen.contains("turned down T-004"), "the reviewer is told why");
+    assert!(!seen.contains("Images still to come"), "a finished image is never called a placeholder");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn the_reviewer_gets_a_first_look_at_the_screenshots() {
+    let late =
+        json!({ "defects": [{ "where": "The card", "sees": "Last watered 7 days late", "should": "7 days ago" }] });
+    let script = vec![S::call("list_defects", late), S::call("approve", json!({ "notes": "ok", "summary": "ok" }))];
+    let (mut w, model) = world("first-look", script, Painter::good(), |r| {
+        let mut b = Board::load(r).unwrap();
+        let mut t = b.create(Kind::Task, "The plant card", Status::Review).unwrap();
+        let shot =
+            crate::shots::Shot { name: "card".into(), after: Some(".dibber/card.png".into()), ..Default::default() };
+        std::fs::write(r.join(".dibber/card.png"), picture::placeholder("a.png", 8, 8, true).unwrap()).unwrap();
+        t.set_section(sections::SCREENSHOTS, crate::shots::section_markdown(0, &[shot]));
+        b.save(t).unwrap();
+    });
+    w.wait("T-001", Status::MergeReview);
+    let seen = model.seen.lock().unwrap();
+    let (look, review) = (format!("{:?}", seen[0]), format!("{:?}", seen[1]));
+    assert!(look.contains("The plant card") && look.contains("card (after)"), "{look:.600}");
+    assert!(review.contains("First look at the screenshots") && review.contains("Last watered 7 days late"));
+    drop(seen);
     w.handle.send(Command::Shutdown);
 }

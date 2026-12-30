@@ -1,176 +1,130 @@
 # Dibber
 
-**You decide what gets planted. AI agents do the digging.**
-
 [![CI](https://github.com/loam-labs/dibber/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/loam-labs/dibber/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/loam-labs/dibber?include_prereleases&sort=semver)](https://github.com/loam-labs/dibber/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The Dibber board for a sample recipe site, with two agents at work, two epics in flight and three decisions waiting on you](docs/images/board.png)
+![The Dibber board for a sample houseplant app, with an agent at work on one ticket, a spec and a merge waiting for approval, and seven tickets done](docs/images/board.png)
 
-Drop an idea onto the board. Dibber's agents split it into small tickets, write
-the code, run the tests, review each other's diffs and merge the work. They
-only stop to ask you when a product or architecture call comes up.
+Dibber is a desktop kanban board where AI agents do the tickets. You write what
+you want in plain words. Agents turn it into a spec and small tickets, write the
+code, run your checks, review each other's diffs and merge.
 
-Dibber is a desktop app that talks to any OpenAI-compatible API, local or
-hosted.
+You're the product manager. You approve the spec and the merge, and answer when
+an agent hits a decision it shouldn't make alone.
 
-> **Status: early.** Dibber isn't production-ready. Expect rough edges and
-> breaking changes. [docs/ROADMAP.md](docs/ROADMAP.md) says where it's going.
->
-> Dibber's agents run shell commands on your machine. Read
-> [SECURITY.md](SECURITY.md) before you point it at a project.
+It runs on your machine, on your repos, with the model you choose. That can be a
+local one. There's no Dibber account and no telemetry.
 
----
+> **Dibber is early.** Expect rough edges and breaking changes. Its agents run
+> shell commands on your computer, so read [SECURITY.md](SECURITY.md) before you
+> point it at anything you care about.
 
-## Quickstart
+## Try it
 
-**Download:** get Dibber for Windows, macOS or Linux from the
-[Releases page](https://github.com/loam-labs/dibber/releases). Builds are
-not code-signed, so macOS and Windows warn you the first time you start it. See
-[how to get past that](docs/GETTING_STARTED.md#3-install-or-build-dibber).
+You need git and a model that can call tools, served by
+[Ollama](https://ollama.com), LM Studio, llama.cpp or any other
+OpenAI-compatible API. The model matters more than anything else here: a small
+one is fine for a first look, and a strong coding model does much better.
 
-Dibber tells you when an update is out and installs it when you click. To get
-release candidates, turn on **Include pre-releases** in Settings > Updates.
+1. Download Dibber for Windows, macOS or Linux from
+   [Releases](https://github.com/loam-labs/dibber/releases). The builds aren't
+   code-signed yet, so Windows and macOS will
+   [warn you the first time](docs/GETTING_STARTED.md#3-install-or-build-dibber).
+2. Start it and click **+** next to **Projects**. Open a repo you have, or
+   create an empty one.
+3. Pick a model from the ones Dibber finds on your machine. Hosted models go in
+   Settings.
+4. Click **New request**, say what you want and submit it.
 
-**Or build it:** you need [Rust](https://rustup.rs), git, and a model server
-such as [Ollama](https://ollama.com), LM Studio or llama.cpp running on this
-machine. Dibber finds it and asks you to pick a model on first launch.
+To build it yourself, install [Rust](https://rustup.rs) and run:
 
 ```sh
-# 1. A model that can call tools (see the Ollama library's "tools" tag)
-ollama pull <model>
-
-# 2. Build and run Dibber
 git clone https://github.com/loam-labs/dibber
 cd dibber
 cargo run --release -p dibber-app
 ```
 
-3. Click **+** next to **Projects** in the sidebar. Open a folder you have, or
-   name a new one and click **Create**.
-4. Wait for the setup card in your Inbox. It proposes the checks, how to run
-   the app and an `AGENTS.md`. Look it over and click **Apply this setup**. You
-   can also set `checks` yourself in `.dibber/project.toml`, for example
-   `checks = ["npm test"]`.
-5. Type a request under **New request** and click **Submit**. Watch it move
-   across the board.
+[Getting started](docs/GETTING_STARTED.md) covers the rest, including how
+Dibber works out your project's checks.
 
-[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) walks through the rest,
-including hosted models and GitHub PRs. See also [docs/FAQ.md](docs/FAQ.md) and
-[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
-
-## Why this exists
-
-I wanted to skip the heavy agent frameworks, write a small orchestrator from
-scratch, and see how far today's local models get on real codebases without
-someone holding their hand.
-
-The weekend experiment turned into a working app, so here it is. Read the code,
-run it against your own models, take ideas, or open an issue to tell me what
-broke.
-
-## Why Dibber
-
-Coding agents are good at one task in one chat. Real work is a stream of
-requests across several projects, and the hard part is keeping track: what's in
-progress, what broke, what's waiting on you, and when it will ship.
-
-Dibber runs every request through the same steps: refine, spec, code, review,
-merge. One Inbox lists everything waiting on you across all your projects, most
-urgent first.
-
-Agents run your project's checks before and after every change, and can't hand
-over work that breaks a check that used to pass. Tickets are Markdown files in
-`<repo>/.dibber/`, committed to your repo. Each agent works in its own git
-worktree, so your checkout stays untouched. The agent loop is plain sequential
-Rust you can read in one sitting.
-
-## How it works
+## What happens to a request
 
 ```mermaid
 flowchart LR
-    you(["You"])
-    refiner["Refiner"]
-    coder["Coder"]
-    reviewer["Reviewer"]
+    you(["You ask"])
+    refiner["Refiner writes a spec"]
+    coder["Coder builds a ticket"]
+    reviewer["Reviewer reads the diff"]
     land["Merge"]
-    accept(["You accept"])
-    needs(["Needs human"])
+    accept(["You try it"])
 
     you --> refiner
-    refiner -->|"spec approved"| coder
-    coder -->|"checks pass, new tests proven"| reviewer
+    refiner -->|"you approve"| coder
+    coder -->|"checks pass"| reviewer
     reviewer -->|"changes requested"| coder
-    reviewer -->|"merge approved"| land
+    reviewer -->|"you approve"| land
     land --> accept
-    refiner & coder & reviewer -.-> needs
 
     classDef human fill:#fff3d6,stroke:#c28a00,color:#1f1f1f
     classDef agent fill:#e3efff,stroke:#3b78c4,color:#1f1f1f
-    class you,accept,needs human
+    class you,accept human
     class refiner,coder,reviewer agent
 ```
 
-You approve two things: the spec and the merge. The autonomy dial can approve
-small, safe ones for you. Everything else waits in your Inbox.
+You choose how much of this waits for you. Dibber can approve small, safe
+changes by itself and stop for the risky ones, such as migrations, auth or new
+dependencies.
 
-When an agent hits a call it can't make, such as unclear intent or something
-irreversible, it moves the ticket to **Needs human**. You get a summary, the
-decision, and up to four options with the recommended one first. Click one, or
-chat with the agent.
+When an agent gets stuck, the ticket lands in your Inbox with a short summary
+and a few options to pick from. There's one Inbox for all your projects.
 
-## Features
+Here Dibber has drawn a few plants in different styles and wants to know which
+one to use for the rest:
 
-- **Any OpenAI-compatible server.** Ollama, LM Studio, llama.cpp, vLLM,
-  OpenRouter, OpenAI and others. Pick a model per role, and a stronger one for
-  tickets that keep bouncing in review.
-- **Any folder.** Dibber sets up git if needed, then proposes the project's
-  checks, how to run it and an `AGENTS.md` on one card.
-- **Autonomy dial.** Spec and merge approval can be `always`, `risky` or
-  `never`. Risky means big tickets, bug or security fixes, dependency changes,
-  migrations, auth or CI, many review rounds, or missing tests.
-- **Proof the tests work.** The new tests have to fail on the old code and pass
-  on the new code. Before and after screenshots show what changed on screen.
-- **Inbox and forecasts.** OS notifications, a digest of what happened since you
-  last looked, and Monte Carlo forecasts built from your own history.
-- **Parallel agents.** Up to 4 at once. Each merge is checked again, so two
-  clean changes can't break each other.
-- **Browser checks.** Agents open your app in headless Chrome or Edge, click
-  through it, read console errors and take screenshots for the ticket and PR.
-- **Images.** Pick a local image model and Dibber makes the pictures a request
-  needs. It swaps the models on your graphics card once per batch, then looks at
-  every image and corrects what is wrong.
-- **GitHub PRs.** With a GitHub remote and `gh` signed in, merges become PRs.
-  Dibber watches them and sends conflicts back to the coder.
-- **Dev containers.** If your repo has one and Docker is running, each ticket's
-  commands run inside it.
-- **Ceremonies.** Scheduled agents, off by default. A *dreamer* proposes new
-  work and a *retro* proposes process changes.
-- **Your files.** Agents follow your repo's `AGENTS.md` and the Agent Skills in
-  `.agents/skills/`. Role prompts, ceremonies and settings are Markdown and TOML
-  files in `.dibber/`. Agents can search the web without an API key.
-- **Ask and review.** Press Ctrl+J to ask about a project. Read a ticket's diff
-  like a PR and comment on lines before you merge.
+![A ticket open beside the board, showing sample plant pictures and asking which look all images should have](docs/images/pick-a-look.png)
 
-## Repository layout
+When a ticket is ready to merge, you can read the diff, comment on lines, send
+it back or approve it:
 
-| Path | What's there |
-| --- | --- |
-| `crates/dibber-core` | All the logic: workflow rails, agent loop, tools, orchestrator, git. No GUI, tested headless. Reading order in `src/lib.rs`. |
-| `crates/dibber-app` | The desktop UI, built on gpui-kit. Builds the `dibber` binary. |
-| `crates/dibber-egress` | The small proxy that limits what a ticket's container can reach. |
-| `crates/dibber-sign` | Signs release checksums for the in-app updater. |
-| `crates/dibber-core/prompts` | Built-in role prompts and skills. Projects can override them. |
-| `docs/ROADMAP.md` | Vision, principles and direction. |
+![The review screen for a ticket, with the changed files on the left, the diff on the right and buttons to approve and merge, request changes or comment](docs/images/review.png)
 
-## Contributing
+And this is the app those tickets built. It's a small sample project made on one
+computer, with Qwen 4 writing the code and a local image model drawing the plants:
 
-Issues and PRs are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the build
-steps and the checks to run before you send a change.
+![The finished sample app, a painted window with six potted plants on the sill and a list of the ones that need water](docs/images/finished-app.jpg)
 
-Try UI changes with `DIBBER_HOME` pointing at a scratch folder, so your real
-`~/.dibber` is left alone. Don't point Dibber at its own repo.
+## Why not just use a coding agent?
+
+Use one. They're great at one task in one chat. Dibber is for when you have
+twenty tasks across three projects and have lost track of what's done, what
+broke and what's waiting on you.
+
+- **Passing tests have to mean something.** Your checks run before and after
+  every change. New tests must fail on the old code and pass on the new code.
+- **Someone else reviews it.** A separate agent reads each diff like a pull
+  request and sends it back when something is off. You can comment on lines too.
+- **Agents look at the app.** They open it in a headless browser, click through
+  it, read the console and attach before and after screenshots.
+- **Your checkout is left alone.** Every ticket gets its own git worktree.
+  Finished work merges locally or goes up as a GitHub pull request.
+- **It can make the artwork.** Point it at an image model and it draws the
+  pictures a request needs, in a style you pick.
+- **It's all plain files.** Tickets are Markdown in your repo. Agents follow
+  your `AGENTS.md` and the skills in `.agents/skills/`.
+
+## Good to know before you start
+
+- Commands run directly on your machine unless the repo has a dev container and
+  Docker is running.
+- Agents take their time, especially on a local model. Hand over a request and
+  come back to it.
+- Dibber commits its ticket files to your repo, under `.dibber/`.
+- Anthropic models work through a gateway such as OpenRouter for now.
+
+More answers are in the [FAQ](docs/FAQ.md) and
+[Troubleshooting](docs/TROUBLESHOOTING.md). The [roadmap](docs/ROADMAP.md) says
+where this is going.
 
 ## License
 

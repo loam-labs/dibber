@@ -19,6 +19,8 @@ pub mod sections {
     pub const ACCEPTANCE: &str = "Acceptance (BDD)";
     /// Heading of the context and pointers section.
     pub const CONTEXT: &str = "Context / Pointers";
+    /// Facts the refiner looked up, with source and date (see `research.rs`).
+    pub const RESEARCH: &str = "Research";
     /// A skill proposal's text, indented (the file in `skills/proposed/` is what gets applied).
     pub const SKILL_DRAFT: &str = "Skill draft";
     /// An onboarding proposal: what was checked and what will be written (see `onboarding.rs`).
@@ -58,6 +60,7 @@ pub mod sections {
         GOAL,
         ACCEPTANCE,
         CONTEXT,
+        RESEARCH,
         SKILL_DRAFT,
         SETUP,
         AGENTS_DRAFT,

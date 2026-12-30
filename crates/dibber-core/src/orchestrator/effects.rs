@@ -46,15 +46,12 @@ impl Orchestrator {
                     self.merge(ticket);
                 }
             }
-            // Applied before the ticket was saved; the settings changed, so look again.
             // Filed before the request was saved.
             Effect::FollowUp(_) => {}
             // Applied before the card was saved.
             Effect::ApplyTrust(_) => {}
-            Effect::ApplySetup => {
-                self.check_setup();
-                self.emit_app(self.app_state.clone());
-            }
+            // Applied before the ticket was saved; the settings changed, so look again.
+            Effect::ApplySetup => self.check_setup(),
             Effect::StartChat => {
                 // The status didn't change, so save() didn't commit the message.
                 self.note_board(&format!("dibber: {ticket} chat"));
@@ -98,6 +95,7 @@ impl Orchestrator {
         let parent_title = self.board.get(parent_id).map(|p| p.meta.title.clone()).unwrap_or_default();
         let parent_priority = self.board.get(parent_id).and_then(|p| p.meta.priority.clone());
         let parent_goal = self.board.get(parent_id).and_then(|p| p.meta.goal.clone());
+        let research = self.board.get(parent_id).and_then(|p| p.section(sections::RESEARCH)).map(str::to_string);
         let mut ids: Vec<String> = vec![];
         // A walking skeleton that hasn't merged, from an earlier request or this one: the
         // other tasks wait for it, also when the refiner forgot to say so.
@@ -126,6 +124,10 @@ impl Orchestrator {
             t.set_section(sections::GOAL, d.goal);
             t.set_section(sections::ACCEPTANCE, d.bdd);
             t.set_section(sections::CONTEXT, format!("{}\n\nPart of {parent_id}: {parent_title}", d.pointers.trim()));
+            // What the refiner looked up, so the coder and reviewer don't look it up again.
+            if let Some(r) = &research {
+                t.set_section(sections::RESEARCH, r);
+            }
             self.save(t, None, "dibber", None)?;
             ids.push(id);
         }

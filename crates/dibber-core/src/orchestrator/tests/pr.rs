@@ -96,6 +96,7 @@ pub(super) fn pr_world_with(
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     w.wait("T-001", Status::MergeReview);

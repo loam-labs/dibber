@@ -175,15 +175,20 @@ pub fn first_look(
     known: &[Defect],
     ask: &mut AskModel,
 ) -> Result<Vec<Defect>, Box<Outcome>> {
-    #[derive(serde::Deserialize)]
-    struct Seen {
-        #[serde(default)]
-        defects: Vec<Defect>,
-    }
     let known: String = known.iter().map(|d| format!("- {}: {}\n", d.place, d.sees)).collect();
     let mut text = format!("What was asked for: {request}\n\n{} screenshots, in order.", shots.len());
     if !known.is_empty() {
         text.push_str(&format!("\n\nKnown already:\n{known}"));
+    }
+    look(shots, prompt, text, ask)
+}
+
+/// One question about screenshots, answered with a list of defects.
+pub fn look(shots: Vec<Vec<u8>>, prompt: &str, text: String, ask: &mut AskModel) -> Result<Vec<Defect>, Box<Outcome>> {
+    #[derive(serde::Deserialize)]
+    struct Seen {
+        #[serde(default)]
+        defects: Vec<Defect>,
     }
     let tool = ToolSpec {
         name: "list_defects".into(),

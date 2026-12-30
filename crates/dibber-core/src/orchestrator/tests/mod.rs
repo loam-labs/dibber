@@ -28,6 +28,7 @@ struct World {
     board: HashMap<String, Ticket>,
     log: Arc<Mutex<Vec<String>>>,
     ceremonies: Vec<CeremonyInfo>,
+    runnable: bool,
     /// The last `MergesWait` banner.
     merges_wait: Option<String>,
 }
@@ -87,7 +88,16 @@ impl World {
             assets: None,
         };
         let (handle, events, _) = spawn(cfg).unwrap();
-        Self { repo, handle, events, board: HashMap::new(), log: Arc::default(), ceremonies: vec![], merges_wait: None }
+        Self {
+            repo,
+            handle,
+            events,
+            board: HashMap::new(),
+            log: Arc::default(),
+            ceremonies: vec![],
+            runnable: false,
+            merges_wait: None,
+        }
     }
 
     /// Pump events until `id` reaches `status` (or panic after a timeout).
@@ -124,6 +134,7 @@ impl World {
                     self.board.insert(t.id().to_string(), *t);
                 }
                 Ok(Event::Ceremonies(c)) => self.ceremonies = c,
+                Ok(Event::App(a)) => self.runnable = a.runnable,
                 Ok(Event::MergesWait(w)) => self.merges_wait = w,
                 Ok(Event::Error(e)) => panic!("orchestrator error: {e}"),
                 Ok(_) => {}

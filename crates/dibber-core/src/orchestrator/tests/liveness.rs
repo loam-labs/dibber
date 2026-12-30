@@ -39,6 +39,7 @@ fn stop_now_requeues_and_stays_paused_across_restart() {
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     w.handle.send(Command::NewRequest { title: "x".into(), text: "y".into() });
@@ -61,6 +62,7 @@ fn stop_now_requeues_and_stays_paused_across_restart() {
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     w.wait("R-001", Status::Refining); // resumes where it left off
@@ -108,6 +110,7 @@ fn stalled_run_is_stopped_and_handed_to_the_human() {
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     w.handle.send(Command::NewRequest { title: "x".into(), text: "y".into() });
