@@ -351,7 +351,9 @@ impl Orchestrator {
                 "{id}: {}\n\nAssisted-by: Dibber",
                 self.board.get(id).map(|t| t.meta.title.as_str()).unwrap_or("")
             );
-            if let Err(e) = git::commit_work(&self.worktree_path(id), &msg) {
+            let trunk_fix = self.board.get(id).is_some_and(|t| t.meta.trunk_fix);
+            let commit = if trunk_fix { git::commit_trunk_fix } else { git::commit_work };
+            if let Err(e) = commit(&self.worktree_path(id), &msg) {
                 outcome = Outcome::Failed { error: format!("committing the work failed: {e:#}") };
             }
         }

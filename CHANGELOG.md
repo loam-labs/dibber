@@ -133,6 +133,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- A ticket that repairs the base branch can now commit a lockfile that only
+  changed its indentation. Dibber undid that change every time, so the ticket
+  failed each review while all other merges waited for it.
 - Before and after screenshots are taken when the coder submits. A page
   that fails on the ticket's branch sends the work back once, and a fix
   round takes the screenshots again, so an old error page no longer

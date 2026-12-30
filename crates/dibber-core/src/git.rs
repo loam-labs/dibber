@@ -280,6 +280,17 @@ pub fn commit_all(dir: &Path, message: &str) -> Result<bool> {
 /// conflict open for the coder to edit) is finished here with its own message:
 /// the coder never needs git, which a container with only the files lacks.
 pub fn commit_work(dir: &Path, message: &str) -> Result<bool> {
+    commit_branch(dir, message, false)
+}
+
+/// The same for the ticket that repairs the base branch. A lockfile that every
+/// install re-indents is one of the things it repairs, so there the new
+/// whitespace is the fix and stays.
+pub fn commit_trunk_fix(dir: &Path, message: &str) -> Result<bool> {
+    commit_branch(dir, message, true)
+}
+
+fn commit_branch(dir: &Path, message: &str, keep_lockfiles: bool) -> Result<bool> {
     git(dir, &["add", "-A", "--", ".", &format!(":(exclude){DIBBER_DIR}")])?;
     // Not `restore --staged`: during a merge the index holds the base's changes.
     let _ = git_raw(dir, &["checkout", "-q", "--", DIBBER_DIR]);
@@ -287,7 +298,9 @@ pub fn commit_work(dir: &Path, message: &str) -> Result<bool> {
         git(dir, &["commit", "-q", "--no-edit"])?;
         return Ok(true);
     }
-    restore_reformatted_lockfiles(dir);
+    if !keep_lockfiles {
+        restore_reformatted_lockfiles(dir);
+    }
     let (clean, _, _) = git_raw(dir, &["diff", "--cached", "--quiet"])?;
     if clean {
         return Ok(false);
@@ -1164,6 +1177,11 @@ mod tests {
         let changed = git(&wt, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
         assert_eq!(changed.lines().collect::<Vec<_>>(), vec!["Cargo.lock", "app.js"]);
         assert_eq!(std::fs::read_to_string(wt.join("package-lock.json")).unwrap(), "{\n  \"a\": 1\n}\n");
+        // Repairing the base is different: three rounds of review failed because
+        // the re-indented lockfile, all there was to fix, never got committed.
+        std::fs::write(wt.join("package-lock.json"), "{\n\t\"a\": 1\n}\n").unwrap();
+        assert!(commit_trunk_fix(&wt, "T-1: lockfile").unwrap());
+        assert_eq!(git(&wt, &["show", "HEAD:package-lock.json"]).unwrap().trim(), "{\n\t\"a\": 1\n}");
         assert!(is_lockfile("web/pnpm-lock.yaml") && is_lockfile("go.sum") && !is_lockfile("src/lock.rs"));
         let _ = remove_worktree(&repo, &wt, "dibber/T-1");
         let _ = std::fs::remove_dir_all(&repo);
