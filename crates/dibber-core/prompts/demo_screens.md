@@ -23,6 +23,8 @@ Rules:
 - An animation caught in the middle, something moving in or out at the edge, two
   things that pass each other, a tooltip, or a button that is grey because it
   can't be used now is not a defect.
+- Whoever took them may have set a number or a state by script to get further. An
+  unlikely amount is not a defect, but one that doesn't fit on the screen is.
 - One entry for one cause, the most noticeable first, at most 9. An empty list is
   a good answer when it looks finished.
 - `where` names the part of the screen and when it shows. `sees` says what is

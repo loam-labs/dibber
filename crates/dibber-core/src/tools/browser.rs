@@ -34,6 +34,7 @@ impl Tool for CheckPage {
         json!({"type":"object","properties":{
             "target":{"type":"string","description":"A path on the app ('/', '/settings'), a project file ('docs/index.html') or a full URL. Without an app server, Dibber serves the project's files over http itself (ES modules and fetch work), and '/' is its index.html. Loads it fresh. Omit to stay on the current page as it is now (or open '/' if nothing is open yet)."},
             "steps":steps_schema("Done in order after opening."),
+            "js":{"type":"string","description":"JavaScript to run in the page after the steps; the reply says what it returns. Short for a last step with action js."},
             "viewport":{"type":"string","enum":["desktop","tablet","mobile"],"description":"Screen size to look at (desktop 1280x800, tablet 820x1180, mobile 390x844). Stays set for later calls. Default: desktop."},
             "screenshot":{"type":"string","description":"Name for a screenshot of the result, e.g. 'settings-saved'. Omit for text only."},
             "full_page":{"type":"boolean","description":"Screenshot the whole page top to bottom instead of only what fits on screen."}
@@ -46,7 +47,7 @@ impl Tool for CheckPage {
     }
     fn run(&self, args: Value, ctx: &ToolCtx) -> Result<ToolResult> {
         let target = args.get("target").and_then(Value::as_str);
-        let steps = parse_steps(args.get("steps"))?;
+        let steps = all_steps(&args)?;
         let shot = args.get("screenshot").and_then(Value::as_str).map(slug).filter(|s| !s.is_empty());
         let capture = match (&shot, args.get("full_page").and_then(Value::as_bool).unwrap_or(false)) {
             (None, _) => Capture::None,
@@ -121,6 +122,16 @@ pub fn steps_schema(description: &str) -> Value {
         },"required":["action"]}})
 }
 
+/// The steps, then the script a model gives next to them instead of as a step.
+/// It was ignored without a word once, and a demo spent 20 turns on scripts
+/// that never ran.
+fn all_steps(args: &Value) -> Result<Vec<Step>> {
+    let mut steps = parse_steps(args.get("steps"))?;
+    let script = ["js", "script"].iter().find_map(|k| args.get(k)?.as_str()).filter(|s| !s.trim().is_empty());
+    steps.extend(script.map(|s| Step::Js { script: s.to_string() }));
+    Ok(steps)
+}
+
 /// Parse the model's steps, saying which one is wrong and how to fix it.
 pub fn parse_steps(v: Option<&Value>) -> Result<Vec<Step>> {
     let Some(items) = v.filter(|v| !v.is_null()) else { return Ok(vec![]) };
@@ -192,6 +203,14 @@ mod tests {
         for f in ["action", "selector", "text", "key", "value", "ms", "x", "y", "to_x", "to_y", "script"] {
             assert!(props.get(f).is_some(), "{f} missing from schema");
         }
+    }
+
+    #[test]
+    fn a_script_beside_the_steps_runs_after_them() {
+        let steps = all_steps(&json!({"js":"1 + 1","steps":[{"action":"wait_ms","ms":10}]})).unwrap();
+        assert!(matches!(&steps[..], [Step::WaitMs { .. }, Step::Js { script }] if script == "1 + 1"), "{steps:?}");
+        assert_eq!(all_steps(&json!({"script":"document.title"})).unwrap().len(), 1);
+        assert!(all_steps(&json!({"target":"/"})).unwrap().is_empty());
     }
 
     #[test]
