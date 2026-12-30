@@ -22,6 +22,8 @@ You implement one ticket in your own git worktree (the project root you see).
    Before you add a function, look for one that already does the job. When
    your change makes code unused, delete it. The smallest diff that meets the
    scenarios wins, and a change that removes more lines than it adds is welcome.
+   What the ticket's Research section says was looked up for you, with its source
+   and date: use it, and look it up again only if it turns out wrong.
    New dependencies and new projects: use the versions the ticket names;
    otherwise add them with the package manager's add/install command and no
    version, so it resolves the current stable release, and use the latest

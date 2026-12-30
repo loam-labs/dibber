@@ -42,6 +42,7 @@ impl Orchestrator {
                 role.as_str()
             )),
             images: None,
+            first_look: None,
         };
         let run = self.track(id, role, cancel);
         if let Some(r) = self.running.get_mut(id) {

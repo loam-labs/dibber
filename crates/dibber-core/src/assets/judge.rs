@@ -330,6 +330,16 @@ pub fn compare(
     Ok(())
 }
 
+/// What can be wrong with a finished picture on a page. Colours, pose and
+/// style aren't on the list: they were judged when it was made, and a page
+/// that shows a wilted plant on purpose looked like a badly drawn one.
+const FAULTS: [(&str, &str); 4] = [
+    ("letters", "Letters or a stamp on it that nobody asked for"),
+    ("cut_off", "The drawing itself ends too early"),
+    ("background", "A leftover background around it"),
+    ("unreadable", "It can't be made out at the size it is shown"),
+];
+
 /// One generated image as a user sees it.
 #[derive(Deserialize)]
 struct Placed {
@@ -339,7 +349,9 @@ struct Placed {
     #[serde(default)]
     letters: String,
     #[serde(default)]
-    problem: String,
+    fault: String,
+    #[serde(default)]
+    seen_as: String,
     #[serde(default)]
     change: String,
 }
@@ -349,12 +361,13 @@ struct Placed {
 /// with a ticket on their mind looked straight past a stamped image. Returns
 /// path, problem and change for each image that should go back.
 pub fn in_place(
-    images: &[&Asset],
+    images: &[(&Asset, Vec<u8>)],
     shots: Vec<Vec<u8>>,
     prompt: &str,
     ask: &mut AskModel,
 ) -> Result<Vec<(String, String, String)>, Box<Outcome>> {
     let text = |description: &str| json!({ "type": "string", "description": description });
+    let faults: Vec<&str> = FAULTS.iter().map(|(name, _)| *name).chain(["none"]).collect();
     let tool = ToolSpec {
         name: "check_pictures".into(),
         description: "What each picture looks like where it is used.".into(),
@@ -363,32 +376,69 @@ pub fn in_place(
             "required": ["pictures"],
             "properties": { "pictures": { "type": "array", "items": {
                 "type": "object",
-                "required": ["path", "seen", "letters", "problem", "change"],
+                "required": ["path", "seen", "letters", "fault", "seen_as", "change"],
                 "properties": {
                     "path": text("The file, as listed"),
                     "seen": { "type": "boolean" },
                     "letters": text("Letters drawn on the picture itself, or none"),
-                    "problem": text("What a user would find wrong with it, or none"),
+                    "fault": { "type": "string", "enum": faults, "description": "The one that applies, or none" },
+                    "seen_as": text("The fault as a user sees it, or empty"),
                     "change": text("The one change that fixes it, or empty")
                 }
             } } }
         }),
     };
-    let list: String = images.iter().map(|a| format!("- `{}`: {}\n", a.path, a.prompt.trim())).collect();
+    let line = |(a, _): &(&Asset, Vec<u8>)| {
+        let of = a.based_on.as_ref().map(|b| format!(" It is `{}` in another state: {}", b.path, b.change.trim()));
+        format!("- `{}`: {}.{}\n", a.path, a.prompt.trim().trim_end_matches('.'), of.unwrap_or_default())
+    };
+    let list: String = images.iter().map(line).collect();
     let user = Msg::UserImages { text: format!("The pictures:\n{list}"), images: shots };
     let reply = ask(&[Msg::System(prompt.to_string()), user], &[tool])?;
     let args = reply.tool_calls.first().and_then(|c| serde_json::from_str::<serde_json::Value>(&c.arguments).ok());
     let placed: Vec<Placed> = args.and_then(|v| serde_json::from_value(v["pictures"].clone()).ok()).unwrap_or_default();
-    Ok(placed
-        .into_iter()
-        .filter(|p| p.seen && images.iter().any(|a| a.path == p.path))
-        .filter(|p| !is_none(&p.problem))
-        .map(|p| {
-            let letters = if is_none(&p.letters) { String::new() } else { format!(". Letters on it: {}", p.letters) };
-            let change = if is_none(&p.change) { p.problem.clone() } else { p.change };
-            (p.path, format!("{}{letters}", p.problem.trim().trim_end_matches('.')), change)
-        })
-        .collect())
+    let found = placed.into_iter().filter(|p| p.seen && images.iter().any(|(a, _)| a.path == p.path));
+    let mut back: Vec<(String, String, String)> = vec![];
+    for p in found {
+        let Some((name, fault)) = FAULTS.iter().find(|(name, _)| *name == p.fault) else { continue };
+        let seen_as = if is_none(&p.seen_as) { fault.to_string() } else { p.seen_as };
+        let letters = if is_none(&p.letters) { String::new() } else { format!(". Letters on it: {}", p.letters) };
+        let problem = format!("{}{letters}", seen_as.trim().trim_end_matches('.'));
+        // Only the page shows whether it is too small. The rest is on the file or it isn't there.
+        let path = if *name == "unreadable" { Some(p.path) } else { which_file(images, &problem, ask)? };
+        let Some(path) = path.filter(|path| !back.iter().any(|(b, ..)| b == path)) else { continue };
+        let change = if is_none(&p.change) { seen_as } else { p.change };
+        back.push((path, problem, change));
+    }
+    Ok(back)
+}
+
+/// Which picture has the fault that somebody saw on a page. None = no file
+/// has it: the page's own title was taken for letters on the background.
+fn which_file(images: &[(&Asset, Vec<u8>)], problem: &str, ask: &mut AskModel) -> Result<Option<String>, Box<Outcome>> {
+    let files: Vec<Vec<u8>> = images.iter().map(|(_, file)| file.clone()).collect();
+    let Ok(sheet) = picture::sheet(&files) else { return Ok(None) };
+    let tool = ToolSpec {
+        name: "find_fault".into(),
+        description: "Which picture has the fault.".into(),
+        parameters: json!({
+            "type": "object",
+            "required": ["shows", "number"],
+            "properties": {
+                "shows": { "type": "string", "description": "What you see on that picture that is this fault, or none" },
+                "number": { "type": "integer", "description": "The number of the picture that has it, or 0 when none has" }
+            }
+        }),
+    };
+    let text = format!(
+        "These are the picture files of an app, numbered. The number and the grey around each belong to this sheet. \
+         On a screenshot of the app somebody noticed this: {problem}. It may have been the app's own text or layout \
+         instead of a picture. Which picture has it, if any?"
+    );
+    let reply = ask(&[Msg::UserImages { text, images: vec![sheet] }], &[tool])?;
+    let args = reply.tool_calls.first().and_then(|c| serde_json::from_str::<serde_json::Value>(&c.arguments).ok());
+    let number = args.and_then(|v| v["number"].as_u64()).unwrap_or(0) as usize;
+    Ok(number.checked_sub(1).and_then(|n| images.get(n)).map(|(a, _)| a.path.clone()))
 }
 
 #[cfg(test)]
@@ -591,20 +641,28 @@ mod tests {
 
     #[test]
     fn a_look_in_place_sends_back_only_what_is_seen_and_wrong() {
-        let all = ["crow.png", "sign.png", "far.png"].map(asset);
-        let one = |path: &str, seen: bool, letters: &str, problem: &str| json!({ "path": path, "seen": seen, "letters": letters, "problem": problem, "change": "Remove it" });
+        let all = ["crow.png", "sign.png", "far.png", "dry.png"].map(asset);
+        let one = |path: &str, seen: bool, letters: &str, fault: &str| json!({ "path": path, "seen": seen, "letters": letters, "fault": fault, "seen_as": "a stamp across it", "change": "Remove it" });
         let reply = S::call(
             "check_pictures",
             json!({ "pictures": [
-                one("crow.png", true, "SAMPLE", "a stamp across it"),
+                one("crow.png", true, "SAMPLE", "letters"),
                 one("sign.png", true, "OPEN", "none"),
-                one("far.png", false, "", "blurry"),
-                one("made-up.png", true, "", "odd")
+                one("far.png", false, "", "unreadable"),
+                one("dry.png", true, "", "the leaves are brown"),
+                one("made-up.png", true, "", "letters")
             ] }),
         );
-        let mut replies = vec![reply].into_iter();
+        let number = |n: u8| S::call("find_fault", json!({ "shows": "a stamp", "number": n }));
+        let file = picture::placeholder("a.png", 8, 8, true).unwrap();
+        let files: Vec<_> = all.iter().map(|a| (a, file.clone())).collect();
+        // Nothing on the files themselves: it was the app's own text.
+        let mut replies = vec![reply.clone(), number(0)].into_iter();
         let mut ask = |_: &[Msg], _: &[ToolSpec]| Ok(replies.next().unwrap());
-        let back = in_place(&all.iter().collect::<Vec<_>>(), vec![], "look", &mut ask).unwrap();
+        assert!(in_place(&files, vec![], "look", &mut ask).unwrap().is_empty());
+        let mut replies = vec![reply, number(1)].into_iter();
+        let mut ask = |_: &[Msg], _: &[ToolSpec]| Ok(replies.next().unwrap());
+        let back = in_place(&files, vec![], "look", &mut ask).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].1, "a stamp across it. Letters on it: SAMPLE");
     }
@@ -652,6 +710,8 @@ mod tests {
         let board = crate::board::Board::load(Path::new(repo)).unwrap();
         let sets: Vec<AssetSet> = board.all().filter_map(|t| t.meta.assets.clone()).collect();
         let all: Vec<&Asset> = sets.iter().flat_map(|s| &s.items).filter(|a| a.state == State::Accepted).collect();
+        let read = |a: &Asset| std::fs::read(Path::new(repo).join(&a.path)).unwrap();
+        let all: Vec<(&Asset, Vec<u8>)> = all.into_iter().map(|a| (a, read(a))).collect();
         let shots: Vec<Vec<u8>> = shots.split(',').map(|f| std::fs::read(f).unwrap()).collect();
         let g = crate::config::GlobalConfig::load_or_init().unwrap();
         let llm = crate::llm::openai::OpenAiCompat::new(g.resolve_tier("local", None).unwrap());

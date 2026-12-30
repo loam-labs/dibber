@@ -295,6 +295,7 @@ impl Orchestrator {
             ctx,
             max_turns: 1,
             transcript: self.transcript_path(t.id(), role),
+            first_look: None,
             images: Some(ImageStep::Look(Look {
                 set: t.meta.assets.clone().context("the ticket lists no images")?,
                 folder: self.asset_folder(t.id()),
@@ -557,14 +558,37 @@ impl Orchestrator {
     /// What a ticket's agent may ask for (`assets/desk.rs`), if anyone can make it.
     pub(super) fn desk(&self, id: &str) -> Option<Desk> {
         self.cfg.assets.as_ref()?;
-        let mut known = BTreeMap::new();
+        let request = self.board.get(id).and_then(|t| t.meta.parent.as_ref());
+        let mut known: BTreeMap<String, (String, Asset, bool)> = BTreeMap::new();
+        let mut settled = BTreeMap::new();
         // In ticket order: the last ticket to make an image is the one that knows it.
-        for t in self.board.all().filter(|t| t.meta.kind == Kind::Asset && t.meta.status != Status::Dismissed) {
+        for t in self.board.all().filter(|t| t.meta.kind == Kind::Asset) {
+            let (maker, status) = (t.id(), &t.meta.status);
             for a in t.meta.assets.iter().flat_map(|s| &s.items) {
-                known.insert(a.path.clone(), (t.id().to_string(), a.clone(), t.meta.status == Status::Done));
+                let finished = known.get(&a.path).is_some_and(|(.., merged)| *merged);
+                match status {
+                    Status::Done => {
+                        settled.remove(&a.path);
+                    }
+                    // A new request may ask for what was turned down in this one.
+                    Status::Dismissed => {
+                        if finished && request.is_some() && t.meta.parent.as_ref() == request {
+                            let why = format!("The product manager turned down {maker}, which would have changed it.");
+                            settled.insert(a.path.clone(), why);
+                        }
+                        continue;
+                    }
+                    // A correction that waits: until it is merged, the finished image stands.
+                    _ if finished => {
+                        settled.insert(a.path.clone(), format!("{maker} corrects it already."));
+                        continue;
+                    }
+                    _ => {}
+                }
+                known.insert(a.path.clone(), (maker.to_string(), a.clone(), *status == Status::Done));
             }
         }
-        Some(Desk { file: self.asset_folder(id).join("asked.json"), known })
+        Some(Desk { file: self.asset_folder(id).join("asked.json"), known, settled })
     }
 
     /// The agent on `id` handed in its work: the images it asked for become an

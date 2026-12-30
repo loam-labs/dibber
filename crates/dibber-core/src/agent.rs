@@ -152,6 +152,16 @@ pub fn run(
         user.push_str(&format!("\n\n# {title}\n\n{body}"));
     }
 
+    // The project's setup first (e.g. `npm ci`): a new worktree has no packages,
+    // so every check would fail there for that reason alone.
+    let setup = ctx.preview.setup.trim();
+    if !spec.checks.is_empty() && !setup.is_empty() {
+        let ran = run_checks(&[setup.to_string()], ctx, on_event);
+        if ran.iter().any(|c| !c.passed) {
+            user.push_str(&format!("\n\n# The project's setup failed here\n\n{}", report(&ran)));
+        }
+    }
+
     // 0. Baseline: run the project's checks before any change, so the model
     //    starts from facts and pre-existing failures are known up front.
     let baseline = run_checks(&spec.checks, ctx, on_event);
@@ -283,13 +293,13 @@ pub fn run(
                     // Red-green: do the new tests fail on the code from before the change?
                     if let Outcome::SubmitForReview { proof, .. } = &mut outcome {
                         *proof = input.red_green.as_ref().map(|plan| {
-                            let green: Vec<String> =
-                                baseline.iter().filter(|c| c.passed).map(|c| c.command.clone()).collect();
+                            let (green, broken): (Vec<&Check>, Vec<&Check>) = baseline.iter().partition(|c| c.passed);
+                            let names = |some: Vec<&Check>| some.iter().map(|c| c.command.clone()).collect::<Vec<_>>();
                             on_event(AgentEvent::ToolCall {
                                 name: "red-green".into(),
                                 arguments: "new tests vs. the old code".into(),
                             });
-                            let p = tdd::prove(plan, &green, ctx);
+                            let p = tdd::prove(plan, &names(green), &names(broken), ctx);
                             on_event(AgentEvent::ToolOutput { name: "red-green".into(), output: p.line() });
                             p
                         });

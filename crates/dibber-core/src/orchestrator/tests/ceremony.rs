@@ -186,6 +186,7 @@ fn dreamer_takes_up_leads_and_marks_them_on_their_ticket() {
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     w.handle.send(Command::RunCeremony { name: "dreamer".into() });
@@ -236,6 +237,7 @@ fn idle_board_runs_enabled_ceremonies_by_itself() {
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     let t = w.wait("T-001", Status::Backlog);

@@ -33,6 +33,17 @@ impl Tool for Finish {
     }
     fn run(&self, mut args: Value, ctx: &ToolCtx) -> Result<ToolResult> {
         let obj = args.as_object_mut().context("arguments must be a JSON object")?;
+        // A later run sees only the ticket: what this one read has to end up there.
+        let takes_research = self.parameters["properties"].get("research").is_some();
+        let pages = ctx.web.sources();
+        if takes_research && !obj.contains_key("research") && !pages.is_empty() {
+            anyhow::bail!(
+                "you read web pages this run but gave no `research`: {}. Call {} again with the facts worth \
+                 keeping, each with its source, or an empty list if nothing was",
+                pages.join(", "),
+                self.name
+            );
+        }
         obj.insert("type".into(), json!(self.name));
         let mut outcome: Outcome = serde_json::from_value(args)
             .with_context(|| format!("invalid arguments for {}; check the schema and call it again", self.name))?;
@@ -195,6 +206,15 @@ fn assumed_schema(desc: &str) -> Value {
         },"required":["text"]}})
 }
 
+/// Facts go to the ticket's Research section (`research.rs`) for later rounds, coders and reviewers.
+fn research_schema() -> Value {
+    json!({"type":"array","description":"Facts you looked up this run that a later round, the coder or the reviewer needs: versions, how a tool or API works, limits. They are kept in the ticket's Research section with today's date, so nobody looks them up again. Only new ones, not what Research already says. Empty when there are none",
+        "items":{"type":"object","properties":{
+            "fact":{"type":"string","description":"One sentence with the exact value, e.g. '<name> 4.2.1 is the current stable release and needs <runtime> 20 or newer'"},
+            "source":{"type":"string","description":"The URL you read, or a file and line. No date: Dibber adds it"}
+        },"required":["fact","source"]}})
+}
+
 /// The finish tool that asks you questions.
 pub fn ask_user() -> Finish {
     Finish {
@@ -208,7 +228,8 @@ pub fn ask_user() -> Finish {
                 "question":{"type":"string","description":"Specific, answerable in a click or a sentence"},
                 "why":{"type":"string","description":"One sentence: what the answer changes"},
                 "options":{"type":"array","items":{"type":"string"},"description":"2-4 short, distinct answers, your recommendation FIRST. Omit only for truly open questions"}
-            },"required":["question"]}}
+            },"required":["question"]}},
+            "research": research_schema()
         },"required":["questions"]}),
     }
 }
@@ -238,6 +259,7 @@ pub fn propose_spec() -> Finish {
             "user_story":{"type":"string"},
             "scenarios":{"type":"string","description":"All scenarios for the request. Markdown, one scenario per block: a 'Scenario: <name>' line, then GIVEN, WHEN, THEN (and AND) each on its own line"},
             "assumptions": assumed_schema("Calls you made instead of asking the product manager"),
+            "research": research_schema(),
             "tickets":{"type":"array","items":draft}
         },"required":["user_story","scenarios","tickets"]}),
     }
@@ -439,13 +461,31 @@ mod tests {
     }
 
     #[test]
+    fn what_a_refiner_read_must_reach_the_ticket() {
+        let ctx = ToolCtx::new(".", vec![]);
+        let ask = json!({"questions":["who?"]});
+        assert!(ask_user().run(ask.clone(), &ctx).is_ok(), "nothing read, nothing to keep");
+
+        ctx.web.read("https://a.example/");
+        let e = ask_user().run(ask, &ctx).err().unwrap().to_string();
+        assert!(e.contains("https://a.example/") && e.contains("`research`"), "{e}");
+        assert!(ask_user().run(json!({"questions":["who?"],"research":[]}), &ctx).is_ok(), "nothing useful there");
+        let facts = json!([{"fact":"A is at 2.0","source":"https://a.example/"}]);
+        match ask_user().run(json!({"questions":["who?"],"research":facts}), &ctx).unwrap() {
+            ToolResult::Finish(Outcome::AskUser { research, .. }) => assert_eq!(research[0].fact, "A is at 2.0"),
+            _ => panic!("expected questions"),
+        }
+        assert!(approve().run(json!({"notes":"n","summary":"s"}), &ctx).is_ok(), "only the refiner's tools ask");
+    }
+
+    #[test]
     fn arguments_become_outcomes() {
         assert_eq!(
             finish(ask_user(), json!({"questions":["who?"]})),
-            Outcome::AskUser { questions: vec![crate::escalation::Question::new("who?")] }
+            Outcome::AskUser { questions: vec![crate::escalation::Question::new("who?")], research: vec![] }
         );
         match finish(ask_user(), json!({"questions":[{"question":"which?","options":["A","B"]}]})) {
-            Outcome::AskUser { questions } => assert_eq!(questions[0].options, ["A", "B"]),
+            Outcome::AskUser { questions, .. } => assert_eq!(questions[0].options, ["A", "B"]),
             o => panic!("{o:?}"),
         }
         let found = json!({"severity":"blocking","file":"a.js","line":4,"failure":"empty cart throws",

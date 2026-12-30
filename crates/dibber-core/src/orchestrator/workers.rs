@@ -250,8 +250,12 @@ impl Orchestrator {
                 images,
                 open_items: if role == Role::Coder { t.meta.open_items.clone() } else { vec![] },
                 red_green: (role == Role::Coder && project.tdd.red_green && !project.checks.is_empty()).then(|| {
+                    let mut config = project.tdd.clone();
+                    if config.setup.trim().is_empty() {
+                        config.setup = project.preview.setup.clone();
+                    }
                     tdd::Plan {
-                        config: project.tdd.clone(),
+                        config,
                         base_ref: base_ref.clone(),
                         red_root: self.cfg.worktrees_dir.join(format!("{}-red", t.id())),
                     }
@@ -263,6 +267,7 @@ impl Orchestrator {
             max_turns: project.turns_for(role),
             transcript: self.transcript_path(t.id(), role),
             images: step,
+            first_look: (role == Role::Reviewer).then(|| roles::load_prompt("review_look", &repo)).transpose()?,
         })
     }
 
@@ -479,6 +484,8 @@ pub(super) struct Job {
     pub(super) transcript: PathBuf,
     /// What the run does about images, if anything (`art.rs`).
     pub(super) images: Option<ImageStep>,
+    /// The reviewer: the prompt for a look at the screenshots before it starts.
+    pub(super) first_look: Option<String>,
 }
 
 impl Job {
@@ -526,6 +533,9 @@ impl Job {
         let outcome = match services {
             Ok(()) if matches!(self.images, Some(ImageStep::Look(_))) => self.look_at_images(&mut on_event),
             Ok(()) => {
+                if let Some(seen) = self.first_look(&mut on_event) {
+                    self.input.attachments.push(("First look at the screenshots".to_string(), seen));
+                }
                 let outcome = agent::run(
                     &self.spec,
                     &self.input,
@@ -624,6 +634,36 @@ impl Job {
         outcome
     }
 
+    /// Before the review: what somebody who hasn't read the ticket notices on
+    /// the screenshots. The reviewer decides what to make of it. Asked on its
+    /// own because a reviewer with scenarios to check approved labels that
+    /// didn't fit their value and pictures shrunk to thumbnails, whatever its
+    /// prompt said.
+    fn first_look(&self, on_event: &mut dyn FnMut(AgentEvent)) -> Option<String> {
+        let prompt = self.first_look.as_ref()?;
+        if self.input.images.is_empty() || !self.provider.vision() {
+            return None;
+        }
+        on_event(AgentEvent::Text { text: "Taking a first look at the screenshots...\n".into() });
+        let title = self.input.ticket_markdown.lines().find_map(|l| l.strip_prefix("# ")).unwrap_or_default();
+        let (names, shots): (Vec<_>, Vec<_>) = self.input.images.iter().cloned().unzip();
+        let text = format!("The change: {title}\n\nScreenshots, in order: {}", names.join(", "));
+        let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
+        // Without an answer the review goes on as it is.
+        let seen = crate::demo::look(shots, prompt, text, &mut ask).unwrap_or_default();
+        if seen.is_empty() {
+            return None;
+        }
+        let list: String =
+            seen.iter().map(|d| format!("- {}: {}. Should be: {}\n", d.place, d.sees, d.should)).collect();
+        on_event(AgentEvent::Text { text: list.clone() });
+        Some(format!(
+            "Somebody who had read neither the ticket nor the code noticed this. Check each one yourself. If it is \
+             there and a user would find it wrong, it is blocking, even when no scenario mentions it. If you let one \
+             go, say why in your notes.\n\n{list}"
+        ))
+    }
+
     /// The reviewer approved: look once more at the generated images on its
     /// screenshots, and send back what doesn't work there. Never holds up the
     /// ticket: the correction comes after it.
@@ -632,7 +672,11 @@ impl Job {
             return;
         };
         let asked = desk.asked().unwrap_or_default();
-        let images: Vec<_> = desk.correctable().filter(|a| !asked.iter().any(|x| x.asset.path == a.path)).collect();
+        let images: Vec<_> = desk
+            .correctable()
+            .filter(|a| !asked.iter().any(|x| x.asset.path == a.path))
+            .filter_map(|a| Some((a, std::fs::read(self.ctx.root.join(&a.path)).ok()?)))
+            .collect();
         let shots: Vec<Vec<u8>> =
             self.input.images.iter().filter(|(name, _)| !name.ends_with("(before)")).map(|(_, b)| b.clone()).collect();
         if images.is_empty() || shots.is_empty() || !self.provider.vision() {

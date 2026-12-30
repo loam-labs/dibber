@@ -30,6 +30,8 @@ pub struct Desk {
     pub file: PathBuf,
     /// Images that asset tickets make or made: path, ticket, and is it merged.
     pub known: BTreeMap<String, (String, Asset, bool)>,
+    /// Finished images that stay as they are for now, and why.
+    pub settled: BTreeMap<String, String>,
 }
 
 impl Desk {
@@ -67,7 +69,8 @@ impl Desk {
     /// The merged images that can still be corrected.
     pub fn correctable(&self) -> impl Iterator<Item = &Asset> {
         let open = |a: &Asset| a.state == State::Accepted && a.round < MAX_ROUNDS;
-        self.known.values().filter(move |(_, a, merged)| *merged && open(a)).map(|(_, a, _)| a)
+        let images = self.known.iter().filter(|(path, _)| !self.settled.contains_key(*path));
+        images.filter(move |(_, (_, a, merged))| *merged && open(a)).map(|(_, (_, a, _))| a)
     }
 
     /// The files that are placeholders for now, for the coder and the reviewer.
@@ -103,6 +106,9 @@ impl Desk {
             bail!(
                 "`{path}` is still a placeholder. {ticket} makes the real one later, so there's nothing to correct yet."
             );
+        }
+        if let Some(why) = self.settled.get(path) {
+            bail!("`{path}` stays as it is. {why} Carry on with it.");
         }
         if asset.state != State::Accepted {
             bail!("The product manager chose to keep the placeholder at `{path}`.");
@@ -198,7 +204,8 @@ impl Tool for SendBackAsset {
     fn description(&self) -> &str {
         "Send back a generated image that doesn't work where it's used, after you saw it on the page with check_page: \
          unreadable at its size, cut off, clashing with what's around it. It is corrected after this ticket, so carry \
-         on with the image as it is, and don't block the ticket on it. Not for matters of taste."
+         on with the image as it is, and don't block the ticket on it. Not for matters of taste, nor for how it is \
+         drawn: the product manager approved it."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object","properties":{
@@ -237,7 +244,9 @@ mod tests {
                 ("crow.png".into(), known(State::Accepted, 1, true)),
                 ("worn.png".into(), known(State::Accepted, 3, true)),
                 ("later.png".into(), known(State::Wanted, 0, false)),
+                ("kept.png".into(), known(State::Accepted, 0, true)),
             ]),
+            settled: BTreeMap::from([("kept.png".into(), "T-10 was turned down.".into())]),
         };
         (desk, ToolCtx::new(root, vec![]))
     }
@@ -272,6 +281,9 @@ mod tests {
     #[test]
     fn agents_are_told_which_files_are_placeholders() {
         let (mut d, _) = desk("standing");
+        assert_eq!(d.correctable().count(), 1, "not the worn, the later or the kept one");
+        let kept = d.send_back("kept.png", "dry", "green", None).unwrap_err().to_string();
+        assert!(kept.contains("T-10 was turned down") && d.asked().unwrap().is_empty(), "{kept}");
         let said = d.placeholders().unwrap();
         assert!(said.contains("- `later.png`: T-9 makes") && !said.contains("crow.png"), "{said}");
         d.known.remove("later.png");

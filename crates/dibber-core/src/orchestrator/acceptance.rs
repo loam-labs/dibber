@@ -61,6 +61,7 @@ impl Orchestrator {
                 .join("runs")
                 .join(id)
                 .join(format!("{}-demo.jsonl", Utc::now().format("%Y%m%d-%H%M%S"))),
+            first_look: None,
             images: Some(ImageStep::Screens {
                 prompt: roles::load_prompt("demo_screens", &repo)?,
                 request: format!("{}\n\n{}", t.meta.title, t.section(sections::USER_STORY).unwrap_or("")),

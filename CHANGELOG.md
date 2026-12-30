@@ -9,6 +9,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Added
 
+- What Dibber looks up while it shapes a request is kept on the ticket, with
+  the source and the date. Later rounds of questions build on it instead of
+  searching again, and the tickets made from the spec carry it too.
 - Dibber makes the images a request needs, with an image model you run
   yourself. Pick it in Settings under Models, and a Test button tries one
   image. The spec lists every image before you approve it.
@@ -99,6 +102,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Changed
 
+- Before each review, Dibber takes a first look at the screenshots without the
+  ticket in mind and tells the reviewer what a user would find odd, such as a
+  label that doesn't fit its value. Needs a chat model that reads images.
+- The project's setup command runs in a ticket's worktree before the first
+  checks, so they don't fail for want of installed packages.
 - A new project's setup run goes before the next ticket, so the ticket after
   the walking skeleton is built and judged with the project's checks and
   preview.
@@ -133,6 +141,14 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- Run app works as soon as the first setup has applied itself. The button
+  stayed grey until you reopened the project.
+- "Tests don't test it" no longer appears because packages were missing. The
+  comparison with the old code runs your setup first, and says it wasn't checked
+  when it can't tell.
+- Dibber no longer orders finished pictures to be repainted because of their
+  colours. On a page it only looks for faults such as stray letters or a cut
+  drawing, and a correction you dismiss isn't raised again in that request.
 - A page stuck in a script that never ends no longer holds up a ticket.
   Dibber stops the script after 30 seconds and tells the agent the page froze.
 - A ticket that repairs the base branch can now commit a lockfile that only

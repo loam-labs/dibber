@@ -44,6 +44,7 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "refiner" => include_str!("../prompts/refiner.md"),
         "coder" => include_str!("../prompts/coder.md"),
         "reviewer" => include_str!("../prompts/reviewer.md"),
+        "review_look" => include_str!("../prompts/review_look.md"),
         "_ceremony" => include_str!("../prompts/_ceremony.md"),
         "dreamer" => include_str!("../prompts/dreamer.md"),
         "retro" => include_str!("../prompts/retro.md"),
@@ -187,11 +188,11 @@ pub fn open_skeleton<'a>(board: impl IntoIterator<Item = &'a Ticket>) -> Option<
     board.into_iter().find(|t| is_skeleton(t) && !matches!(t.meta.status, Status::Done | Status::Dismissed))
 }
 
-/// What the refiner is told about an unmerged skeleton: its title, goal and
-/// pointers (where the chosen stack and versions are written).
+/// What the refiner is told about an unmerged skeleton: its title, goal,
+/// pointers and research (where the chosen stack and versions are written).
 pub fn skeleton_summary(t: &Ticket) -> String {
     let mut out = format!("## {}: {}\n", t.id(), t.meta.title);
-    for heading in [sections::GOAL, sections::CONTEXT] {
+    for heading in [sections::GOAL, sections::CONTEXT, sections::RESEARCH] {
         if let Some(body) = t.section(heading).filter(|b| !b.trim().is_empty()) {
             out.push_str(&format!("\n### {heading}\n{}\n", body.trim()));
         }

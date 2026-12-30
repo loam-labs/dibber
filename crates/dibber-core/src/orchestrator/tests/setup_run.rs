@@ -96,9 +96,10 @@ fn after_the_walking_skeleton_a_passing_setup_applies_by_itself() {
     let mut w = World::launched(
         "onboard-skeleton",
         S::new(vec![S::call("propose_setup", args)]),
-        |_| {},
+        |p| p.preview = Default::default(), // not known yet when Dibber started
         |repo| {
             commit_source(repo);
+            ProjectConfig::set_in_table(repo, "preview", "start", "serve").unwrap();
             let skeleton = Ticket::new("T-001", "Walking skeleton: a page", Kind::Task, Status::Done);
             Board::load(repo).unwrap().save(skeleton).unwrap();
         },
@@ -111,6 +112,7 @@ fn after_the_walking_skeleton_a_passing_setup_applies_by_itself() {
         card.section(sections::SUMMARY)
     );
     assert_eq!(ProjectConfig::load(&w.repo).unwrap().checks, vec![pass], "no click needed");
+    w.pump("the Run button", |w| w.runnable);
     w.handle.send(Command::Shutdown);
 }
 
@@ -271,6 +273,7 @@ fn a_folder_with_files_gets_its_first_commit_and_work_starts() {
         board: HashMap::new(),
         log: Arc::default(),
         ceremonies: vec![],
+        runnable: false,
         merges_wait: None,
     };
     let t = w.wait("T-001", Status::MergeReview);

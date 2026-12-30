@@ -90,6 +90,7 @@ pub(super) fn parallel_world(
             board: HashMap::new(),
             log: Arc::default(),
             ceremonies: vec![],
+            runnable: false,
             merges_wait: None,
         },
         routed,
