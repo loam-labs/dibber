@@ -216,6 +216,9 @@ fn settle_series(items: &mut [Asset], series: &[PlannedSeries]) -> Result<(), St
                 None => first = Some((a.path.clone(), a.size())),
             }
             a.series = Some(Series { name: name.to_string(), design: design.clone(), framed: s.framed, file: None });
+            // A tile has rounded corners, and the plan forgot them once: white
+            // corners on a dark page.
+            a.transparent |= s.framed && a.path.to_lowercase().ends_with(".png");
         }
         // Another state or two of one member are variants. A whole set "based
         // on" the fireball isn't: those are other spells, and an edited
@@ -263,6 +266,19 @@ mod tests {
     fn image(path: &str) -> Value {
         json!({ "path": path, "width": 9000, "height": 64, "transparent": true, "needed": "before_code",
                 "used_by": [0, 7], "prompt": "A crow" })
+    }
+
+    #[test]
+    fn what_sits_on_a_tile_has_clear_corners() {
+        let made = |framed: bool| {
+            let mut items = ["a.png", "b.png", "c.jpg"].map(|p| Asset::new(p, 64, 64, false, "A spell").unwrap());
+            let images = items.iter().map(|a| a.path.clone()).collect();
+            let set = PlannedSeries { name: "Spells".into(), design: "A tile".into(), framed, images };
+            settle_series(&mut items, &[set]).unwrap();
+            items.map(|a| a.transparent)
+        };
+        assert_eq!(made(true), [true, true, false], "a .jpg can't");
+        assert_eq!(made(false), [false; 3]);
     }
 
     #[test]
