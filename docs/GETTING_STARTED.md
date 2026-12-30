@@ -111,7 +111,10 @@ Click **Settings** in the sidebar.
   server with the OpenAI images API works, and Dibber was tested with Unsloth
   Studio and FLUX.2 klein. **Test** makes one image. Leave **Batch asset
   generation** on when the chat model and the image model share a graphics
-  card.
+  card. Qwen-Image-2.1 and GPT Image models draw real transparency, which
+  gives cleaner sprites and icons. Check the license of a model before you sell
+  what it draws: Qwen-Image-2.1 is for non-commercial use only, and FLUX.2
+  klein 4B is Apache 2.0.
 
 Click **Save**. Open projects pick up the change right away.
 
@@ -382,7 +385,10 @@ your requests and bugs. The setup card can draft the file from your README.
 - **Images.** With an image model picked, each spec lists the images it needs,
   and approving the spec approves them. In a project without images yet, Dibber
   first draws the main one and a few of the largest set in a few looks and asks
-  you to pick. A set is a group of images people see together, such as a row of
+  you to pick. If you have a direction in mind, say so in the request, or drop
+  pictures on the request box, which adds their paths to it: all looks then
+  follow it, and you pick the closest or say what to change. A path in a later
+  answer or note works too. A set is a group of images people see together, such as a row of
   icons, and the spec says what its images share. Your pick is saved in
   `.agents/skills/art-style/SKILL.md`. Edit its Style section or a line under
   Sets to change the images that come next. Dibber unloads the chat model, makes

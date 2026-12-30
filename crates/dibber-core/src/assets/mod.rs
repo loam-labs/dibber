@@ -24,5 +24,6 @@ pub mod maker;
 pub mod pass;
 pub mod picture;
 pub mod plan;
+pub mod references;
 pub mod styles;
 pub mod swap;

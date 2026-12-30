@@ -133,6 +133,7 @@ impl Tool for RequestAsset {
             "path":{"type":"string","description":"Where it goes, e.g. a .png beside the project's other images."},
             "width":{"type":"integer"},"height":{"type":"integer"},
             "transparent":{"type":"boolean","description":"True for things drawn over a background."},
+            "repeats":{"type":"boolean","description":"True for a surface you lay side by side with itself: its edges will match."},
             "prompt":{"type":"string","description":"What it shows, in one or two sentences. The project's art style is added to it."},
             "based_on":{"type":"string","description":"Only for the same character or object in another state: the path of the generated image it is a changed version of."},
             "change":{"type":"string","description":"With based_on: what is different, as an instruction."}
@@ -157,6 +158,7 @@ impl Tool for RequestAsset {
         let clear = args.get("transparent").and_then(Value::as_bool).unwrap_or(false);
         let (w, h) = (side("width")?.min(9999) as u32, side("height")?.min(9999) as u32);
         let mut asset = Asset::new(&path, w, h, clear, &arg_str(&args, "prompt")?).map_err(anyhow::Error::msg)?;
+        asset.repeats = !clear && args.get("repeats").and_then(Value::as_bool).unwrap_or(false);
         if let Some(on) = args.get("based_on").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             let on = on.trim_start_matches("./").replace('\\', "/");
             if !self.0.known.get(&on).is_some_and(|(_, a, merged)| *merged && a.state == State::Accepted) {

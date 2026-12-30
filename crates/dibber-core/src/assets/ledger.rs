@@ -11,7 +11,6 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::maker::{Ask, render_size};
-use super::picture::BACKDROP;
 use super::styles::Samples;
 
 /// First try plus two corrections, then you decide.
@@ -51,6 +50,9 @@ pub struct Asset {
     pub height: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// A surface the code lays side by side with itself, such as grass.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeats: bool,
     /// What it shows.
     pub prompt: String,
     /// The same thing as another image, in another state: made by changing
@@ -239,6 +241,7 @@ impl Asset {
             width: width.clamp(MIN_SIDE, MAX_SIDE),
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             transparent,
+            repeats: false,
             prompt: prompt.trim().to_string(),
             based_on: None,
             series: None,
@@ -274,12 +277,21 @@ impl Asset {
             Some(c) => c.instruction.clone(),
             None => self.prompt.clone(),
         };
-        let backdrop = if self.transparent { BACKDROP } else { "No text, no watermark." };
+        let clear = self.transparent;
+        let backdrop = match (clear, self.repeats) {
+            (true, _) => "",
+            (_, true) => {
+                "An even texture that looks the same everywhere and fills the picture to all four edges. Nothing large, \
+                 nothing unique, no border, no text."
+            }
+            _ => "It fills the picture to all four edges, with no border. No text, no watermark.",
+        };
         let say =
             |s: &str| if s.trim().is_empty() { String::new() } else { format!("{}. ", s.trim().trim_end_matches('.')) };
         let Some(s) = &self.series else {
             let prompt = format!("{}{}{backdrop}", say(subject.as_str()), say(style));
-            return Ask { prompt, width, height, seed: seed(&format!("{ticket}/{index}/{}/{n}", self.next_look())) };
+            let seed = seed(&format!("{ticket}/{index}/{}/{n}", self.next_look()));
+            return Ask { prompt, width, height, seed, clear };
         };
         let wording = WORDINGS[n as usize % WORDINGS.len()];
         let drawn = format!("{}{wording}", subject.trim().trim_end_matches('.'));
@@ -287,7 +299,7 @@ impl Asset {
         let again = self.change.as_ref().is_some_and(|c| c.instruction == self.prompt);
         let luck = if again { self.next_look() } else { 0 };
         let prompt = format!("{}{}{}{backdrop}", say(&s.design), say(&drawn), say(style));
-        Ask { prompt, width, height, seed: seed(&format!("{}/{luck}", s.name.trim().to_lowercase())) }
+        Ask { prompt, width, height, seed: seed(&format!("{}/{luck}", s.name.trim().to_lowercase())), clear }
     }
 
     /// The same for an edit, if that is what's next: of the best version so
@@ -314,9 +326,8 @@ impl Asset {
             }
             _ => return None,
         };
-        let backdrop = if self.transparent { " Keep the flat plain magenta background." } else { "" };
         let what = what.trim().trim_end_matches('.');
-        let prompt = format!("{what}. Keep everything else exactly the same.{backdrop}");
+        let prompt = format!("{what}. Keep everything else exactly the same.");
         Some((source.to_string(), Ask { prompt, ..self.ask("", ticket, index, n) }))
     }
 
@@ -354,8 +365,17 @@ impl Asset {
         self.looks.push(Look { image: self.best.clone(), ..look });
     }
 
+    /// Does `note` speak of it? "The gate has a white frame" means `gate.png`,
+    /// and "the slime" means `enemy_slime.png`.
+    pub fn is_named_in(&self, note: &str) -> bool {
+        let stem = self.name().rsplit_once('.').map_or(self.name(), |(stem, _)| stem).to_lowercase();
+        let note = note.to_lowercase();
+        let said: Vec<&str> = note.split(|c: char| !c.is_alphanumeric()).collect();
+        stem.split(|c: char| !c.is_alphanumeric()).any(|w| w.len() > 2 && said.contains(&w))
+    }
+
     /// Start over with what you asked for: your word resets the count.
-    fn send_back(&mut self, note: &str) {
+    pub fn send_back(&mut self, note: &str) {
         self.round = 0;
         self.made.clear();
         self.state = State::Wanted;
@@ -429,7 +449,11 @@ impl Asset {
 
     /// "64x64, transparent".
     pub fn size(&self) -> String {
-        let clear = if self.transparent { ", transparent" } else { "" };
+        let clear = match (self.transparent, self.repeats) {
+            (true, _) => ", transparent",
+            (_, true) => ", repeats without a seam",
+            _ => "",
+        };
         format!("{}x{}{clear}", self.width, self.height)
     }
 }

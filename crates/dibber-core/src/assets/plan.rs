@@ -43,6 +43,8 @@ struct Planned {
     height: u32,
     #[serde(default)]
     transparent: bool,
+    #[serde(default)]
+    repeats: bool,
     prompt: String,
     #[serde(default)]
     needed: Needed,
@@ -81,6 +83,7 @@ fn tool() -> ToolSpec {
                         "width": { "type": "integer" },
                         "height": { "type": "integer" },
                         "transparent": { "type": "boolean" },
+                        "repeats": { "type": "boolean", "description": "True for a surface that code lays side by side with itself, such as grass or paper" },
                         "needed": { "type": "string", "enum": ["before_code", "placeholder_ok"] },
                         "used_by": { "type": "array", "items": { "type": "integer" } },
                         "prompt": { "type": "string" },
@@ -151,6 +154,7 @@ fn read(arguments: &str, tickets: usize, project: &str) -> Result<AssetSet, Stri
             continue;
         }
         asset.needed = p.needed;
+        asset.repeats = p.repeats && !p.transparent;
         asset.used_by = p.used_by.into_iter().filter(|i| *i < tickets).collect();
         let (path, change) = (p.based_on.trim().trim_start_matches('/'), p.change.trim());
         if !path.is_empty() && path != asset.path && still_shows(&asset, path) {
@@ -192,8 +196,9 @@ fn loose_series(items: &[Asset]) -> Option<Vec<String>> {
     })
 }
 
-/// Give every member of a series its design. They have one size: a frame that
-/// is square on one and tall on another is not the same frame.
+/// Give every member of a series its design. On a tile they have one size: a
+/// frame that is square on one and tall on another is not the same frame. Loose
+/// ones may differ: a boss came out as small as a slime.
 fn settle_series(items: &mut [Asset], series: &[PlannedSeries]) -> Result<(), String> {
     for s in series {
         let (name, design) = (s.name.trim(), s.design.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -203,7 +208,7 @@ fn settle_series(items: &mut [Asset], series: &[PlannedSeries]) -> Result<(), St
         let ours = |a: &Asset| s.images.iter().any(|p| p.trim().trim_start_matches('/') == a.path);
         let mut first: Option<(String, String)> = None;
         for a in items.iter_mut().filter(|a| ours(a)) {
-            match &first {
+            match first.as_ref().filter(|_| s.framed) {
                 Some((path, size)) if *size != a.size() => {
                     return Err(format!(
                         "`{}` is {} and `{path}` is {size}, so they can't both be in the set {name}. Give them one \
@@ -213,7 +218,7 @@ fn settle_series(items: &mut [Asset], series: &[PlannedSeries]) -> Result<(), St
                     ));
                 }
                 Some(_) => {}
-                None => first = Some((a.path.clone(), a.size())),
+                None => first = first.or(Some((a.path.clone(), a.size()))),
             }
             a.series = Some(Series { name: name.to_string(), design: design.clone(), framed: s.framed, file: None });
             // A tile has rounded corners, and the plan forgot them once: white
@@ -326,14 +331,19 @@ mod tests {
 
     #[test]
     fn a_series_gives_its_design_to_every_member() {
-        let plan = |members: Value, tall: u32| {
+        let plan_as = |framed: bool, members: Value, tall: u32| {
             let mut crow = image("crow.png");
             crow["height"] = json!(tall);
-            let series = json!([{ "name": "Spell icons", "design": "A round\n tile", "images": members }]);
+            let series =
+                json!([{ "name": "Spell icons", "design": "A round\n tile", "framed": framed, "images": members }]);
             let images = [image("fire.png"), image("ice.png"), crow];
             read(&json!({ "style": "Flat", "series": series, "images": images }).to_string(), 1, "")
         };
-        let wrong = plan(json!(["fire.png", "ice.png", "crow.png"]), 90).unwrap_err();
+        let plan = |members: Value, tall: u32| plan_as(true, members, tall);
+        let all = || json!(["fire.png", "ice.png", "crow.png"]);
+        let loose = plan_as(false, all(), 90).unwrap();
+        assert!(loose.items.iter().all(|a| a.series.is_some()), "a boss may be larger than a slime");
+        let wrong = plan(all(), 90).unwrap_err();
         assert!(wrong.contains("`crow.png` is 2048x90") && wrong.contains("one size"), "{wrong}");
         let set = plan(json!(["/fire.png", "ice.png"]), 90).unwrap();
         assert_eq!(set.series().iter().map(|s| s.design.as_str()).collect::<Vec<_>>(), ["A round tile"]);

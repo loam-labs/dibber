@@ -1,10 +1,11 @@
 //! What code can do to a picture without a model: remove its background, fit
 //! it to size, spot the plain failures, and draw placeholders.
 //!
-//! Image models can't draw transparency. They are asked for a flat backdrop
-//! instead ([`BACKDROP`]), and this takes it out. They never hit the exact
-//! colour, shade it unevenly and add soft shadows, so a pixel counts as
-//! backdrop when it is a lighter or darker version of the colour at the edges.
+//! Some image models draw real transparency, and that is used as it is. The
+//! others are asked for a flat backdrop ([`BACKDROP`]), and this takes it out.
+//! They never hit the exact colour, shade it unevenly and add soft shadows, so
+//! a pixel counts as backdrop when it is a lighter or darker version of the
+//! colour at the edges.
 
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -14,45 +15,171 @@ use anyhow::{Context, Result};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 
-/// How the prompt asks for a backdrop that can be removed.
+/// How the prompt asks for a backdrop that can be removed. A glow mixes with
+/// it, and what comes out has a pink halo.
 pub const BACKDROP: &str = "One single subject, whole and centred with empty space around it, on a flat plain \
-     magenta #FF00FF background. No shadow, no ground, no text.";
+     magenta #FF00FF background. No shadow, no ground, no glow around it, no text.";
+/// The backdrop's colour, for a clear picture that goes to a model without transparency.
+const MAGENTA: Rgba<u8> = Rgba([255, 0, 255, 255]);
 
 /// How far from the backdrop's colour still counts, reached from the edge.
 const NEAR: f32 = 48.0;
-/// The same for a patch enclosed by the subject, such as between its legs.
-/// Stricter: it could be part of the subject.
+/// The same for the heart of a patch enclosed by the subject, such as between
+/// its legs. Stricter: it could be part of the subject.
 const ENCLOSED: f32 = 24.0;
+/// How dark a shadow on the backdrop gets. Darker is a colour of its own: a
+/// purple monster is no shadow.
+const DARKEST: f32 = 0.7;
 
 /// Turn what the model drew into the asset: background out if it should be
 /// transparent, scaled to `width` x `height`, as PNG. Err = what is wrong
 /// with it, in words for the next try.
 pub fn finish(raw: &[u8], width: u32, height: u32, transparent: bool) -> Result<Vec<u8>, String> {
-    let img = image::load_from_memory(raw).map_err(|e| format!("it isn't a readable image: {e}"))?.to_rgb8();
-    if is_blank(&img) {
+    let drawn = image::load_from_memory(raw).map_err(|e| format!("it isn't a readable image: {e}"))?;
+    if !has_clear(&drawn) && is_blank(&drawn.to_rgb8()) {
         return Err("it is blank".into());
     }
     let out = if transparent {
-        let (cut, _) = cut_out(&img)?;
+        let (cut, _) = subject(&drawn)?;
         let mut canvas = RgbaImage::new(width, height);
         let fitted = scale_down(cut, width, height);
         let (x, y) = ((width - fitted.width()) / 2, (height - fitted.height()) / 2);
         imageops::replace(&mut canvas, &fitted, x.into(), y.into());
         DynamicImage::ImageRgba8(canvas)
     } else {
-        DynamicImage::ImageRgb8(img).resize_to_fill(width, height, FilterType::Lanczos3)
+        DynamicImage::ImageRgb8(without_frame(drawn.to_rgb8())).resize_to_fill(width, height, FilterType::Lanczos3)
     };
     png(&out).map_err(|e| format!("{e:#}"))
+}
+
+/// Make a finished surface join up with itself on all sides. Models can't:
+/// they light the middle, and a map of it looks like a chessboard.
+pub fn repeating(finished: &[u8]) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(finished).map_err(|e| format!("{e}"))?.to_rgb8();
+    let (w, h) = img.dimensions();
+    // Even out the light: what is left of it at a few pixels is the unevenness.
+    let light = imageops::resize(&img, 6, 6, FilterType::Triangle);
+    let mean: [f32; 3] =
+        std::array::from_fn(|c| light.pixels().map(|p| f32::from(p.0[c])).sum::<f32>() / light.pixels().len() as f32);
+    let light = imageops::resize(&light, w, h, FilterType::CatmullRom);
+    let mut even = RgbImage::from_fn(w, h, |x, y| {
+        let (p, l) = (img.get_pixel(x, y).0, light.get_pixel(x, y).0);
+        Rgb(std::array::from_fn(|c| {
+            (f32::from(p[c]) * (mean[c] / f32::from(l[c]).max(1.0)).clamp(0.6, 1.6)).round().min(255.0) as u8
+        }))
+    });
+    // Near an edge, show what lies half a picture away: there, one side
+    // continues the other. One direction after the other leaves no corner.
+    for across in [true, false] {
+        let from = even.clone();
+        let side = if across { w } else { h };
+        for (x, y, p) in even.enumerate_pixels_mut() {
+            let at = if across { x } else { y };
+            let far = if across { ((x + w / 2) % w, y) } else { (x, (y + h / 2) % h) };
+            let inside = at.min(side - 1 - at) as f32 / side as f32;
+            let t = ((inside - 0.06) / 0.1).clamp(0.0, 1.0);
+            let keep = t * t * (3.0 - 2.0 * t);
+            let other = from.get_pixel(far.0, far.1).0;
+            p.0 =
+                std::array::from_fn(|c| (f32::from(p.0[c]) * keep + f32::from(other[c]) * (1.0 - keep)).round() as u8);
+        }
+    }
+    png(&DynamicImage::ImageRgb8(even)).map_err(|e| format!("{e:#}"))
+}
+
+/// Did the model draw real transparency?
+pub fn is_clear(raw: &[u8]) -> bool {
+    image::load_from_memory(raw).is_ok_and(|img| has_clear(&img))
+}
+
+fn has_clear(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    let img = img.to_rgba8();
+    img.pixels().filter(|p| p.0[3] < 16).count() * 100 > img.pixels().len()
+}
+
+/// A clear picture on the backdrop, for changing it with a model that can't
+/// draw transparency.
+pub fn on_backdrop(raw: &[u8]) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(raw)?.to_rgba8();
+    let mut canvas = RgbaImage::from_pixel(img.width(), img.height(), MAGENTA);
+    imageops::overlay(&mut canvas, &img, 0, 0);
+    png(&DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(canvas).to_rgb8()))
+}
+
+/// The subject alone, cropped, and where its corner was.
+fn subject(img: &DynamicImage) -> Result<(RgbaImage, (u32, u32)), String> {
+    if !has_clear(img) {
+        return cut_out(&img.to_rgb8());
+    }
+    let img = img.to_rgba8();
+    let (w, h) = img.dimensions();
+    let edge = |x: u32, y: u32| x == 0 || y == 0 || x == w - 1 || y == h - 1;
+    let touching = img.enumerate_pixels().filter(|(x, y, p)| edge(*x, *y) && p.0[3] > 128).count();
+    if touching * 25 > 2 * (w + h) as usize {
+        return Err("the subject is cut off at the edge of the picture".into());
+    }
+    let seen = || img.enumerate_pixels().filter(|(.., p)| p.0[3] > 8);
+    if seen().count() * 100 < (w * h) as usize {
+        return Err("there is nothing in it but background".into());
+    }
+    let (x0, x1) = seen().fold((w, 0), |(a, b), (x, ..)| (a.min(x), b.max(x)));
+    let (y0, y1) = seen().fold((h, 0), |(a, b), (_, y, _)| (a.min(y), b.max(y)));
+    Ok((imageops::crop_imm(&img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image(), (x0, y0)))
+}
+
+/// Asked for a ground tile, models draw a picture of one: with a white margin,
+/// a line around it and round corners. Side by side in a game that is a grid
+/// of white lines. Only an even margin with a straight edge on all four sides
+/// goes; a subject on a white page has neither.
+fn without_frame(mut img: RgbImage) -> RgbImage {
+    for _ in 0..3 {
+        let (w, h) = img.dimensions();
+        let most = w.min(h) * 15 / 100;
+        let margin = img.get_pixel(0, 0).0;
+        let same = |x: u32, y: u32| img.get_pixel(x, y).0.iter().zip(margin).all(|(a, b)| a.abs_diff(b) < 28);
+        // How much of the line `d` pixels from a side is margin.
+        let share = |side: usize, d: u32| {
+            let n = if side < 2 { w } else { h };
+            let on = (0..n).filter(|i| match side {
+                0 => same(*i, d),
+                1 => same(*i, h - 1 - d),
+                2 => same(d, *i),
+                _ => same(w - 1 - d, *i),
+            });
+            on.count() as f32 / n as f32
+        };
+        let depth = |side: usize| (0..most).take_while(|d| share(side, *d) > 0.9).count() as u32;
+        let depths = [0, 1, 2, 3].map(depth);
+        let step = (w.min(h) / 50).max(1);
+        let straight = |side: usize| share(side, depths[side] + step) < 0.35;
+        if most < 4 || depths.iter().any(|d| *d == 0 || *d + step >= most) || !(0..4).all(straight) {
+            break;
+        }
+        // Round corners reach further in.
+        let mut more = 1;
+        let corner = |m: u32| {
+            let [t, b, l, r] = depths.map(|d| d + m);
+            [(l, t), (w - 1 - r, t), (l, h - 1 - b), (w - 1 - r, h - 1 - b)].iter().any(|(x, y)| same(*x, *y))
+        };
+        while more < w.min(h) / 16 && corner(more) {
+            more += 1;
+        }
+        let [t, b, l, r] = depths.map(|d| d + more + 1);
+        img = imageops::crop_imm(&img, l, t, w - l - r, h - t - b).to_image();
+    }
+    img
 }
 
 /// `finish` for a cut-out that was made by changing `base`: placed and scaled
 /// like it, so the subject doesn't jump or shrink when code swaps the two.
 pub fn finish_like(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let alone = || finish(raw, width, height, true);
-    let read = |b: &[u8]| image::load_from_memory(b).map(|i| i.to_rgb8());
-    let (Ok(img), Ok(base)) = (read(raw), read(base)) else { return alone() };
-    let ((cut, at), Ok((like, from))) = (cut_out(&img)?, cut_out(&base)) else { return alone() };
-    if img.dimensions() != base.dimensions() {
+    let (Ok(img), Ok(base)) = (image::load_from_memory(raw), image::load_from_memory(base)) else { return alone() };
+    let ((cut, at), Ok((like, from))) = (subject(&img)?, subject(&base)) else { return alone() };
+    if (img.width(), img.height()) != (base.width(), base.height()) {
         return alone();
     }
     let (w, h) = (width as f32, height as f32);
@@ -75,6 +202,9 @@ pub fn finish_like(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result<V
 /// made: cut out along the very same outline. A dark style darkens the
 /// backdrop too, and looking for it again ate a dark tile once.
 pub fn finish_framed(raw: &[u8], base: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    if is_clear(raw) || is_clear(base) {
+        return finish(raw, width, height, true); // the model knows the outline itself
+    }
     let read = |b: &[u8]| image::load_from_memory(b).map(|i| i.to_rgb8());
     let (Ok(img), Ok(base)) = (read(raw), read(base)) else { return finish(raw, width, height, true) };
     if is_blank(&img) {
@@ -139,13 +269,15 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
     let mut seen = out.clone();
     for i in 0..far.len() {
         if !seen[i] && far[i] < ENCLOSED {
-            let patch = flood(&[i], &mut seen, wu, |j| far[j] < ENCLOSED);
+            // Its rim is tinted by the subject, so it reaches as far as outside.
+            let patch = flood(&[i], &mut seen, wu, |j| far[j] < NEAR);
             if patch.len() * 20_000 > far.len() {
                 patch.into_iter().for_each(|j| out[j] = true);
             }
         }
     }
 
+    let glow = glow(img, &back, &out);
     let kept = out.iter().filter(|o| !**o).count() as f32 / out.len() as f32;
     if kept < 0.01 {
         return Err("there is nothing in it but background".into());
@@ -171,7 +303,9 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
             *i >= 0 && *j >= 0 && *i < w as i64 && *j < h as i64 && core[at(*i as usize, *j as usize)]
         };
         let Rgb([r, g, b]) = *img.get_pixel(x, y);
-        if core[at(x as usize, y as usize)] {
+        if let Some(clear) = glow[at(x as usize, y as usize)] {
+            *p = clear;
+        } else if core[at(x as usize, y as usize)] {
             *p = Rgba([r, g, b, 255]);
         } else {
             // The rim is tinted by the backdrop, so it takes the colour of the subject beside it.
@@ -193,6 +327,41 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
         return Err("there is nothing in it but background".into());
     }
     Ok((imageops::crop_imm(&cut, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image(), (x0, y0)))
+}
+
+/// Light around the subject, such as a glowing crystal's, fades into the
+/// backdrop, so its pixels are a mix of both: what they would be without the
+/// backdrop. Only what is reached through a smooth fade counts. A subject of
+/// about the backdrop's colour starts with a sharp edge.
+fn glow(img: &RgbImage, back: &Backdrop, out: &[bool]) -> Vec<Option<Rgba<u8>>> {
+    const SMOOTH: u8 = 14;
+    const LEFT: f32 = 0.06;
+    let (w, h) = img.dimensions();
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    let mut found = vec![None; out.len()];
+    let mut next: VecDeque<(u32, u32)> =
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| out[at(*x, *y)]).collect();
+    while let Some((x, y)) = next.pop_front() {
+        let from = img.get_pixel(x, y).0;
+        let around = [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)];
+        for (i, j) in around.into_iter().filter(|(i, j)| *i < w && *j < h) {
+            let to = img.get_pixel(i, j).0;
+            if out[at(i, j)] || found[at(i, j)].is_some() || (0..3).any(|k| from[k].abs_diff(to[k]) > SMOOTH) {
+                continue;
+            }
+            let b = back.at(i, j);
+            let pink = |c: [f32; 3]| c[0].min(c[2]) - c[1];
+            let p = to.map(f32::from);
+            let share = (pink(p) / pink(b).max(1.0)).clamp(0.0, 1.0);
+            if share < LEFT {
+                continue;
+            }
+            let own = |k: usize| ((p[k] - share * b[k]) / (1.0 - share).max(0.05)).clamp(0.0, 255.0) as u8;
+            found[at(i, j)] = Some(Rgba([own(0), own(1), own(2), ((1.0 - share) * 255.0) as u8]));
+            next.push_back((i, j));
+        }
+    }
+    found
 }
 
 /// Scale to fit, weighing colours by how solid they are, so what is clear
@@ -281,16 +450,19 @@ impl Backdrop {
         (180.0 / weakest).clamp(1.0, 3.0)
     }
 
+    fn at(&self, x: u32, y: u32) -> [f32; 3] {
+        let (u, v) = (x as f32 / self.size.0, y as f32 / self.size.1);
+        let [a, b, c, d] = &self.corners;
+        std::array::from_fn(|i| (a[i] * (1.0 - u) + b[i] * u) * (1.0 - v) + (c[i] * (1.0 - u) + d[i] * u) * v)
+    }
+
     /// How far a pixel is from the backdrop there, ignoring brightness: a
     /// shadow on the backdrop is still backdrop.
     fn distance(&self, x: u32, y: u32, p: &Rgb<u8>) -> f32 {
-        let (u, v) = (x as f32 / self.size.0, y as f32 / self.size.1);
-        let [a, b, c, d] = &self.corners;
-        let back: [f32; 3] =
-            std::array::from_fn(|i| (a[i] * (1.0 - u) + b[i] * u) * (1.0 - v) + (c[i] * (1.0 - u) + d[i] * u) * v);
+        let back = self.at(x, y);
         let p: [f32; 3] = p.0.map(f32::from);
         let dot = |m: &[f32; 3], n: &[f32; 3]| m.iter().zip(n).map(|(s, t)| s * t).sum::<f32>();
-        let k = (dot(&p, &back) / dot(&back, &back).max(1.0)).clamp(0.55, 1.2);
+        let k = (dot(&p, &back) / dot(&back, &back).max(1.0)).clamp(DARKEST, 1.2);
         let off: [f32; 3] = std::array::from_fn(|i| p[i] - k * back[i]);
         dot(&off, &off).sqrt()
     }
@@ -345,6 +517,13 @@ pub fn placeholder(width: u32, height: u32, transparent: bool) -> Result<Vec<u8>
 pub fn for_judging(finished: &[u8]) -> Result<Vec<u8>> {
     let img = image::load_from_memory(finished)?;
     on_grey(&[img.resize(512, 512, FilterType::Lanczos3).to_rgba8()])
+}
+
+/// A photo or a drawing of someone else's, for a chat model to look at.
+pub fn for_showing(file: &[u8]) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(file)?;
+    let img = if img.width().max(img.height()) > 1024 { img.resize(1024, 1024, FilterType::Triangle) } else { img };
+    on_grey(&[img.to_rgba8()])
 }
 
 /// Small art at the size it is used, side by side. A picture of its own: next
@@ -453,6 +632,75 @@ pub(crate) mod tests {
         assert_eq!(pink, 0);
     }
 
+    fn disc(colour: impl Fn(f32) -> Rgba<u8>) -> Vec<u8> {
+        let far = |x: u32, y: u32| (x as f32 - 128.0).hypot(y as f32 - 128.0);
+        png(&DynamicImage::ImageRgba8(RgbaImage::from_fn(256, 256, |x, y| colour(far(x, y))))).unwrap()
+    }
+
+    #[test]
+    fn real_transparency_is_used_as_it_is() {
+        // Pink on purpose: nothing is taken for backdrop.
+        let raw = disc(|r| {
+            Rgba([
+                255,
+                0,
+                255,
+                if r < 60.0 {
+                    255
+                } else if r < 80.0 {
+                    100
+                } else {
+                    0
+                },
+            ])
+        });
+        assert!(is_clear(&raw) && !is_clear(&on_backdrop(&raw).unwrap()));
+        let img = image::load_from_memory(&finish(&raw, 160, 160, true).unwrap()).unwrap().to_rgba8();
+        let alpha = |x: u32| img.get_pixel(x, 80).0[3];
+        assert!(alpha(80) == 255 && (90..110).contains(&alpha(10)) && img.get_pixel(1, 1).0[3] == 0);
+        assert!(finish(&disc(|r| Rgba([9, 9, 9, if r < 150.0 { 255 } else { 0 }])), 64, 64, true).is_err(), "cut off");
+    }
+
+    #[test]
+    fn a_purple_subject_is_no_shadow_and_a_glow_has_no_halo() {
+        let back = [250.0, 5.0, 250.0];
+        let img = |raw: Vec<u8>| image::load_from_memory(&finish(&raw, 160, 160, true).unwrap()).unwrap().to_rgba8();
+        let ogre = img(disc(|r| if r < 60.0 { Rgba([128, 0, 128, 255]) } else { Rgba([250, 5, 250, 255]) }));
+        assert_eq!(ogre.get_pixel(80, 80).0, [128, 0, 128, 255]);
+        let crystal = img(disc(|r| {
+            let light = (1.0 - (r - 30.0) / 60.0).clamp(0.0, 1.0);
+            let mix = |i: usize, l: f32| (l * light + back[i] * (1.0 - light)) as u8;
+            Rgba([mix(0, 90.0), mix(1, 220.0), mix(2, 250.0), 255])
+        }));
+        assert_eq!(crystal.get_pixel(80, 80).0[3], 255);
+        let pink = crystal.pixels().filter(|p| p.0[3] > 40 && p.0[0] > p.0[1].saturating_add(40)).count();
+        assert_eq!(pink, 0);
+    }
+
+    #[test]
+    fn a_tile_loses_its_frame_and_a_white_page_stays() {
+        let draw = |tile: bool| {
+            let img = RgbImage::from_fn(200, 200, |x, y| {
+                let from_edge = x.min(y).min(199 - x).min(199 - y);
+                let round = (x as f32 - 100.0).hypot(y as f32 - 100.0) < 80.0;
+                Rgb(match from_edge {
+                    0..10 if tile => [255, 255, 255],
+                    10..12 if tile => [0, 0, 0],
+                    _ if tile || round => [40, 160 + (x % 20) as u8, 40],
+                    _ => [255, 255, 255],
+                })
+            });
+            let out = finish(&png(&DynamicImage::ImageRgb8(img)).unwrap(), 100, 100, false).unwrap();
+            image::load_from_memory(&out).unwrap().to_rgb8()
+        };
+        let tile = draw(true);
+        assert!([(0, 0), (99, 50), (50, 0), (0, 99)].iter().all(|(x, y)| tile.get_pixel(*x, *y).0[1] > 140));
+        assert!(tile.pixels().all(|p| p.0[0] < 100), "no white left");
+        let page = draw(false);
+        assert_eq!(page.get_pixel(0, 0).0, [255; 3]);
+        assert_eq!(page.get_pixel(50, 6).0, [255; 3], "not cropped");
+    }
+
     #[test]
     fn a_variant_keeps_the_place_and_size_of_its_base() {
         let art = |extra: Option<(u32, u32)>| {
@@ -523,6 +771,25 @@ pub(crate) mod tests {
         let img = image::load_from_memory(&p).unwrap();
         assert_eq!((img.width(), img.height()), (48, 20));
         assert_eq!(p, placeholder(48, 20, true).unwrap());
+    }
+
+    #[test]
+    fn a_surface_joins_up_with_itself() {
+        // Bright in the middle and darker to one side, with grain.
+        let img = RgbImage::from_fn(128, 96, |x, y| {
+            let d = (x as f32 - 50.0).hypot(y as f32 - 48.0);
+            let v = 200.0 - d + ((x * 7 + y * 13) % 11) as f32;
+            Rgb([v as u8 / 2, v as u8, 40])
+        });
+        let out = repeating(&png(&DynamicImage::ImageRgb8(img.clone())).unwrap()).unwrap();
+        let out = image::load_from_memory(&out).unwrap().to_rgb8();
+        let step = |i: &RgbImage| {
+            let row = (0..96).map(|y| i.get_pixel(0, y).0[1].abs_diff(i.get_pixel(127, y).0[1])).max();
+            let col = (0..128).map(|x| i.get_pixel(x, 0).0[1].abs_diff(i.get_pixel(x, 95).0[1])).max();
+            row.max(col).unwrap()
+        };
+        assert!(step(&img) > 25 && step(&out) < 20, "{} then {}", step(&img), step(&out));
+        assert_eq!(out.dimensions(), (128, 96));
     }
 
     /// Look at real drawings: `DIBBER_TEST_ART=<folder> cargo test cuts_out_real_art -- --ignored`

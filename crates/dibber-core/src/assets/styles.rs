@@ -71,7 +71,8 @@ impl Samples {
             .collect();
         options.push(Choice::new(OTHER_LOOKS, "Say what to change in the note", Some(Status::Review)));
         Escalation::system(
-            "Here are the first images in a few looks. Nothing else is drawn until you pick one.",
+            "Here are the first images in a few looks. Nothing else is drawn until you pick one. If you like a look \
+             but want one of its images changed, pick it and say so in the note.",
             "Which look should all images have?",
             options,
         )
@@ -98,15 +99,16 @@ impl AssetSet {
             },
         };
         match picked {
-            Some(i) => self.pick(i),
+            Some(i) => self.pick(i, note),
             None => self.samples.as_mut().expect("choosing").note = Some(note.trim().to_string()),
         }
         true
     }
 
     /// The picked look is the style of all images, and its samples are done:
-    /// you have seen them.
-    fn pick(&mut self, i: usize) {
+    /// you have seen them. What you say with it changes the samples it names,
+    /// or all of them when it names none.
+    fn pick(&mut self, i: usize, note: &str) {
         let Some(s) = &mut self.samples else { return };
         s.picked = Some(i);
         let option = &s.options[i];
@@ -121,6 +123,14 @@ impl AssetSet {
                 image: made.clone(),
             });
             (a.best, a.state) = (made.clone(), State::Accepted);
+        }
+        if note.trim().is_empty() {
+            return;
+        }
+        let shown = |a: &Asset| s.shows.contains(&a.path) && a.state == State::Accepted;
+        let named = self.items.iter().any(|a| shown(a) && a.is_named_in(note));
+        for a in self.items.iter_mut().filter(|a| shown(a) && (!named || a.is_named_in(note))) {
+            a.send_back(note);
         }
     }
 }
@@ -176,8 +186,15 @@ fn tool() -> ToolSpec {
 }
 
 /// Write the looks to choose from, for a new plan or because you asked for
-/// others. Err = there are none; the plan's own style still stands.
-pub fn offer(set: &mut AssetSet, prompt: &str, request: &str, ask: &mut AskModel) -> Result<(), Box<Outcome>> {
+/// others. `references` are pictures you named as inspiration. Err = there are
+/// none; the plan's own style still stands.
+pub fn offer(
+    set: &mut AssetSet,
+    prompt: &str,
+    request: &str,
+    references: Vec<Vec<u8>>,
+    ask: &mut AskModel,
+) -> Result<(), Box<Outcome>> {
     // A variant looks like its base, so it can't show a look of its own.
     let can_show = |a: &&Asset| a.based_on.is_none();
     if !set.items.iter().any(|a| can_show(&a)) {
@@ -201,7 +218,13 @@ pub fn offer(set: &mut AssetSet, prompt: &str, request: &str, ask: &mut AskModel
         let note = if note.is_empty() { "Something clearly different." } else { note };
         text.push_str(&format!("\nWhat they said: {note}\n"));
     }
-    let mut msgs = vec![Msg::System(prompt.to_string()), Msg::User(text)];
+    let request = if references.is_empty() {
+        Msg::User(text)
+    } else {
+        text.push_str(&format!("\n# Reference pictures\n\nThey gave {}, attached here.\n", references.len()));
+        Msg::UserImages { text, images: references }
+    };
+    let mut msgs = vec![Msg::System(prompt.to_string()), request];
     let mut wrong = String::new();
     for _ in 0..2 {
         let reply = ask(&msgs, &[tool()])?;
@@ -344,7 +367,7 @@ mod tests {
 
     fn offered(set: &mut AssetSet, replies: Vec<serde_json::Value>) -> Vec<String> {
         let (mut said, mut replies) = (vec![], replies.into_iter());
-        offer(set, "p", "A crow game", &mut |m, _| {
+        offer(set, "p", "A crow game", vec![], &mut |m, _| {
             said.push(format!("{m:?}"));
             Ok(S::call("offer_looks", replies.next().expect("a reply")))
         })
@@ -405,6 +428,22 @@ mod tests {
         let mut s = drawn();
         assert!(s.answer_looks(None, ""));
         assert_eq!(s.style, "Ink style", "left to Dibber: the recommended one");
+    }
+
+    #[test]
+    fn what_you_say_with_a_pick_changes_the_images_it_names() {
+        let picked = |note: &str| {
+            let mut s = drawn();
+            s.samples.as_mut().unwrap().options[1].made[1] = Some("look0-1-1".into());
+            assert!(s.answer_looks(Some("Paper"), note));
+            assert_eq!(s.style, "Paper style");
+            let wanted = s.items.iter().filter(|a| a.state == State::Wanted && a.change.is_some());
+            wanted.map(|a| (a.path.clone(), a.best.clone().unwrap())).collect::<Vec<_>>()
+        };
+        let (field, crow) = (("field.png".into(), "look0-1-1".into()), ("crow.png".into(), "look0-1-0".into()));
+        assert_eq!(picked("The field must not have a white frame"), std::slice::from_ref(&field));
+        assert_eq!(picked("A bit darker"), [field, crow], "it names none, so it is about all you saw");
+        assert_eq!(picked(" "), []);
     }
 
     #[test]

@@ -21,10 +21,27 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - You pick the look of a project's images from pictures. Right after you
   approve the spec, Dibber draws the main image and a few icons in a few looks
   and asks which one all images should have. Say what to change and it draws
-  others. Nothing else is drawn until you pick.
+  others. Nothing else is drawn until you pick. If you like a look but not one
+  of its images, pick it and say in the note what to change.
+- Your art direction comes first. Describe a look, name something it should feel
+  like, or drop pictures on the request box: the looks Dibber draws are then
+  close takes on it to choose from. Without a direction it asks once, and shows
+  looks that clearly differ. Reference pictures need a chat model that reads
+  images.
+- Images get the size they need: a boss is larger than a small enemy, and a tall
+  tower gets a tall picture. Coders get a guide, the built-in skill
+  `using-pictures`, for putting them on screen well.
+- Surfaces that repeat, such as grass or paper, join up with themselves without
+  a seam.
+- Images without a background use real transparency when the image model can
+  draw it, such as Qwen-Image-2.1 and OpenAI's GPT Image models. For others,
+  Dibber has them drawn on a plain colour and takes it out, also from gaps and
+  glows.
+- Ground tiles and other full pictures lose the white margin and border that
+  image models like to draw around them.
 - Images that belong together, such as spell icons or the pictures beside a
-  page's features, are planned as a set. They share one frame, view and size
-  as well as a look, so they come out as if one person designed them. A new
+  page's features, are planned as a set. They share one frame and view as well
+  as a look, so they come out as if one person designed them. A new
   one that joins the set later matches too.
 - The look you pick is saved in the project as an art guide, the Agent Skill
   `art-style`, with the design of each set. Later images follow it, and you can

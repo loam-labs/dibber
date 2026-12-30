@@ -255,11 +255,11 @@ impl Maker<'_> {
                         },
                         None => self.draw(&ask())?,
                     };
-                    let finish = |r: &[u8]| match &base {
+                    let done = |r: &[u8]| match &base {
                         Some(base) if can_edit => picture::finish_framed(r, base, a.width, a.height),
-                        _ => picture::finish(r, a.width, a.height, a.transparent),
+                        _ => finish(a, r),
                     };
-                    match raw.and_then(|r| finish(&r).map(|p| (r, p))) {
+                    match raw.and_then(|r| done(&r).map(|p| (r, p))) {
                         Ok((raw, png)) => {
                             save(folder, &name, &raw, &png)?;
                             found = true;
@@ -323,7 +323,7 @@ impl Maker<'_> {
                 let png = match &base_raw {
                     Some(base) if can_edit && framed(a) => picture::finish_framed(&raw, base, a.width, a.height)?,
                     Some(base) if can_edit => picture::finish_like(&raw, base, a.width, a.height)?,
-                    _ => picture::finish(&raw, a.width, a.height, a.transparent)?,
+                    _ => finish(a, &raw)?,
                 };
                 Ok((raw, png))
             });
@@ -378,6 +378,12 @@ impl Maker<'_> {
             std::thread::sleep(Duration::from_millis(200).min(total));
         }
     }
+}
+
+/// A drawing of its own, made into the file.
+fn finish(a: &Asset, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let png = picture::finish(raw, a.width, a.height, a.transparent)?;
+    if a.repeats { picture::repeating(&png) } else { Ok(png) }
 }
 
 /// The drawing first: the finished file is what says "done".

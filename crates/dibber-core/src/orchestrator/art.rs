@@ -13,9 +13,9 @@ use crate::assets::desk::{Asked, Desk};
 use crate::assets::judge::in_set;
 use crate::assets::ledger::{Asset, AssetSet, Needed, Series, State, TRY_AGAIN, USE_PLACEHOLDERS};
 use crate::assets::pass::{self, Stop, Told, Work};
-use crate::assets::picture;
 use crate::assets::styles;
 use crate::assets::swap::{AssetSetup, Swap};
+use crate::assets::{picture, references};
 
 /// How long to leave the chat model to another program that took it back.
 const CHAT_CAME_BACK: Duration = Duration::from_secs(120);
@@ -24,8 +24,12 @@ const CHAT_CAME_BACK: Duration = Duration::from_secs(120);
 pub(super) const PICTURES: &str = "\
 Dibber makes the pictures this project needs, with an image model. Right after you propose the tickets it plans every \
 picture from them, and shows the plan to the product manager with your spec. So write no ticket for making, finding or \
-swapping in art, and no placeholder art into a ticket. Each ticket that shows a picture says what it shows and where, \
-and its coder loads the finished file.";
+swapping in art, and no placeholder art into a ticket. Each ticket that shows a picture says what it shows, where, and \
+how large it looks beside the other things. Name no files and no pixel sizes for pictures: the plan sets both, and \
+Dibber adds them to the tickets. After the spec they pick the look from real pictures, so don't offer art styles \
+to choose from. Only when the request says nothing about the look, ask once whether they have a direction in mind, with \
+the options \"No, show me a few looks\" and \"Yes\", and say that a note can describe it, name something it should feel \
+like, or give the path of a picture they like. A direction they gave goes into the tickets in their words.";
 
 /// Who makes images, for the orchestrator (None in its config = nobody).
 #[derive(Clone)]
@@ -74,6 +78,8 @@ pub(super) struct PlanImages {
     /// The look the project has already. None = you pick one (`styles.rs`).
     pub(super) style: Option<String>,
     pub(super) styles_prompt: String,
+    /// Pictures you named as inspiration.
+    pub(super) references: Vec<PathBuf>,
 }
 
 /// What the look at an asset ticket's images needs.
@@ -87,6 +93,7 @@ pub(super) struct Look {
     /// For writing other looks, when you asked for them.
     pub(super) styles_prompt: String,
     pub(super) request: String,
+    pub(super) references: Vec<PathBuf>,
 }
 
 /// Finished images from earlier tickets that new ones are compared with.
@@ -274,6 +281,10 @@ impl Orchestrator {
         let repo = self.cfg.repo.clone();
         let mut ctx = ToolCtx::new(repo.clone(), self.cfg.project.shell_prefix());
         ctx.cancel = cancel;
+        let request = self.request_of(t);
+        let note = t.meta.assets.as_ref().and_then(|s| s.samples.as_ref()?.note.as_deref()).unwrap_or("");
+        // What you say on the card is the latest, so it comes first.
+        let references = references::named(&format!("{note}\n{request}"), &repo);
         Ok(Job {
             spec: roles::build(role, &repo, &self.cfg.project)?,
             input: RunInput::default(),
@@ -289,7 +300,8 @@ impl Orchestrator {
                 set_prompt: roles::load_prompt("asset_set", &repo)?,
                 others: self.finished_images(t),
                 styles_prompt: roles::load_prompt("asset_styles", &repo)?,
-                request: self.request_of(t),
+                request,
+                references,
             })),
         })
     }
@@ -421,11 +433,13 @@ impl Orchestrator {
         if !bases.is_empty() {
             project.push_str(&format!("\nPossible bases for variants:\n{bases}"));
         }
+        let request = format!("{}\n\n{}", t.meta.title, t.section(sections::CONVERSATION).unwrap_or(""));
         Some(PlanImages {
+            references: references::named(&request, repo),
             style,
             styles_prompt: roles::load_prompt("asset_styles", repo).ok()?,
             prompt: roles::load_prompt("asset_planner", repo).ok()?,
-            request: format!("{}\n\n{}", t.meta.title, t.section(sections::CONVERSATION).unwrap_or("")),
+            request,
             project,
         })
     }
@@ -496,8 +510,9 @@ impl Orchestrator {
                 task.append_section(
                     sections::CONTEXT,
                     &format!(
-                        "{when}. Use the ones this ticket needs from their paths, as they are. Don't draw, replace or \
-                         inline your own.\n\n{files}"
+                        "{when}. Use the ones this ticket needs from their paths. They are about twice as large as they \
+                         should look on screen (skill `using-pictures`). Don't draw, replace or inline your \
+                         own.\n\n{files}"
                     ),
                 );
                 let status = task.meta.status;

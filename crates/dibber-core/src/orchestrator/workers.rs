@@ -588,12 +588,18 @@ impl Job {
             return outcome;
         }
         on_event(AgentEvent::Text { text: "\nPlanning the images it needs...\n".into() });
+        let references = if self.provider.vision() { assets::references::load(&p.references) } else { vec![] };
+        if !references.is_empty() {
+            on_event(AgentEvent::Text {
+                text: format!("Looking at the reference pictures you gave ({})...\n", references.len()),
+            });
+        }
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
         let planned = assets::plan::plan(&p.prompt, &p.request, spec, &p.project, &mut ask).and_then(|images| {
             let Some(mut set) = images else { return Ok(None) };
             match &p.style {
                 Some(style) => set.style = style.clone(),
-                None => match assets::styles::offer(&mut set, &p.styles_prompt, &p.request, &mut ask) {
+                None => match assets::styles::offer(&mut set, &p.styles_prompt, &p.request, references, &mut ask) {
                     Ok(()) => {}
                     // The plan is fine without looks to choose from.
                     Err(e) if matches!(*e, Outcome::Failed { .. }) => {}
@@ -645,14 +651,15 @@ impl Job {
         let Some(ImageStep::Look(look)) = self.images.take() else {
             return Outcome::Cancelled;
         };
-        let Look { mut set, folder, prompt, set_prompt, others, styles_prompt, request } = look;
+        let Look { mut set, folder, prompt, set_prompt, others, styles_prompt, request, references } = look;
         let sees = self.provider.vision();
         let events = std::cell::RefCell::new(on_event);
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, &mut |e| (events.borrow_mut())(e));
         let mut say = |text: String| (events.borrow_mut())(AgentEvent::Text { text });
         if set.choosing().is_some() {
             say("Writing other looks...\n".into());
-            return match assets::styles::offer(&mut set, &styles_prompt, &request, &mut ask) {
+            let references = if sees { assets::references::load(&references) } else { vec![] };
+            return match assets::styles::offer(&mut set, &styles_prompt, &request, references, &mut ask) {
                 Ok(()) => Outcome::Images(Box::new(set)),
                 Err(outcome) => *outcome,
             };
