@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/loam-labs/dibber?include_prereleases&sort=semver)](https://github.com/loam-labs/dibber/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The Dibber board for a sample recipe site, with two agents at work, two epics in flight and three decisions waiting on you](docs/images/board.png)
+![The Dibber board for a sample houseplant app, with an agent at work on one ticket, a spec and a merge waiting for approval, and seven tickets done](docs/images/board.png)
 
 Dibber is a desktop kanban board where AI agents do the tickets. You write what
 you want in plain words. Agents turn it into a spec and small tickets, write the
@@ -78,6 +78,21 @@ dependencies.
 
 When an agent gets stuck, the ticket lands in your Inbox with a short summary
 and a few options to pick from. There's one Inbox for all your projects.
+
+Here Dibber has drawn a few plants in different styles and wants to know which
+one to use for the rest:
+
+![A ticket open beside the board, showing sample plant pictures and asking which look all images should have](docs/images/pick-a-look.png)
+
+When a ticket is ready to merge, you can read the diff, comment on lines, send
+it back or approve it:
+
+![The review screen for a ticket, with the changed files on the left, the diff on the right and buttons to approve and merge, request changes or comment](docs/images/review.png)
+
+And this is the app those tickets built. It's a small sample project made on one
+computer, with Qwen 4 writing the code and a local image model drawing the plants:
+
+![The finished sample app, a painted window with six potted plants on the sill and a list of the ones that need water](docs/images/finished-app.jpg)
 
 ## Why not just use a coding agent?
 

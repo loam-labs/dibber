@@ -141,6 +141,7 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- Before and after pictures on a ticket no longer sit below a tall empty gap.
 - Run app works as soon as the first setup has applied itself. The button
   stayed grey until you reopened the project.
 - "Tests don't test it" no longer appears because packages were missing. The

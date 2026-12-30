@@ -905,7 +905,16 @@ impl Workspace {
                         .cursor_pointer()
                         .on_click(move |_, _, cx| cx.open_url(&url))
                         .child(caption)
-                        .child(img(file).w_full().border_1().border_color(c.border))
+                        // An image that is as wide as its column keeps the height of the
+                        // file, so the box gets the picture's shape instead.
+                        .child(
+                            div()
+                                .w_full()
+                                .aspect_ratio(png_shape(&file))
+                                .border_1()
+                                .border_color(c.border)
+                                .child(img(file).size_full()),
+                        )
                         .into_any_element()
                 }
                 None => v_flex()
@@ -1330,9 +1339,22 @@ fn render_checks(t: &Ticket, c: Colors) -> AnyElement {
         .into_any_element()
 }
 
+/// Width over height of a PNG file, from its first bytes. A screen's shape
+/// when it can't be read.
+fn png_shape(file: &std::path::Path) -> f32 {
+    use std::io::Read;
+    let mut head = [0u8; 24];
+    let read = std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut head));
+    let side = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    if read.is_err() || !head.starts_with(b"\x89PNG") || side(16) == 0 || side(20) == 0 {
+        return 1.6;
+    }
+    side(16) as f32 / side(20) as f32
+}
+
 #[cfg(test)]
 mod tests {
-    use super::hard_breaks;
+    use super::{hard_breaks, png_shape};
 
     #[test]
     fn keeps_scenario_lines_apart_but_not_code_or_paragraph_gaps() {
@@ -1340,5 +1362,18 @@ mod tests {
         let out = hard_breaks(md);
         assert!(out.starts_with("Scenario: Run counted  \nGIVEN a player  \nWHEN it ends\n\nNext\n```"), "{out}");
         assert!(out.contains("let a = 1;\nlet b = 2;\n```"), "code fences untouched: {out}");
+    }
+
+    #[test]
+    fn a_screenshot_keeps_its_shape() {
+        let file = std::env::temp_dir().join(format!("dibber-shape-{}.png", std::process::id()));
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend([0, 0, 1, 0x86, 0, 0, 3, 0x4c]); // 390 x 844, a phone
+        std::fs::write(&file, &png).unwrap();
+        assert!((png_shape(&file) - 390. / 844.).abs() < 0.001);
+        std::fs::write(&file, "not a picture").unwrap();
+        assert_eq!(png_shape(&file), 1.6);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(png_shape(&file), 1.6);
     }
 }
