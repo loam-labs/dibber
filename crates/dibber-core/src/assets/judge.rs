@@ -118,7 +118,9 @@ pub fn judge(
 fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut AskModel) -> Result<(), Box<Outcome>> {
     // The best version so far competes with the new ones.
     let mut names = a.made.clone();
-    let earlier = a.best.clone().filter(|b| !names.contains(b));
+    // Not the one you sent back: it won again, and a slime kept its legs.
+    let refused = a.round == 0 && !a.asked.is_empty();
+    let earlier = a.best.clone().filter(|b| !names.contains(b) && !refused);
     names.extend(earlier.clone());
     let (mut images, mut finished) = (vec![], vec![]);
     names.retain(|n| {
@@ -136,6 +138,13 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     }
     if let Some(b) = &a.based_on {
         text.push_str(&format!("It was made by changing another image. The change: {}\n", b.change.trim()));
+    }
+    if !a.asked.is_empty() {
+        text.push_str(&format!(
+            "The product manager sent an earlier version back and said: {}\nWhat of that is about this picture has to be \
+             met, and goes before the other wishes.\n",
+            a.asked
+        ));
     }
     if let Some(l) = a.looks.last().filter(|l| !l.defect.is_empty()) {
         text.push_str(&format!("The last look found this defect: {}\n", l.defect));
@@ -462,6 +471,24 @@ mod tests {
         assert_eq!(states(json!([odd(2), odd(4)])), set, "yours, old ones and ones out of rounds stay");
         assert_eq!(states(json!([odd(1), odd(2), odd(3)])), set, "most of them can't be odd");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_you_sent_back_cannot_win_and_your_words_are_heard() {
+        let mut set = made();
+        set.items[0].best = Some("old".into());
+        set.items[0].send_back("No legs");
+        (set.items[0].state, set.items[0].made) = (State::Made, vec!["new".into()]);
+        let fix =
+            json!({ "saw": "a crow", "best": 1, "verdict": "redo", "defect": "legs", "instruction": "A round ball" });
+        let asked = run(&mut set, true, vec![verdict(fix)]);
+        assert!(asked[0].contains("said: No legs") && !asked[0].contains("best one from before"), "{}", asked[0]);
+        assert_eq!(set.items[0].best.as_deref(), Some("new"));
+        // The next round still knows, and now the best so far takes part.
+        (set.items[0].state, set.items[0].made) = (State::Made, vec!["newer".into()]);
+        set.items[0].best = Some("old".into());
+        let asked = run(&mut set, true, vec![verdict(json!({ "saw": "a ball", "best": 1, "verdict": "accept" }))]);
+        assert!(asked[0].contains("said: No legs") && asked[0].contains("best one from before"), "{}", asked[0]);
     }
 
     #[test]

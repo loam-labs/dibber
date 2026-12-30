@@ -35,8 +35,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   a seam.
 - Images without a background use real transparency when the image model can
   draw it, such as Qwen-Image-2.1 and OpenAI's GPT Image models. For others,
-  Dibber has them drawn on a plain colour and takes it out, also from gaps and
-  glows.
+  Dibber has them drawn on a plain colour and takes it out, also from gaps,
+  glows and painted shadows.
 - Ground tiles and other full pictures lose the white margin and border that
   image models like to draw around them.
 - Images that belong together, such as spell icons or the pictures beside a

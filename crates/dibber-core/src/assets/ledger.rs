@@ -82,6 +82,9 @@ pub struct Asset {
     /// What the next round should do differently.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,
+    /// What you said when you last sent it back. It counts in every later round.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
     /// What each look said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<Look>,
@@ -244,6 +247,7 @@ impl Asset {
             repeats: false,
             prompt: prompt.trim().to_string(),
             based_on: None,
+            asked: String::new(),
             series: None,
             needed: Needed::default(),
             used_by: vec![],
@@ -377,6 +381,7 @@ impl Asset {
     /// Start over with what you asked for: your word resets the count.
     pub fn send_back(&mut self, note: &str) {
         self.round = 0;
+        self.asked = note.trim().to_string();
         self.made.clear();
         self.state = State::Wanted;
         self.change = (!note.trim().is_empty()).then(|| Change {

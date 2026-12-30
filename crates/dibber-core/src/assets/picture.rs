@@ -27,9 +27,11 @@ const NEAR: f32 = 48.0;
 /// The same for the heart of a patch enclosed by the subject, such as between
 /// its legs. Stricter: it could be part of the subject.
 const ENCLOSED: f32 = 24.0;
-/// How dark a shadow on the backdrop gets. Darker is a colour of its own: a
-/// purple monster is no shadow.
+/// How dark a soft shadow on the backdrop gets. Darker is a colour of its own:
+/// a purple monster is no shadow.
 const DARKEST: f32 = 0.7;
+/// The same for a painted shadow on the ground (`ground_shadow`).
+const PAINTED: f32 = 0.45;
 
 /// Turn what the model drew into the asset: background out if it should be
 /// transparent, scaled to `width` x `height`, as PNG. Err = what is wrong
@@ -253,7 +255,7 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
     // On a dark backdrop all colours are closer together: a wizard lost the
     // staff he held. So there, less counts as the same.
     let zoom = back.contrast();
-    let far: Vec<f32> = img.enumerate_pixels().map(|(x, y, p)| back.distance(x, y, p) * zoom).collect();
+    let far: Vec<f32> = img.enumerate_pixels().map(|(x, y, p)| back.distance(x, y, p, DARKEST) * zoom).collect();
 
     // From the edges inwards, through everything that looks like backdrop.
     let mut out = vec![false; wu * hu];
@@ -264,6 +266,7 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
         return Err("the subject is cut off at the edge of the picture, or the background isn't plain".into());
     }
     flood(&edge, &mut out, wu, |i| far[i] < NEAR);
+    ground_shadow(img, &back, zoom, &mut out);
 
     // Patches the subject encloses, if they are clearly backdrop and not specks.
     let mut seen = out.clone();
@@ -327,6 +330,32 @@ fn cut_out(img: &RgbImage) -> Result<(RgbaImage, (u32, u32)), String> {
         return Err("there is nothing in it but background".into());
     }
     Ok((imageops::crop_imm(&cut, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image(), (x0, y0)))
+}
+
+/// A shadow painted on the ground is darker than what else counts as backdrop.
+/// Its colour can't tell it from a purple subject, but it lies low and is
+/// smaller than what casts it.
+fn ground_shadow(img: &RgbImage, back: &Backdrop, zoom: f32, out: &mut [bool]) {
+    let width = img.width() as usize;
+    let rows = || (0..out.len()).filter(|i| !out[*i]).map(|i| i / width);
+    let (Some(top), Some(bottom)) = (rows().min(), rows().max()) else { return };
+    let subject = rows().count();
+    let is_shadow = |i: usize| {
+        let (x, y) = ((i % width) as u32, (i / width) as u32);
+        i / width > (top + bottom) / 2 && back.distance(x, y, img.get_pixel(x, y), PAINTED) * zoom < NEAR
+    };
+    // It starts beside pixels that are out already.
+    let beside = |i: usize| {
+        [i.checked_sub(1), i.checked_sub(width), Some(i + 1), Some(i + width)]
+            .into_iter()
+            .flatten()
+            .any(|j| out.get(j) == Some(&true))
+    };
+    let from: Vec<usize> = (0..out.len()).filter(|i| !out[*i] && beside(*i)).collect();
+    let mut with = out.to_vec();
+    if flood(&from, &mut with, width, is_shadow).len() * 3 < subject {
+        out.copy_from_slice(&with);
+    }
 }
 
 /// Light around the subject, such as a glowing crystal's, fades into the
@@ -458,13 +487,14 @@ impl Backdrop {
 
     /// How far a pixel is from the backdrop there, ignoring brightness: a
     /// shadow on the backdrop is still backdrop.
-    fn distance(&self, x: u32, y: u32, p: &Rgb<u8>) -> f32 {
+    fn distance(&self, x: u32, y: u32, p: &Rgb<u8>, darkest: f32) -> f32 {
         let back = self.at(x, y);
         let p: [f32; 3] = p.0.map(f32::from);
         let dot = |m: &[f32; 3], n: &[f32; 3]| m.iter().zip(n).map(|(s, t)| s * t).sum::<f32>();
-        let k = (dot(&p, &back) / dot(&back, &back).max(1.0)).clamp(DARKEST, 1.2);
+        let k = (dot(&p, &back) / dot(&back, &back).max(1.0)).clamp(darkest, 1.2);
         let off: [f32; 3] = std::array::from_fn(|i| p[i] - k * back[i]);
-        dot(&off, &off).sqrt()
+        // In the dark all colours come closer together, so there it has to match better.
+        dot(&off, &off).sqrt() * (DARKEST / k).max(1.0).powi(2)
     }
 }
 
@@ -671,6 +701,25 @@ pub(crate) mod tests {
         let alpha = |x: u32| img.get_pixel(x, 80).0[3];
         assert!(alpha(80) == 255 && (90..110).contains(&alpha(10)) && img.get_pixel(1, 1).0[3] == 0);
         assert!(finish(&disc(|r| Rgba([9, 9, 9, if r < 150.0 { 255 } else { 0 }])), 64, 64, true).is_err(), "cut off");
+    }
+
+    #[test]
+    fn a_dark_painted_shadow_goes_whole() {
+        // Colours of a real drawing: only the middle of its shadow went, and
+        // the rest was a hook beside a boulder that no new drawing got rid of.
+        let raw = RgbImage::from_fn(200, 150, |x, y| {
+            let inside = |cx: f32, cy: f32, rx: f32, ry: f32| {
+                ((x as f32 - cx) / rx).powi(2) + ((y as f32 - cy) / ry).powi(2) < 1.0
+            };
+            match () {
+                _ if inside(90.0, 70.0, 37.0, 27.0) => Rgb([140, 138, 150]),
+                _ if inside(90.0, 70.0, 40.0, 30.0) => Rgb([17, 14, 16]),
+                _ if inside(110.0, 95.0, 45.0, 14.0) => Rgb([152, 1, 91]),
+                _ => Rgb([255, 20, 182]),
+            }
+        });
+        let (cut, _) = cut_out(&raw).unwrap();
+        assert!(cut.width() <= 82 && cut.height() <= 62, "only the boulder is left: {:?}", cut.dimensions());
     }
 
     #[test]
