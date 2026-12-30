@@ -44,9 +44,8 @@ Yes, with an image model you run or rent behind an OpenAI-compatible images
 API. Pick it in Settings under **Models**. Dibber plans the images with the
 spec, lets you pick their look from a few samples, makes the rest in one batch,
 looks at each one and corrects what is wrong.
-It makes single still images. Audio, video and 3D aren't there yet. A
-background that repeats may show a seam, because image models rarely draw edges
-that match.
+It makes single still images. Audio, video and 3D aren't there yet. A surface
+that repeats, such as grass, is joined up with itself so it shows no seam.
 
 ### Is Anthropic's API supported?
 Today, through an OpenAI-compatible gateway such as OpenRouter. A native
