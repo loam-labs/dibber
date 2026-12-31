@@ -1,7 +1,8 @@
-# CI. Every pull request and every push to main runs the same gates on Linux,
-# Windows and macOS: format, clippy, the whole workspace's tests, a debug build
-# and its smoke test. cargo-deny runs next to them. Run the same gates locally
+# CI. Every pull request and every push to main runs the same gates on Linux
+# and Windows: format, clippy, the whole workspace's tests, a debug build and
+# its smoke test. cargo-deny runs next to them. Run the same gates locally
 # before pushing (AGENTS.md).
+# - macOS runs every night in macos.yml and blocks nothing.
 # - Docs-only changes skip the heavy jobs. A newer push cancels the older run.
 # - The "ci" job at the end always reports and is the one required check in
 #   branch protection, so docs-only pull requests can still merge.
@@ -63,7 +64,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # TODO: put macos-latest back here and drop macos.yml once GitHub has
+        # enough arm64 Macs again: when the nightly arm64 job has got a machine
+        # every night for two weeks.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

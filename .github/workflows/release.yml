@@ -132,8 +132,10 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          # Both on Intel: arm64 Macs are scarce, and a job that gets none
+          # stops the release (see macos.yml).
+          - { os: macos-26-intel, target: aarch64-apple-darwin }
+          - { os: macos-26-intel, target: x86_64-apple-darwin }
           # The oldest supported runner, so the binary runs on older glibc.
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
@@ -164,8 +166,8 @@ jobs:
         run: bash script/linux-deps.sh
       - run: cargo build --release --locked -p dibber-app --target "$TARGET"
       - name: Smoke test
-        # The x64 Mac build is cross-compiled on an arm64 runner and can't run.
-        if: matrix.target != 'x86_64-apple-darwin'
+        # The arm64 Mac build is cross-compiled on an Intel runner and can't run.
+        if: matrix.target != 'aarch64-apple-darwin'
         shell: bash
         run: |
           bin="./target/$TARGET/release/dibber"
