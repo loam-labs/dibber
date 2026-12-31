@@ -323,7 +323,8 @@ fn ask(t: &Ticket) -> (String, String, usize) {
         }
         Status::MergeReview => {
             let summary = first_line(t.section(sections::SUMMARY).unwrap_or(""));
-            ("Approve the merge".into(), waiting_reason(t, sections::REVIEW_LOG).unwrap_or(summary), 0)
+            let detail = conflict_line(t).or_else(|| waiting_reason(t, sections::REVIEW_LOG)).unwrap_or(summary);
+            ("Approve the merge".into(), detail, 0)
         }
         Status::Acceptance => {
             let detail = match t.meta.demo.as_ref() {
@@ -344,6 +345,18 @@ fn ask(t: &Ticket) -> (String, String, usize) {
         },
         _ => (String::new(), String::new(), 0),
     }
+}
+
+/// Approved but no longer mergeable: what approving does then.
+pub fn conflict_line(t: &Ticket) -> Option<String> {
+    let files = match t.meta.conflicts.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [first, rest @ ..] => {
+            format!("{first} and {} other file{}", rest.len(), if rest.len() == 1 { "" } else { "s" })
+        }
+    };
+    Some(format!("Conflicts with newer work in {files}. If you approve, the coder resolves that first."))
 }
 
 /// The latest "Waiting for you because ..." note (see `workflow::note_waiting`).
@@ -405,6 +418,19 @@ mod tests {
         ticket.meta.status = Status::MergeReview;
         ticket.meta.updated += chrono::Duration::seconds(3);
         assert!(!sent.hides(&items([&ticket], &cfg, &est)[0]), "it asks something new");
+    }
+
+    #[test]
+    fn a_conflict_is_said_before_you_approve() {
+        let (cfg, est) = (PriorityConfig::default(), Estimates::guesses(&crate::config::ForecastConfig::default()));
+        let mut ticket = t("T-001", Status::MergeReview);
+        ticket.set_section(sections::REVIEW_LOG, "**Waiting for you because** it's size M.");
+        ticket.meta.conflicts = vec!["a.rs".into(), "b.rs".into()];
+        let detail = items([&ticket], &cfg, &est).remove(0).detail;
+        assert_eq!(
+            detail,
+            "Conflicts with newer work in a.rs and 1 other file. If you approve, the coder resolves that first."
+        );
     }
 
     #[test]

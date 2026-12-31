@@ -271,6 +271,7 @@ impl Workspace {
                 Status::MergeReview => {
                     actions = actions
                         .child(div().text_color(c.needs_you).child("The reviewer approved this. Merge it?"))
+                        .children(inbox::conflict_line(t).map(|line| div().text_color(c.fg2).child(line)))
                         .child(
                             Button::new("review-changes-open")
                                 .primary()
