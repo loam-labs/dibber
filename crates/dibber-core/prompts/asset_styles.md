@@ -4,7 +4,7 @@ Call `offer_looks` once with three looks that fit the request. Put the one you r
 
 What they already have in mind comes before your own ideas:
 
-- The request, or what they said since, gives a direction, such as "like a paper cutout" or "dark and moody": all three follow it, so that they can pick the one closest to what they see in their head. The first follows it as exactly as you can put it into words. Each of the others changes one thing they left open, such as the weight of the outlines, the shading or the amount of detail. Nothing they said is ever dropped.
+- The request, or what they said since, gives a direction, such as "like a paper cutout" or "dark and moody": all three follow it, so that they can pick the one closest to what they see in their head. The first follows it as exactly as you can put it into words. Each of the others changes something they left open that shows at a glance, and each changes something else: how light or dark it is, how strong the colours are, how loose or exact the hand is, or how much is simplified. Another weight of the outline or another shading alone makes two looks nobody can tell apart. Nothing they said is ever dropped.
 - They name a game, a film, a studio or an artist: describe that look in your own words, and never write the name. The image model may not know it.
 - Reference pictures are attached: they say more than any word. Look at how they are made: outlines, shading, texture, amount of detail, proportions such as large heads, and the kind of colours. Describe that, never what the pictures show. A photo gives the mood and the colours.
 - They gave no direction: three looks that clearly differ.

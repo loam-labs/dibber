@@ -54,6 +54,8 @@ pub struct Item {
     pub score: f32,
     /// The refiner's questions, so none is answered without being seen.
     pub questions: Vec<Question>,
+    /// It asks you to pick a look, which nobody can do from the names alone.
+    pub pictures: bool,
     /// When it started waiting (its last change).
     pub since: DateTime<Utc>,
     /// Decisions you can make right in the Inbox, one key each.
@@ -244,6 +246,7 @@ pub fn items<'a>(board: impl IntoIterator<Item = &'a Ticket>, cfg: &PriorityConf
                 held_secs: own + dependents.iter().map(|d| est.agent_secs(d.meta.size)).sum::<f64>(),
                 score: priority::score(t, cfg).score,
                 questions: t.meta.questions.clone(),
+                pictures: t.meta.assets.as_ref().is_some_and(|s| s.choosing().is_some()),
                 since: t.meta.updated,
                 actions,
                 send_back,

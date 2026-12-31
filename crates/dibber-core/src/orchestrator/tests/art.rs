@@ -383,6 +383,9 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
     assert_eq!(set(&w.board["T-004"]).style, "Flat", "the look it was made in");
     let crow = &set(&w.board["T-004"]).items[0];
     assert_eq!((crow.best.as_deref(), crow.round), (Some("0-sent"), 2), "counts toward the same limit");
+    let folder = w.repo.join(DIBBER_DIR).join("assets/T-004");
+    let shown = |l: &crate::assets::ledger::Look| folder.join(format!("{}.png", l.image.as_ref().unwrap())).exists();
+    assert!(crow.looks.len() == 3 && crow.looks.iter().all(shown), "with the pictures: {:?}", crow.looks);
     assert_eq!(made(&p, "edit: Make it lighter"), 2);
     let seen = format!("{:?}", model.seen.lock().unwrap().last().unwrap());
     assert!(seen.contains("Lost on the dark sky"), "{seen:.900}");

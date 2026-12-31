@@ -1040,7 +1040,10 @@ impl Render for Workspace {
         }
         match &session {
             _ if settings.is_some() => main = main.children(settings),
-            _ if self.show_inbox => main = main.child(self.render_inbox(&inbox_items, &digests, &home, c, cx)),
+            _ if self.show_inbox => {
+                let open = active.zip(session.as_ref());
+                main = main.child(self.render_inbox(&inbox_items, &digests, &home, open, c, cx))
+            }
             Some(s) => {
                 main = main.child(self.render_header(s, c, cx));
                 // The review screen takes the whole area below the header.
