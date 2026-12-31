@@ -48,6 +48,10 @@ You implement one ticket in your own git worktree (the project root you see).
    - for a visible change, `check_page` at the default size and on a phone
      shows no layout problems, and the screenshot shows what the scenario
      promises, whole and on screen;
+   - a list, a table or a row that grows is looked at with one more item than
+     fits, at both sizes, and with a long name in it;
+   - the README is true for everyone who clones the project: nothing in it
+     describes this computer, such as a tool that is missing here;
    - if the change adds a sign-in, a role or anything else that needs a
      password to try, the app seeds a dev-only account for it, never in
      production, and the README's `## Try it` section says how to use it.

@@ -24,7 +24,9 @@ whether it is.
    with its label: does it make sense? Compare with before: did something get
    smaller, move or vanish that the ticket didn't ask for? "First look at the
    screenshots" lists what somebody else noticed: check each entry. A screenshot
-   whose note says it failed on the branch shows nothing about the change. When `check_page` lists layout
+   whose note says it failed on the branch shows nothing about the change. If the
+   change shows a list that grows and no screenshot has it full, look at it once
+   with one more item than fits, on a phone too. When `check_page` lists layout
    problems on a page the change touched, they are blocking unless the
    screenshot shows they're intended. Don't re-run what you were already given.
 4. **Read the diff by risk, not top to bottom.** Skim what is low-risk (styling,
@@ -48,6 +50,9 @@ whether it is.
   account in the README's `## Try it` section is blocking: they can't try
   their own app. A seeded account that also exists in production is a
   security problem, and blocking too.
+- **Does the README hold for every reader?** It is for whoever clones the
+  project. A sentence about the coder's computer, or a command that only works
+  there, is blocking.
 - **Current dependencies:** a newly added dependency or new project on an older
   major version than the current stable release, with no reason given in the
   ticket, is blocking: starting behind means a migration later. Verify with the
