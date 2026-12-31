@@ -154,6 +154,9 @@ fn a_conflict_is_left_open_and_the_coder_resolves_it_by_editing_files() {
     w.wait("T-002", Status::MergeReview);
     w.human("T-001", HumanAction::ApproveMerge);
     w.wait("T-001", Status::Done);
+    // You hear about it before you approve.
+    let t = w.wait_until("T-002", "a known conflict", |t| !t.meta.conflicts.is_empty());
+    assert_eq!((t.meta.status, t.meta.conflicts), (Status::MergeReview, vec!["same.txt".to_string()]));
 
     w.human("T-002", HumanAction::ApproveMerge);
     let t = w.wait("T-002", Status::ChangesRequested);
@@ -163,7 +166,8 @@ fn a_conflict_is_left_open_and_the_coder_resolves_it_by_editing_files() {
     assert_eq!(t.meta.open_items, vec!["M1".to_string()]);
 
     // The coder's fix round runs and resolves it; Dibber finishes the merge.
-    w.wait_until("T-002", "back in merge review", |t| t.meta.status == Status::MergeReview);
+    let t = w.wait_until("T-002", "back in merge review", |t| t.meta.status == Status::MergeReview);
+    assert!(t.meta.conflicts.is_empty(), "resolved: {:?}", t.meta.conflicts);
     w.human("T-002", HumanAction::ApproveMerge);
     w.wait("T-002", Status::Done);
     assert_eq!(std::fs::read_to_string(w.repo.join("same.txt")).unwrap(), "one\ntwo\n", "both changes landed");

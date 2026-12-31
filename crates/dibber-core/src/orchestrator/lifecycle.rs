@@ -79,13 +79,18 @@ impl Orchestrator {
     /// Save a ticket, record the transition, commit, and tell the UI.
     pub(super) fn save(
         &mut self,
-        t: Ticket,
+        mut t: Ticket,
         from: Option<Status>,
         actor: &str,
         run: Option<(&str, &Usage)>,
     ) -> Result<()> {
         let id = t.id().to_string();
         let to = t.meta.status;
+        if to != Status::MergeReview {
+            t.meta.conflicts.clear();
+        } else if from != Some(to) {
+            t.meta.conflicts = self.conflicts(&t);
+        }
         self.board.save(t.clone())?;
 
         if from != Some(to) {

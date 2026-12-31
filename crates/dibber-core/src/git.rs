@@ -75,6 +75,23 @@ pub fn base_moved(repo: &Path, base: &str, branch: &str, except: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// The files outside `except` that would conflict if `branch` merged into
+/// `base`. Tried without a checkout. Empty when it would merge, and when git
+/// can't tell: `merge-tree --write-tree` needs git 2.38.
+pub fn conflicts(repo: &Path, base: &str, branch: &str, except: &str) -> Vec<String> {
+    let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, branch];
+    match git_raw(repo, &args) {
+        // The tree it made comes first. A failure other than a conflict prints none.
+        Ok((false, out, _)) => out
+            .split('\0')
+            .skip(1)
+            .filter(|f| !f.is_empty() && !f.starts_with(&format!("{except}/")))
+            .map(str::to_string)
+            .collect(),
+        _ => vec![],
+    }
+}
+
 /// The commit a local branch points at (full sha), if the branch exists.
 pub fn branch_head(repo: &Path, branch: &str) -> Option<String> {
     git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).ok().map(|s| s.trim().to_string())

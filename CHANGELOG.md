@@ -108,6 +108,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   one typed while approving a merge is kept in the review log.
 - The Inbox lists every question with its recommended answer, so you see what
   you accept. The note field grows with your text.
+- The Inbox and the ticket say when a change you are asked to approve conflicts
+  with work that merged since, and in which files.
 
 ### Changed
 

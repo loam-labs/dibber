@@ -414,6 +414,10 @@ pub struct Meta {
     /// (see `onboarding::fix_for`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_fix: Option<String>,
+    /// In merge review: the files that would conflict with the base branch, so
+    /// you know before you approve. Looked at again after every merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
     /// Local merges: the branch commit whose checks (run after Dibber merged
     /// the base into the branch) haven't answered yet. Survives a restart, so
     /// an interrupted check is run again instead of being skipped. On a
@@ -502,6 +506,7 @@ impl Ticket {
                 setup: None,
                 trust: None,
                 trunk_fix: false,
+                conflicts: vec![],
                 setup_fix: None,
                 checks_owed: None,
                 demo: None,

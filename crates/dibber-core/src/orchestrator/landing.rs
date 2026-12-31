@@ -133,6 +133,7 @@ impl Orchestrator {
             self.setup_fp = None;
             // e.g. a local merge means the remote is now behind: warn with steps.
             self.check_setup();
+            self.recheck_conflicts();
             // The base branch changed: does it still pass?
             self.check_trunk(&id);
         }
