@@ -139,7 +139,7 @@ pub fn steps_schema(description: &str) -> Value {
 }
 
 /// The steps, then the script a model gives next to them instead of as a step.
-/// It was ignored without a word once, and a demo spent 20 turns on scripts
+/// It was ignored without a word once, and a walkthrough spent 20 turns on scripts
 /// that never ran.
 fn all_steps(args: &Value) -> Result<Vec<Step>> {
     let mut steps = parse_steps(args.get("steps"))?;

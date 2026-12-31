@@ -29,9 +29,9 @@
 //! create backlog proposals.
 //!
 //! A request whose last ticket is done goes to `acceptance`, and the scheduler
-//! starts a demo run for it (keyed by the request's id in `running`, one at a
-//! time, in the detached `_demo` worktree of the merged base): it walks the
-//! request's scenarios and writes the Demo card; you accept or reply.
+//! starts a walkthrough for it (keyed by the request's id in `running`, one at a
+//! time, in the detached `_walkthrough` worktree of the merged base): it walks the
+//! request's scenarios and writes the Walkthrough card; you accept or reply.
 //!
 //! Merging is either local (`git merge --no-ff` into the base branch) or a
 //! GitHub pull request: the branch is pushed, a PR is opened, and the ticket
@@ -58,7 +58,6 @@ use crate::ceremonies::{self, Ceremony, CeremonyInfo, LastRun};
 use crate::command_times::CommandTimes;
 use crate::config::{DIBBER_DIR, GlobalConfig, MergeMode, ProjectConfig, dibber_home, init_project};
 use crate::decisions;
-use crate::demo;
 use crate::digest;
 use crate::docs;
 use crate::escalation::{Choice, Escalation};
@@ -82,6 +81,7 @@ use crate::tdd;
 use crate::ticket::{Kind, LeadKind, LeadStatus, Priority, PriorityClass, Status, Ticket, sections};
 use crate::tools::ToolCtx;
 use crate::trust;
+use crate::walkthrough;
 use crate::workflow::{self, Effect, HumanAction, Outcome, Role, Rules, TicketDraft};
 
 mod acceptance;
@@ -295,7 +295,7 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
             queued_chats: vec![],
             not_isolated: None,
             foreign_tickets: 0,
-            demo_base: HashMap::new(),
+            walkthrough_base: HashMap::new(),
             images_hold: None,
             pass_thread: None,
             setup: GitSetup {
@@ -542,8 +542,8 @@ struct Orchestrator {
     /// Tickets on the remote's board that aren't on ours, last we looked
     /// (`shared_board.rs`): say so when the number grows.
     foreign_tickets: usize,
-    /// Running demos: the base branch and commit each one walks (for its card).
-    demo_base: HashMap<String, (String, String)>,
+    /// Running walkthroughs: the base branch and commit each one walks (for its card).
+    walkthrough_base: HashMap<String, (String, String)>,
     /// No pass before this: another program uses the chat model (`art.rs`).
     images_hold: Option<Instant>,
     /// The last pass. It outlives its tickets: it still brings the chat model back.
@@ -559,9 +559,9 @@ const MODEL_RECHECK: Duration = Duration::from_secs(60);
 /// Folder name (under the worktrees dir) and services id of the base branch's check.
 const TRUNK: &str = "_trunk";
 
-/// Folder (under the worktrees dir) and services id of the demo run's checkout
-/// of the merged base. One demo at a time shares it.
-const DEMO: &str = "_demo";
+/// Folder (under the worktrees dir) and services id of the walkthrough's checkout
+/// of the merged base. One walkthrough at a time shares it.
+const WALKTHROUGH: &str = "_walkthrough";
 
 /// `running` key of a ceremony run.
 const CEREMONY: &str = "ceremony:";
@@ -643,7 +643,7 @@ impl Orchestrator {
         ctx.volume = project.toolchain.volume();
         // The tree's own devcontainer.json (its branch may add or change one):
         // `start_services` brings the container up. Named after the ticket,
-        // or the tree (`_trunk`, `_demo`, `_onboard`), or `main` for your checkout.
+        // or the tree (`_trunk`, `_walkthrough`, `_onboard`), or `main` for your checkout.
         let owner = match ticket {
             Some(id) => id.to_string(),
             None if ctx.root == self.cfg.repo => "main".to_string(),

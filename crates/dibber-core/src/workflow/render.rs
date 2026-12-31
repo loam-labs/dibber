@@ -124,14 +124,14 @@ pub(super) fn render_proposal(p: &SpecProposal) -> Result<String> {
 pub fn follow_up_text(original: &Ticket, reply: &str) -> String {
     let mut text = format!(
         "{}\n\nThis follows up {} \"{}\": its tickets are done, but you said it didn't work out. \
-         Its spec, conversation and demo are in `.dibber/tickets/{}-*.md`.",
+         Its spec, conversation and walkthrough are in `.dibber/tickets/{}-*.md`.",
         reply.trim(),
         original.id(),
         original.meta.title,
         original.id()
     );
-    if let Some(d) = original.meta.demo.as_ref().filter(|d| !d.failed.is_empty()) {
-        text.push_str("\n\nScenarios that failed in the demo:\n");
+    if let Some(d) = original.meta.walkthrough.as_ref().filter(|d| !d.failed.is_empty()) {
+        text.push_str("\n\nScenarios that failed in the walkthrough:\n");
         for f in &d.failed {
             text.push_str(&format!("- {f}\n"));
         }

@@ -41,9 +41,9 @@ pub enum Role {
     /// The one-time run that proposes a new project's checks, preview,
     /// services and AGENTS.md (see `onboarding.rs`).
     Onboarder,
-    /// The sprint review: walks a finished request's scenarios on the merged
-    /// base and reports which ones work (see `demo.rs`).
-    Demo,
+    /// Uses a finished request like its user would: walks its scenarios on the
+    /// merged base and reports which ones work (see `walkthrough.rs`).
+    Tester,
     /// The project chat: answers your questions about the project from
     /// what it reads, read-only (see `ask.rs`).
     Assistant,
@@ -64,7 +64,7 @@ impl Role {
             Role::Ceremony => "ceremony",
             Role::Skillsmith => "skillsmith",
             Role::Onboarder => "onboarder",
-            Role::Demo => "demo",
+            Role::Tester => "tester",
             Role::Assistant => "assistant",
             Role::Artist => "artist",
         }
@@ -159,10 +159,10 @@ pub enum Outcome {
     /// Onboarder: the project's setup, for the human to approve. Dibber
     /// checks the commands before it becomes a card (`onboarding.rs`).
     ProposeSetup(Box<crate::onboarding::SetupDraft>),
-    /// Demo: one answer per scenario of the request, from walking it on the
-    /// merged base. Becomes the request's Demo card (`demo.rs`).
-    SubmitDemo {
-        scenarios: Vec<DemoScenario>,
+    /// Walkthrough: one answer per scenario of the request, from walking it on the
+    /// merged base. Becomes the request's Walkthrough card (`walkthrough.rs`).
+    SubmitWalkthrough {
+        scenarios: Vec<ScenarioResult>,
         /// A few sentences for the product manager: did the request work?
         #[serde(default)]
         summary: String,
@@ -212,9 +212,9 @@ pub struct SuggestedRequest {
     pub text: String,
 }
 
-/// The demo's answer for one scenario of the request.
+/// The tester's answer for one scenario of the request.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct DemoScenario {
+pub struct ScenarioResult {
     /// The scenario's name (or its number in the list the run was given).
     pub scenario: String,
     pub passed: bool,
@@ -537,8 +537,8 @@ pub enum HumanAction {
     Reply {
         text: String,
     },
-    /// Acceptance: walk the scenarios again (the demo failed or was stale).
-    RerunDemo,
+    /// Acceptance: walk the scenarios again (the walkthrough failed or was stale).
+    RerunWalkthrough,
 }
 
 /// Side effects the orchestrator must perform after a transition.
@@ -551,7 +551,7 @@ pub enum Effect {
     StartMerge,
     /// The human wrote in an escalation's chat: start the agent's reply.
     StartChat,
-    /// The human replied to a demo instead of accepting: file this text as a
+    /// The human replied to a walkthrough instead of accepting: file this text as a
     /// follow-up request. Done before the request is saved, so it can name it.
     FollowUp(String),
     /// A skill proposal was approved (now `merging`): the orchestrator
@@ -638,7 +638,7 @@ pub fn is_allowed(from: Status, to: Status) -> bool {
         AwaitingUser => matches!(to, Intake | Dismissed),
         SpecReview => matches!(to, FannedOut | Intake | Dismissed),
         FannedOut => matches!(to, Acceptance | Done | Dismissed),
-        // Back to work: Dibber fixes what the demo found.
+        // Back to work: Dibber fixes what the walkthrough found.
         Acceptance => matches!(to, Done | Dismissed | FannedOut),
         Todo => matches!(to, InProgress | Backlog | Dismissed),
         InProgress => matches!(to, Review | NeedsHuman | Todo | ChangesRequested),
@@ -1082,21 +1082,21 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
             return Ok(Effect::StartChat);
         }
         (Acceptance, HumanAction::Accept) => {
-            t.append_section(sections::DEMO, "**Accepted by you.**");
+            t.append_section(sections::WALKTHROUGH, "**Accepted by you.**");
             move_to(t, Done)?;
         }
         (Acceptance, HumanAction::Reply { text }) => {
             if text.trim().is_empty() {
                 bail!("write what didn't work first (or accept the request)");
             }
-            t.append_section(sections::DEMO, &format!("**You replied:** {}", text.trim()));
+            t.append_section(sections::WALKTHROUGH, &format!("**You replied:** {}", text.trim()));
             move_to(t, Done)?;
             return Ok(Effect::FollowUp(text.trim().to_string()));
         }
-        // Clearing the numbers is the whole request: the scheduler starts a demo
+        // Clearing the numbers is the whole request: the scheduler starts a walkthrough
         // for an Acceptance request that has none.
-        (Acceptance, HumanAction::RerunDemo) => {
-            t.meta.demo = None;
+        (Acceptance, HumanAction::RerunWalkthrough) => {
+            t.meta.walkthrough = None;
             t.touch();
         }
         (status, action) => bail!("{}: {action:?} is not possible in {status}", t.id()),
@@ -1104,12 +1104,15 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
     Ok(Effect::None)
 }
 
-/// The autonomy dial let a demo where everything passed through: accept the
+/// The autonomy dial let a walkthrough where everything passed through: accept the
 /// request as your click would, and say so on the ticket.
 pub fn auto_accept(t: &mut Ticket, rules: &Rules) -> Result<()> {
-    let n = t.meta.demo.as_ref().map_or(0, |d| d.total);
+    let n = t.meta.walkthrough.as_ref().map_or(0, |d| d.total);
     apply_human(t, HumanAction::Accept, rules)?;
-    t.append_section(sections::DEMO, &format!("**Accepted automatically:** all {n} scenarios passed (autonomy)."));
+    t.append_section(
+        sections::WALKTHROUGH,
+        &format!("**Accepted automatically:** all {n} scenarios passed (autonomy)."),
+    );
     Ok(())
 }
 

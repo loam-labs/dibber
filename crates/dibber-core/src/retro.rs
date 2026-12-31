@@ -278,7 +278,7 @@ fn parse_since(text: &str) -> Option<DateTime<Utc>> {
 fn prompt_sizes(repo: &Path) -> anyhow::Result<String> {
     use crate::workflow::Role;
     let project = crate::config::ProjectConfig::load(repo)?;
-    let roles = [Role::Refiner, Role::Coder, Role::Reviewer, Role::Demo];
+    let roles = [Role::Refiner, Role::Coder, Role::Reviewer, Role::Tester];
     let mut table: Vec<(&str, Vec<usize>)> = vec![];
     for role in roles {
         for (part, chars) in crate::roles::prompt_breakdown(role, repo, &project)? {

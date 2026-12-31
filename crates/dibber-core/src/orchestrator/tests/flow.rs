@@ -26,9 +26,9 @@ fn request_to_merged_code_end_to_end() {
             S::call("submit_for_review", json!({"work_log": "added hello.txt"})),
             // reviewer
             S::call("approve", json!({"notes": "matches scenario", "summary": "Visitors are greeted."})),
-            // demo, on the merged base
+            // walkthrough, on the merged base
             S::call(
-                "submit_demo",
+                "submit_walkthrough",
                 json!({
                     "scenarios": [{"scenario": "1", "passed": true, "evidence": "cat hello.txt prints hello"}],
                     "summary": "Visitors are greeted."
@@ -53,10 +53,12 @@ fn request_to_merged_code_end_to_end() {
     let t = w.wait("T-001", Status::Done);
     assert!(t.section(sections::SUMMARY).unwrap().contains("Visitors are greeted"));
 
-    // Its only child is done: the demo walks the scenarios, then you decide.
-    let r = w.wait_until("R-001", "demo card", |t| t.meta.status == Status::Acceptance && t.meta.demo.is_some());
-    assert!(r.meta.demo.as_ref().unwrap().all_passed(), "{:?}", r.meta.demo);
-    assert!(r.section(sections::DEMO).unwrap().contains("cat hello.txt prints hello"));
+    // Its only child is done: the tester walks the scenarios, then you decide.
+    let r = w.wait_until("R-001", "walkthrough card", |t| {
+        t.meta.status == Status::Acceptance && t.meta.walkthrough.is_some()
+    });
+    assert!(r.meta.walkthrough.as_ref().unwrap().all_passed(), "{:?}", r.meta.walkthrough);
+    assert!(r.section(sections::WALKTHROUGH).unwrap().contains("cat hello.txt prints hello"));
     w.human("R-001", HumanAction::Accept);
     w.wait("R-001", Status::Done);
 
@@ -105,7 +107,7 @@ fn autonomy_approves_safe_gates_and_says_why_others_wait() {
             S::call("submit_for_review", json!({"work_log": "added hello.txt"})),
             S::call("approve", json!({"notes": "ok", "summary": "Visitors are greeted."})),
             S::call(
-                "submit_demo",
+                "submit_walkthrough",
                 json!({
                     "scenarios": [{"scenario": "1", "passed": true, "evidence": "cat hello.txt prints hello"}],
                     "summary": "It works."
@@ -128,14 +130,18 @@ fn autonomy_approves_safe_gates_and_says_why_others_wait() {
     assert!(!m.iter().any(|x| x.ticket == "R-001" && x.to == Status::SpecReview), "never waited on you");
 
     w.human("T-001", HumanAction::ApproveMerge);
-    // Every scenario passed in the demo: accepted for you.
+    // Every scenario passed in the walkthrough: accepted for you.
     let r = w.wait("R-001", Status::Done);
-    assert!(r.section(sections::DEMO).unwrap().contains("Accepted automatically"), "{:?}", r.section(sections::DEMO));
+    assert!(
+        r.section(sections::WALKTHROUGH).unwrap().contains("Accepted automatically"),
+        "{:?}",
+        r.section(sections::WALKTHROUGH)
+    );
     w.handle.send(Command::Shutdown);
 }
 
 #[test]
-fn what_the_demo_finds_is_fixed_before_you_look() {
+fn what_the_walkthrough_finds_is_fixed_before_you_look() {
     let spec = json!({
         "user_story": "As a visitor, I want a greeting",
         "scenarios": "GIVEN the repo WHEN I read hello.txt THEN it says hello",
@@ -144,9 +150,9 @@ fn what_the_demo_finds_is_fixed_before_you_look() {
             "bdd": "GIVEN the repo WHEN I read hello.txt THEN it says hello", "size": "XS"
         }]
     });
-    let demo = || {
+    let walkthrough = || {
         S::call(
-            "submit_demo",
+            "submit_walkthrough",
             json!({
                 "scenarios": [{"scenario": "1", "passed": true, "evidence": "it says hello"}],
                 "summary": "It works, but looks odd.",
@@ -164,14 +170,14 @@ fn what_the_demo_finds_is_fixed_before_you_look() {
     let script = [
         vec![S::call("propose_spec", spec)],
         code("hello"),
-        vec![demo()],
+        vec![walkthrough()],
         code("Hello"),
-        vec![demo()],
+        vec![walkthrough()],
         code("HELLO"),
-        vec![demo()],
+        vec![walkthrough()],
     ]
     .concat();
-    let mut w = World::with_autonomy("demo-fixes", script, crate::autonomy::Autonomy::for_new_project());
+    let mut w = World::with_autonomy("walkthrough-fixes", script, crate::autonomy::Autonomy::for_new_project());
     w.handle.send(Command::NewRequest { title: "Greet visitors".into(), text: "Say hello".into() });
     w.wait("T-001", Status::MergeReview);
     w.human("T-001", HumanAction::ApproveMerge);
@@ -186,14 +192,19 @@ fn what_the_demo_finds_is_fixed_before_you_look() {
     w.human("T-003", HumanAction::ApproveMerge);
 
     // After the second round it still finds something: now you say what is good enough.
-    let r = w.wait_until("R-001", "demo card", |t| t.meta.status == Status::Acceptance && t.meta.demo.is_some());
-    let card = r.section(sections::DEMO).unwrap();
-    assert!(card.contains("Waiting for you because** the demo still found something that looks wrong"), "{card}");
+    let r = w.wait_until("R-001", "walkthrough card", |t| {
+        t.meta.status == Status::Acceptance && t.meta.walkthrough.is_some()
+    });
+    let card = r.section(sections::WALKTHROUGH).unwrap();
+    assert!(
+        card.contains("Waiting for you because** the walkthrough still found something that looks wrong"),
+        "{card}"
+    );
     w.handle.send(Command::Shutdown);
 }
 
 #[test]
-fn a_reply_to_a_failed_demo_files_a_follow_up_request() {
+fn a_reply_to_a_failed_walkthrough_files_a_follow_up_request() {
     let spec = json!({
         "user_story": "As a visitor, I want a greeting",
         "scenarios": "GIVEN the repo WHEN I read hello.txt THEN it says hello",
@@ -203,7 +214,7 @@ fn a_reply_to_a_failed_demo_files_a_follow_up_request() {
         }]
     });
     let mut w = World::with_autonomy(
-        "demo-reply",
+        "walkthrough-reply",
         vec![
             S::call("propose_spec", spec),
             S::call(
@@ -214,7 +225,7 @@ fn a_reply_to_a_failed_demo_files_a_follow_up_request() {
             S::call("submit_for_review", json!({"work_log": "added hello.txt"})),
             S::call("approve", json!({"notes": "ok", "summary": "Visitors are greeted."})),
             S::call(
-                "submit_demo",
+                "submit_walkthrough",
                 json!({
                     "scenarios": [{"scenario": "1", "passed": false, "evidence": "it says hi"}],
                     "summary": "The greeting is wrong."
@@ -228,13 +239,19 @@ fn a_reply_to_a_failed_demo_files_a_follow_up_request() {
     w.human("T-001", HumanAction::ApproveMerge);
 
     // A failed scenario waits for you, whatever the gate.
-    let r = w.wait_until("R-001", "demo card", |t| t.meta.status == Status::Acceptance && t.meta.demo.is_some());
-    assert_eq!(r.meta.demo.as_ref().unwrap().passed, 0);
-    assert!(r.section(sections::DEMO).unwrap().contains("**Waiting for you because**"));
+    let r = w.wait_until("R-001", "walkthrough card", |t| {
+        t.meta.status == Status::Acceptance && t.meta.walkthrough.is_some()
+    });
+    assert_eq!(r.meta.walkthrough.as_ref().unwrap().passed, 0);
+    assert!(r.section(sections::WALKTHROUGH).unwrap().contains("**Waiting for you because**"));
 
     w.human("R-001", HumanAction::Reply { text: "It should say hello, not hi".into() });
     let r = w.wait("R-001", Status::Done);
-    assert!(r.section(sections::DEMO).unwrap().contains("Follow-up filed as R-002"), "{:?}", r.section(sections::DEMO));
+    assert!(
+        r.section(sections::WALKTHROUGH).unwrap().contains("Follow-up filed as R-002"),
+        "{:?}",
+        r.section(sections::WALKTHROUGH)
+    );
     let f = w.wait_until("R-002", "filed", |_| true);
     assert!(f.meta.title.starts_with("Follow-up: Greet visitors"));
     let asked = f.section(sections::CONVERSATION).unwrap();

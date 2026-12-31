@@ -1064,7 +1064,7 @@ impl Default for ProjectConfig {
             edit_mode: EditMode::default(),
             compaction: Compaction::default(),
             lsp: vec![],
-            max_turns: [("refiner", 30), ("reviewer", 30), ("demo", 80)]
+            max_turns: [("refiner", 30), ("reviewer", 30), ("tester", 80)]
                 .into_iter()
                 .map(|(r, n)| (r.to_string(), n))
                 .collect(),

@@ -52,9 +52,9 @@ fn builtin_prompt(name: &str) -> Option<&'static str> {
         "retro" => include_str!("../prompts/retro.md"),
         "skillsmith" => include_str!("../prompts/skillsmith.md"),
         "onboarder" => include_str!("../prompts/onboarder.md"),
-        "demo" => include_str!("../prompts/demo.md"),
-        "demo_screens" => include_str!("../prompts/demo_screens.md"),
-        "demo_doubts" => include_str!("../prompts/demo_doubts.md"),
+        "tester" => include_str!("../prompts/tester.md"),
+        "tester_look" => include_str!("../prompts/tester_look.md"),
+        "tester_doubts" => include_str!("../prompts/tester_doubts.md"),
         "docs_gardener" => include_str!("../prompts/docs_gardener.md"),
         "unblock" => include_str!("../prompts/unblock.md"),
         "_new_project" => include_str!("../prompts/_new_project.md"),
@@ -147,10 +147,10 @@ fn toolbox(role: Role, repo: &Path, project: &ProjectConfig) -> Result<Toolbox> 
         Role::Onboarder => read_only().with(crate::onboarding::ProposeSetup::new(repo)),
         // Works in a throwaway checkout of the merged base, so commands are fine;
         // `check_page` only when there is an app to open.
-        Role::Demo => {
+        Role::Tester => {
             let tb = read_only().with(shell::RunCommand::new(shell)).with(shell::WaitCommand);
             let tb = if project.preview.configured() { tb.with(browser::CheckPage) } else { tb };
-            tb.with(finish::submit_demo())
+            tb.with(finish::submit_walkthrough())
         }
         // The project chat reads and answers; it changes nothing.
         Role::Assistant => read_only().with(finish::answer()),

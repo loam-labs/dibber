@@ -251,9 +251,9 @@ impl Orchestrator {
     }
 
     /// A ticket of a request finished (done or dismissed). When it was the
-    /// last one open, the request goes to acceptance, where a demo run shows
+    /// last one open, the request goes to acceptance, where a walkthrough shows
     /// whether it worked (the scheduler starts it). With nothing built (all
-    /// dismissed) or no scenarios to walk, there is nothing to demo: done.
+    /// dismissed) or no scenarios to walk, there is nothing to walk through: done.
     pub(super) fn close_parent_if_finished(&mut self, child: &Ticket) -> Result<()> {
         let Some(pid) = child.meta.parent.clone() else { return Ok(()) };
         self.close_if_finished(&pid)
@@ -270,7 +270,7 @@ impl Orchestrator {
             && all_finished
             && p.meta.status == Status::FannedOut
         {
-            let scenarios = demo::scenarios(p.section(sections::ACCEPTANCE).unwrap_or(""));
+            let scenarios = walkthrough::scenarios(p.section(sections::ACCEPTANCE).unwrap_or(""));
             let to =
                 if kids.contains(&Status::Done) && !scenarios.is_empty() { Status::Acceptance } else { Status::Done };
             workflow::move_to(&mut p, to)?;

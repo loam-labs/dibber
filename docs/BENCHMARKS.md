@@ -93,9 +93,9 @@ command in the project's shell, so nothing is tied to a language.
 One JSONL line and one markdown table per run, in `--out` (default
 `bench/results/`, git-ignored). Per case: `pass` (finished and checks green),
 `bounces` (sends back to the coder), `turns`, `tokens_in/out/cached`,
-`minutes`, `escalations`, and `demo` (request cases with scenarios: the run
-continues through acceptance and the demo must pass every scenario; blank
-when none ran). Onboard cases add `checks_proposed`, `checks_passed`,
+`minutes`, `escalations`, and `walkthrough` (request cases with scenarios: the
+run continues through acceptance and the walkthrough must pass every scenario;
+blank when none ran). Onboard cases add `checks_proposed`, `checks_passed`,
 `preview_proposed`; ask cases `answer_len`, `sources`; refine cases `options`.
 Every case records `edit_mode` and `edit_errors` (failed `edit_file` calls).
 From the run transcripts, it also records `peak_prompt_tokens`, the largest

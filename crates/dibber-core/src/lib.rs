@@ -47,7 +47,7 @@
 //!     services, AGENTS.md) as a single card you approve
 //! 15. `product`: `.dibber/product.md` (vision, users, goals, non-goals,
 //!     constitution) that steers what agents refine and propose
-//! 16. `demo`: request-level acceptance: a demo run walks a finished
+//! 16. `walkthrough`: request-level acceptance: the tester walks a finished
 //!     request's scenarios on the merged base. What looks broken is fixed
 //!     first, then you accept or reply
 //!
@@ -75,7 +75,6 @@ pub mod command_times;
 pub mod config;
 pub mod decisions;
 pub mod deeplink;
-pub mod demo;
 pub mod devcontainer;
 pub mod digest;
 pub mod docs;
@@ -119,5 +118,6 @@ pub mod tools;
 pub mod trust;
 pub mod update;
 pub mod volume;
+pub mod walkthrough;
 pub mod web;
 pub mod workflow;
