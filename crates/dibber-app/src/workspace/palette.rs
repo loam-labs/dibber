@@ -30,6 +30,8 @@ pub(super) enum Cmd {
     RunApp,
     StopApp,
     Shortcuts,
+    /// The first-run guide.
+    Guide,
 }
 
 /// The chords, shown in the palette and on the Ctrl+/ sheet.
@@ -135,6 +137,8 @@ impl Workspace {
         }
         rows.push((Cmd::Settings, "Open Settings".into(), Some("Ctrl ,"), vec!["preferences".into(), "models".into()]));
         rows.push((Cmd::Shortcuts, "Keyboard shortcuts".into(), Some("Ctrl /"), vec!["keys".into(), "help".into()]));
+        let words = vec!["help".into(), "welcome".into(), "docker".into(), "git".into(), "model".into()];
+        rows.push((Cmd::Guide, "Open the setup guide".into(), None, words));
         // The active project's open tickets, newest first.
         if let Some(i) = self.active
             && let Some(s) = self.sessions.get(&i)
@@ -159,6 +163,7 @@ impl Workspace {
         let on_project = |this: &mut Self| {
             this.show_inbox = false;
             this.show_settings = false;
+            this.guide.open = false;
             this.active.is_some()
         };
         match cmd {
@@ -234,6 +239,12 @@ impl Workspace {
                 }
             }
             Cmd::Shortcuts => self.show_shortcuts = true,
+            Cmd::Guide => {
+                self.show_inbox = false;
+                self.show_settings = false;
+                self.guide.open = true;
+                self.look_at_tools(cx);
+            }
         }
         cx.notify();
     }

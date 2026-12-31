@@ -28,10 +28,12 @@ use super::openai::{llamacpp_vision, ollama_vision};
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The servers' default addresses: (kind, OpenAI-compatible base url).
+/// `127.0.0.1` and not `localhost`: Windows tries `localhost` over IPv6 first
+/// and takes two seconds to find out that the server only listens on IPv4.
 pub const DEFAULT_SERVERS: [(&str, &str); 3] = [
-    ("ollama", "http://localhost:11434/v1"),
-    ("lmstudio", "http://localhost:1234/v1"),
-    ("llamacpp", "http://localhost:8080/v1"),
+    ("ollama", "http://127.0.0.1:11434/v1"),
+    ("lmstudio", "http://127.0.0.1:1234/v1"),
+    ("llamacpp", "http://127.0.0.1:8080/v1"),
 ];
 
 /// A model found on a local server.
@@ -62,7 +64,10 @@ pub fn discover_local() -> Vec<FoundServer> {
             .iter()
             .map(|&(kind, base)| {
                 let http = &http;
-                s.spawn(move || probe(http, kind, base))
+                // Some servers listen on IPv6 only. A closed port takes its time
+                // to say so, hence both at once.
+                let v6 = s.spawn(move || probe(http, kind, &base.replace("127.0.0.1", "[::1]")));
+                s.spawn(move || probe(http, kind, base).or_else(|| v6.join().ok().flatten()))
             })
             .collect();
         jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
@@ -245,6 +250,20 @@ mod tests {
         assert_eq!(parse_llamacpp(&with_flag, &models).unwrap()[0].tools, Some(true));
         // Not llama.cpp.
         assert!(parse_llamacpp(&json!({"detail": "not found"}), &models).is_none());
+    }
+
+    /// A server that only listens on 127.0.0.1, like most, answers in time.
+    #[test]
+    fn finds_a_server_that_only_listens_on_ipv4() {
+        use crate::llm::fake_http::{FakeHttp, Reply};
+        let server = FakeHttp::start(|_, path, _| match path {
+            "/props" => Reply::json(json!({"default_generation_settings": {"n_ctx": 4096}})),
+            _ => Reply::json(json!({"data": [{"id": "m"}]})),
+        });
+        let http = ureq::AgentBuilder::new().timeout(PROBE_TIMEOUT).build();
+        let found = probe(&http, "llamacpp", &format!("{}/v1", server.url)).unwrap();
+        assert_eq!(found.models[0].id, "m");
+        assert!(DEFAULT_SERVERS.iter().all(|(_, url)| url.contains("127.0.0.1")));
     }
 
     #[test]

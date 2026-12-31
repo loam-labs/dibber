@@ -56,8 +56,6 @@ impl Workspace {
                 row(SharedString::from(format!("project-{i}")), active)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_project(i);
-                        this.show_inbox = false;
-                        this.show_settings = false;
                         cx.notify();
                     }))
                     .child(div().flex_none().size(px(size::DOT)).rounded_full().bg(dot))
@@ -126,8 +124,9 @@ impl Workspace {
                             })),
                     ),
             )
-            .when(self.adding, |d| d.child(self.render_add_project(c, cx)))
-            .when(self.projects.is_empty() && !self.adding, |d| {
+            // The guide has the same card, and a text field can only be in one place.
+            .when(self.adding && !self.guide_shown(), |d| d.child(self.render_add_project(c, cx)))
+            .when(self.projects.is_empty() && !self.guide_shown() && !self.adding, |d| {
                 d.child(
                     div()
                         .px(px(space::S))
@@ -144,7 +143,7 @@ impl Workspace {
 
     /// The sidebar's "Add a project" card: open a folder you have, or start a
     /// new one by name.
-    fn render_add_project(&self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_add_project(&self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
         let parent = self.new_parent.display().to_string();
         v_flex()
             .gap_2()
@@ -270,8 +269,11 @@ impl Workspace {
             }
             cx.background_executor().timer(Duration::from_secs(10)).await;
             this.update(cx, |this, cx| {
-                // Picked one meanwhile (`Idle`), or no project waits for a model: stop.
-                if matches!(this.first_run, FirstRun::Found(_)) && this.sessions.values().any(Self::needs_model) {
+                // Picked one meanwhile (`Idle`), or nothing waits for a model: stop.
+                let wanted = this.guide_needs_model() || this.sessions.values().any(Self::needs_model);
+                if !wanted {
+                    this.first_run = FirstRun::Idle;
+                } else if matches!(this.first_run, FirstRun::Found(_)) {
                     this.look_for_servers(cx);
                 }
             })
@@ -294,6 +296,10 @@ impl Workspace {
                     s.send(Command::ReloadConfig);
                     s.reload_settings();
                 }
+                self.guide_model_changed();
+                if self.guide_shown() {
+                    self.try_model(cx);
+                }
             }
             Err(e) => self.notice = Some(format!("Could not save the model: {e:#}")),
         }
@@ -302,7 +308,7 @@ impl Workspace {
 
     /// First run: no model yet. Lists what the local servers offer, one click to pick.
     pub(super) fn render_choose_model(&self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
-        let mut card = v_flex()
+        v_flex()
             .mx_4()
             .mt_2()
             .p_3()
@@ -311,7 +317,15 @@ impl Workspace {
             .border_1()
             .border_color(c.needs_you)
             .child(div().t_tertiary().text_color(c.needs_you).child("CHOOSE A MODEL"))
-            .child(div().child("Agents need a model that can call tools."));
+            .child(div().child("Agents need a model that can call tools."))
+            .children(self.render_servers(c, cx))
+            .child(h_flex().gap_2().child(self.settings_button("Open Settings", cx)))
+            .into_any_element()
+    }
+
+    /// The model servers found on this computer, with one button per model.
+    pub(super) fn render_servers(&self, c: Colors, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out: Vec<AnyElement> = vec![];
         // Until the first look ends, the card has the same lines as "none
         // found", so the board below doesn't jump when the answer comes.
         let looking = vec![];
@@ -321,10 +335,11 @@ impl Workspace {
         };
         let searching = !matches!(self.first_run, FirstRun::Found(_));
         for server in servers {
-            card = card
-                .child(div().t_tertiary().text_color(c.fg2).child(format!("{} at {}", server.kind, server.base_url)));
+            let at = format!("{} at {}", server.kind, server.base_url);
+            out.push(div().t_tertiary().text_color(c.fg2).child(at).into_any_element());
             if server.models.is_empty() {
-                card = card.child(div().text_color(c.fg2).child("It has no models yet. Download one to continue."));
+                let none = "It has no models yet. Download one to continue.";
+                out.push(div().text_color(c.fg2).child(none).into_any_element());
             }
             for (i, m) in server.models.iter().enumerate() {
                 let tools = match m.tools {
@@ -333,7 +348,7 @@ impl Workspace {
                     None => "tools unknown",
                 };
                 let (srv, model) = (server.clone(), m.clone());
-                card = card.child(
+                out.push(
                     h_flex()
                         .gap_2()
                         .child(
@@ -344,7 +359,8 @@ impl Workspace {
                                 .tooltip("Use this model for every role")
                                 .on_click(cx.listener(move |this, _, _, cx| this.choose_model(&srv, &model, cx))),
                         )
-                        .child(div().t_tertiary().text_color(c.fg2).child(tools)),
+                        .child(div().t_tertiary().text_color(c.fg2).child(tools))
+                        .into_any_element(),
                 );
             }
         }
@@ -356,18 +372,11 @@ impl Workspace {
             } else {
                 format!("No model server found at {}.", tried.join(", "))
             };
-            card = card.child(div().child(status)).child(
-                div().text_color(c.fg2).child("Start Ollama, LM Studio or llama.cpp, or add a server in Settings."),
-            );
+            let start = "Start Ollama, LM Studio or llama.cpp, or add a server in Settings.";
+            out.push(div().child(status).into_any_element());
+            out.push(div().text_color(c.fg2).child(start).into_any_element());
         }
-        card.child(h_flex().gap_2().child(Button::new("open-settings").small().label("Open Settings").on_click(
-            cx.listener(|this, _, window, cx| {
-                if !this.show_settings {
-                    this.toggle_settings(window, cx);
-                }
-            }),
-        )))
-        .into_any_element()
+        out
     }
 
     /// Agents are waiting on a model server that is down or unusable.

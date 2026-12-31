@@ -82,13 +82,26 @@ cargo run --release -p dibber-app
 The first build takes a few minutes. The binary is called `dibber` and ends
 up in `target/release/`.
 
-On first launch, open a project. Until a model is set up, it shows a **Choose
-a model** card listing what Ollama on `localhost:11434`, LM Studio on
-`localhost:1234` and llama.cpp on `localhost:8080` have. Models that can call
-tools come first, marked `tools ✓`. Models marked `no tools` can't be picked,
-because agents need tool calls. Click one, and Dibber uses it for every role,
-writes `~/.dibber/config.toml` and starts work. If no server is found, start
-one or click **Open Settings** to add one.
+On first launch, Dibber shows a setup guide with three steps, which you can do
+in any order:
+
+1. **This computer** shows which of the tools from section 1 it found. Only git
+   is needed. If git doesn't know your name and email yet, type them there.
+2. **A model** lists what Ollama on port 11434, LM Studio on port 1234 and
+   llama.cpp on port 8080 have. Pick one and Dibber tries it right away, so you
+   know that it can call tools. For any other server, click **Use another
+   server**.
+3. **Your first project** opens a folder or creates one. See
+   [Add a project](#5-add-a-project).
+
+The project then asks what to build first and offers a few examples. To see the
+guide again, press Ctrl+K and choose **Open the setup guide**.
+
+A project without a model shows a **Choose a model** card with the same list.
+Models that can call tools come first, marked `tools ✓`. Models marked
+`no tools` can't be picked, because agents need tool calls. Click one, and
+Dibber uses it for every role, writes `~/.dibber/config.toml` and starts work.
+If no server is found, start one or click **Open Settings** to add one.
 
 > **Tip:** set `DIBBER_HOME` to another folder to try things out without
 > touching `~/.dibber`.

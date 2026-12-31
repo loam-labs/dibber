@@ -15,9 +15,10 @@ use dibber_core::ceremonies::CeremonyInfo;
 use dibber_core::config::{ForecastConfig, PriorityConfig};
 use dibber_core::events::{AppState, AppStatus, Command, Event, ModelDown, TrunkRed};
 use dibber_core::forecast::{Estimates, Forecast, human_duration};
+use dibber_core::guide::{self, Example};
 use dibber_core::orchestrator::{self, Handle, OrchestratorConfig};
 use dibber_core::setup::GitSetup;
-use dibber_core::ticket::{Status, Ticket};
+use dibber_core::ticket::{Kind, Status, Ticket};
 use dibber_core::workflow::Role;
 use dibber_core::{health, inbox, metrics, priority};
 
@@ -105,6 +106,10 @@ pub struct Session {
     pub chat: Vec<ChatEntry>,
     /// What the chat's run is reading right now, while it works.
     pub asking: Option<String>,
+    /// The board has been read from disk.
+    loaded: bool,
+    /// There was no code yet when the project opened.
+    no_code: bool,
 }
 
 /// One question in the project chat, and its answer once it comes.
@@ -146,6 +151,8 @@ impl Session {
             open_url: None,
             chat: vec![],
             asking: None,
+            loaded: false,
+            no_code: false,
         })
     }
 
@@ -225,6 +232,16 @@ impl Session {
         (done, kids.len())
     }
 
+    /// Nothing has been asked for in this project yet.
+    pub fn first_request(&self) -> bool {
+        self.loaded && !self.tickets.values().any(|t| t.meta.kind == Kind::Request)
+    }
+
+    /// First requests that suit this project.
+    pub fn examples(&self) -> &'static [Example] {
+        if self.no_code { &guide::NEW_PROJECT } else { &guide::EXISTING_PROJECT }
+    }
+
     /// Apply all pending events. Returns true if anything changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;
@@ -265,6 +282,10 @@ impl Session {
             }
             Event::Snapshot(ts) => {
                 self.tickets = ts.into_iter().map(|t| (t.id().to_string(), t)).collect();
+                if !std::mem::replace(&mut self.loaded, true) && self.first_request() {
+                    let base = dibber_core::config::ProjectConfig::load(&self.repo).map(|p| p.base_branch);
+                    self.no_code = base.is_ok_and(|b| dibber_core::onboarding::fingerprint(&self.repo, &b).empty);
+                }
             }
             Event::TicketChanged(t) => {
                 self.tickets.insert(t.id().to_string(), *t);

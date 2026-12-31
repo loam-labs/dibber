@@ -1,11 +1,19 @@
 //! The intake box, the kanban board and its cards, run controls, and the forecast.
 
 use super::*;
+use dibber_core::guide::Example;
 use gpui_kit::component::kbd::Kbd;
 
 impl Workspace {
-    /// The New request form (Ctrl+N), open only while you write one.
-    pub(super) fn render_intake(&self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
+    /// The New request form (Ctrl+N), open only while you write one. A project
+    /// without a request always shows it, with examples to start from.
+    pub(super) fn render_intake(
+        &self,
+        first: Option<&'static [Example]>,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = if first.is_some() { "What should we build first?" } else { "New request" };
         v_flex()
             .mx(px(space::L))
             .mt(px(space::M))
@@ -16,7 +24,29 @@ impl Workspace {
             .border_1()
             .border_color(c.border_strong)
             .on_drop(cx.listener(|this, dropped, window, cx| this.drop_pictures(dropped, window, cx)))
-            .child(div().t_strong().child("New request"))
+            .child(div().t_strong().child(title))
+            .children(first.map(|examples| {
+                v_flex()
+                    .gap(px(space::S))
+                    .child(div().t_secondary().text_color(c.fg2).child(
+                        "Say what you want in your own words. Dibber asks about what is unclear, then shows you a \
+                         spec to approve before any code is written.",
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(space::S))
+                            .child(div().t_secondary().text_color(c.fg2).child("Start from an example:"))
+                            .children(examples.iter().map(|e| {
+                                Button::new(e.label).small().label(e.label).on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.intake_text.update(cx, |s, cx| s.set_value(e.text, window, cx));
+                                        window.focus(&this.intake_text.focus_handle(cx), cx);
+                                    },
+                                ))
+                            })),
+                    )
+            }))
             .child(Input::new(&self.intake_title))
             .child(Textarea::new(&self.intake_text))
             .child(div().t_tertiary().text_color(c.fg2).child("Drop pictures here to show the look you have in mind."))
@@ -24,12 +54,14 @@ impl Workspace {
                 h_flex()
                     .gap(px(space::S))
                     .justify_end()
-                    .child(Button::new("cancel-request").small().ghost().label("Cancel").tooltip("Esc").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.show_intake = false;
-                            cx.notify();
-                        }),
-                    ))
+                    .when(first.is_none(), |d| {
+                        d.child(Button::new("cancel-request").small().ghost().label("Cancel").tooltip("Esc").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.show_intake = false;
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(
                         Button::new("submit-request")
                             .small()

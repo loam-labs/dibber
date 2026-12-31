@@ -42,6 +42,7 @@
 //!     `web`: keyless web search and page reading (`web_search`, `fetch_url`)
 //! 13. `services`: backing services (databases…) in Docker, one copy per
 //!     ticket, whose connection details reach every command as env vars
+//!     `guide`: the first-run guide (tools on this computer, trying a model)
 //! 14. `onboarding`: the one setup run of a new project (checks, preview,
 //!     services, AGENTS.md) as a single card you approve
 //! 15. `product`: `.dibber/product.md` (vision, users, goals, non-goals,
@@ -88,6 +89,7 @@ pub mod forecast;
 pub mod git;
 pub mod github;
 pub mod glance;
+pub mod guide;
 pub mod health;
 pub mod holders;
 pub mod inbox;

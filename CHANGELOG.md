@@ -9,6 +9,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Added
 
+- A setup guide greets you while Dibber has no projects. It shows what this
+  computer has and what is missing, finds a model and tries it, and opens your
+  first project. The command palette brings it back.
+- A new project opens on its first request, with examples to start from, in
+  place of empty lanes.
 - Without a dev container, agents can no longer install programs or switch
   language versions for your whole computer. They use a version that belongs to
   the project, or ask you.
@@ -152,6 +157,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- On Windows, Dibber finds a model server that listens on `127.0.0.1` only. The
+  search used to give up before Windows was done trying IPv6.
 - The Inbox no longer says "Nothing needs you" when a ticket you just decided
   asks you something else. It hides the decision, not the ticket.
 - Clicking Inbox in the sidebar while you are in it keeps you there.
