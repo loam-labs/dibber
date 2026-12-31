@@ -40,6 +40,11 @@ impl Orchestrator {
                 // merges without conflicts, the two changes may not work together:
                 // bring the base into the branch and run the checks there first.
                 Some(self.update_branch(&t, false, ""))
+            } else if t.meta.kind == Kind::Asset && !self.cfg.project.checks.is_empty() {
+                // No agent ran them on this branch, and a linter may well read
+                // the art guide or measure the files.
+                self.emit(Event::Info(format!("{id}: running the checks on the new images before merging")));
+                Some(self.run_checks_before_merge(&t))
             } else {
                 None
             };
@@ -177,9 +182,15 @@ impl Orchestrator {
         let checks = self.cfg.project.checks.clone();
         let tx = self.tx.clone();
         let ticket = id.clone();
+        let images = t.meta.kind == Kind::Asset;
         let spawned = std::thread::Builder::new().name(format!("dibber-{id}-checks")).spawn(move || {
             let (passed, report) = match ctx.start_services() {
-                Ok(_) => crate::agent::run_project_checks(&checks, &ctx),
+                Ok(_) => {
+                    if images {
+                        crate::agent::install_packages(&ctx);
+                    }
+                    crate::agent::run_project_checks(&checks, &ctx)
+                }
                 Err(e) => (false, format!("The checks need the project's services, which didn't start: {e:#}")),
             };
             let _ = tx.send(Input::Checked { ticket, passed, report });
@@ -206,6 +217,12 @@ impl Orchestrator {
 
     /// Run the owed checks again on the branch as it is (the base is already in it).
     pub(super) fn rerun_owed_checks(&mut self, t: &Ticket) -> Update {
+        self.emit(Event::Info(format!("{}: running the checks that a restart interrupted, before merging", t.id())));
+        self.run_checks_before_merge(t)
+    }
+
+    /// Run the checks on a branch that has the base in it already.
+    fn run_checks_before_merge(&mut self, t: &Ticket) -> Update {
         self.updated.insert(t.id().to_string());
         let Some(branch) = t.meta.branch.clone() else { return Update::Retry };
         let wt = self.worktree_path(t.id());
@@ -213,7 +230,6 @@ impl Orchestrator {
         if let Err(e) = git::ensure_worktree(&self.cfg.repo, &wt, &branch, &base) {
             return Update::Conflict(format!("Dibber couldn't set up the branch to run its checks: {e:#}"));
         }
-        self.emit(Event::Info(format!("{}: running the checks that a restart interrupted, before merging", t.id())));
         self.run_branch_checks(t, false, wt, "")
     }
 
@@ -256,6 +272,10 @@ impl Orchestrator {
             self.apply_merge_step(t, step);
         } else if passed {
             self.merge(id);
+        } else if t.meta.kind == Kind::Asset {
+            // Nobody can draw a check green, so this is for you.
+            let why = format!("the project's checks fail on the branch with these images.\n\n{report}");
+            self.apply_merge_step(t, Err(anyhow::anyhow!(why)));
         } else {
             let base = &self.cfg.project.base_branch;
             let note = format!(

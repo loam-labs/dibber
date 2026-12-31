@@ -64,7 +64,9 @@ impl Orchestrator {
             first_look: None,
             images: Some(ImageStep::Screens {
                 prompt: roles::load_prompt("demo_screens", &repo)?,
+                doubts: roles::load_prompt("demo_doubts", &repo)?,
                 request: format!("{}\n\n{}", t.meta.title, t.section(sections::USER_STORY).unwrap_or("")),
+                pictures: self.pictures_of(id).iter().map(|a| format!("- `{}`: {}\n", a.path, a.prompt)).collect(),
             }),
         };
         let run = self.track(id, Role::Demo, cancel);

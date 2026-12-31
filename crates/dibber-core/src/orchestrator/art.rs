@@ -68,8 +68,9 @@ pub(super) enum ImageStep {
     Look(Look),
     /// The reviewer: after it approves, a look at the images where they're used.
     InPlace { desk: Desk, prompt: String },
-    /// The demo: after its scenarios, a look at the screenshots it took.
-    Screens { prompt: String, request: String },
+    /// The demo: after its scenarios, a look at the screenshots it took, and a
+    /// second question about what that look complains of.
+    Screens { prompt: String, doubts: String, request: String, pictures: String },
 }
 
 /// What the refiner's run needs to plan images after its spec.

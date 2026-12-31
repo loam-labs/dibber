@@ -183,6 +183,59 @@ pub fn first_look(
     look(shots, prompt, text, ask)
 }
 
+/// The demo used the app and named none of these, so the two disagree: a second
+/// question sorts what `first_look` saw into what is surely wrong, which becomes
+/// work, and what is for you to judge. A plant that was meant to look thirsty was
+/// once repainted because nobody asked. `pictures` says what each file shows.
+pub fn settle(
+    shots: Vec<Vec<u8>>,
+    prompt: &str,
+    seen: Vec<Defect>,
+    pictures: &str,
+    ask: &mut AskModel,
+) -> Result<(Vec<Defect>, Vec<Defect>), Box<Outcome>> {
+    #[derive(serde::Deserialize)]
+    struct Sorted {
+        #[serde(default)]
+        doubtful: Vec<usize>,
+    }
+    if seen.is_empty() {
+        return Ok((seen, vec![]));
+    }
+    let mut text = String::from("Complaints:\n");
+    for (n, d) in seen.iter().enumerate() {
+        text.push_str(&format!("{}. {}: {} Expected: {}\n", n + 1, d.place, d.sees, d.should));
+    }
+    if !pictures.is_empty() {
+        text.push_str(&format!("\nThe app's pictures, as the product manager approved them:\n{pictures}"));
+    }
+    let tool = ToolSpec {
+        name: "sort_complaints".into(),
+        description: "Which complaints somebody should decide about first.".into(),
+        parameters: json!({"type":"object","properties":{"doubtful":{"type":"array","items":{"type":"integer"},
+            "description":"The numbers of the doubtful complaints. Empty when all are clear"}},"required":["doubtful"]}),
+    };
+    let reply = ask(&[Msg::System(prompt.to_string()), Msg::UserImages { text, images: shots }], &[tool])?;
+    let read = reply.tool_calls.first().and_then(|c| serde_json::from_str::<Sorted>(&c.arguments).ok());
+    let doubtful = read.map(|s| s.doubtful).unwrap_or_default();
+    let (sure, unsure): (Vec<_>, Vec<_>) =
+        seen.into_iter().enumerate().partition(|(n, _)| !doubtful.contains(&(n + 1)));
+    let plain = |some: Vec<(usize, Defect)>| some.into_iter().map(|(_, d)| d).collect();
+    Ok((plain(sure), plain(unsure)))
+}
+
+/// What `settle` left open, for the end of the demo's summary.
+pub fn doubts(unsure: &[Defect]) -> String {
+    if unsure.is_empty() {
+        return String::new();
+    }
+    let line = |d: &Defect| format!("\n- {}: {}", d.place.trim(), d.sees.trim());
+    format!(
+        "\n\n**For you to judge.** Dibber wasn't sure about these, so no ticket was made. Reply with the ones to fix.\n{}",
+        unsure.iter().map(line).collect::<String>()
+    )
+}
+
 /// One question about screenshots, answered with a list of defects.
 pub fn look(shots: Vec<Vec<u8>>, prompt: &str, text: String, ask: &mut AskModel) -> Result<Vec<Defect>, Box<Outcome>> {
     #[derive(serde::Deserialize)]
@@ -340,6 +393,28 @@ mod tests {
 
     fn defect(n: usize) -> Defect {
         Defect { place: format!("screen {n}"), sees: format!("blurry {n}"), should: format!("sharp {n}") }
+    }
+
+    #[test]
+    fn a_doubtful_complaint_is_yours_to_judge() {
+        use crate::llm::ScriptedProvider as S;
+        let sort = |reply: serde_json::Value, pictures: &str| {
+            let mut heard = String::new();
+            let mut ask = |m: &[Msg], _: &[ToolSpec]| {
+                heard = format!("{m:?}");
+                Ok(S::call("sort_complaints", reply.clone()))
+            };
+            let got = settle(vec![vec![1]], "p", vec![defect(1), defect(2)], pictures, &mut ask).unwrap();
+            (got, heard)
+        };
+        let ((sure, unsure), heard) = sort(json!({"doubtful": [2]}), "- `thirsty.png`: a wilted plant");
+        assert_eq!((sure, &unsure), (vec![defect(1)], &vec![defect(2)]));
+        assert!(heard.contains("a wilted plant"), "{heard}");
+        assert!(doubts(&unsure).contains("For you to judge") && doubts(&[]).is_empty());
+        // An answer nobody can read leaves things as they were.
+        assert_eq!(sort(json!("?"), "").0, (vec![defect(1), defect(2)], vec![]));
+        let mut nobody = |_: &[Msg], _: &[ToolSpec]| -> Result<_, Box<Outcome>> { panic!("nothing to ask") };
+        assert_eq!(settle(vec![], "p", vec![], "", &mut nobody).unwrap(), (vec![], vec![]));
     }
 
     #[test]

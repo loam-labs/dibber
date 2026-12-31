@@ -53,6 +53,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   page's features, are planned as a set. They share one frame and view as well
   as a look, so they come out as if one person designed them. A new
   one that joins the set later matches too.
+- After a demo, Dibber only makes tickets for what is clearly wrong. What it isn't
+  sure about, such as how healthy a plant in a picture looks, is yours to judge.
+- The project's checks run on new images before they are merged.
 - The look you pick is saved in the project as an art guide, the Agent Skill
   `art-style`, with the design of each set. Later images follow it, and you can
   edit it.
