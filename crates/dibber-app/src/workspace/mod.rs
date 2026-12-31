@@ -1051,9 +1051,9 @@ impl Render for Workspace {
             window.focus(&self.inbox_keys, cx);
         }
         match &session {
+            _ if self.guide_shown() => main = main.child(self.render_guide(c, cx)),
             _ if settings.is_some() => main = main.children(settings),
             _ if self.show_inbox => main = main.child(self.render_inbox(&inbox_items, &digests, &home, c, cx)),
-            _ if self.guide_shown() => main = main.child(self.render_guide(c, cx)),
             Some(s) => {
                 main = main.child(self.render_header(s, c, cx));
                 // The review screen takes the whole area below the header.
