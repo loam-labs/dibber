@@ -40,11 +40,7 @@ impl Workspace {
             .child(div().t_tertiary().text_color(c.fg3).child("Ctrl K"));
         let inbox_row = row("inbox".into(), self.show_inbox)
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.show_inbox {
-                    this.show_inbox = false;
-                } else {
-                    this.show_inbox();
-                }
+                this.show_inbox();
                 cx.notify();
             }))
             .child(div().flex_1().child("Inbox"))

@@ -99,6 +99,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - While the app runs, Dibber shows the README's "Try it" section under the
   header, so you can sign in without looking for the password. Coders add
   the dev logins they create to it, and the reviewer asks for them.
+- A note you type while approving a spec goes to every ticket it becomes, and
+  one typed while approving a merge is kept in the review log.
+- The Inbox lists every question with its recommended answer, so you see what
+  you accept. The note field grows with your text.
 
 ### Changed
 
@@ -141,6 +145,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Fixed
 
+- The Inbox no longer says "Nothing needs you" when a ticket you just decided
+  asks you something else. It hides the decision, not the ticket.
+- Clicking Inbox in the sidebar while you are in it keeps you there.
 - Before and after pictures on a ticket no longer sit below a tall empty gap.
 - Run app works as soon as the first setup has applied itself. The button
   stayed grey until you reopened the project.

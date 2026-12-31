@@ -112,7 +112,10 @@ fn run_in(repo: &Path, worktrees: &Path) -> Result<String> {
         }
         if !approved_spec && board.get("R-001") == Some(&Status::SpecReview) {
             approved_spec = true;
-            handle.send(Command::Human { ticket: "R-001".into(), action: HumanAction::ApproveSpec });
+            handle.send(Command::Human {
+                ticket: "R-001".into(),
+                action: HumanAction::ApproveSpec { note: String::new() },
+            });
         }
         if !approved_merge && board.get("T-001") == Some(&Status::MergeReview) {
             approved_merge = true;

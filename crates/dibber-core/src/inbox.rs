@@ -10,15 +10,16 @@
 //! 4. then how long it has waited (oldest first)
 
 use std::cmp::Ordering;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
 use crate::config::PriorityConfig;
-use crate::escalation::Answer;
+use crate::escalation::{Answer, Question};
 use crate::forecast::Estimates;
 use crate::priority;
 use crate::ticket::{Status, Ticket, sections};
-use crate::workflow::{self, HumanAction};
+use crate::workflow::{self, HumanAction, ReviewVerdict};
 
 /// Statuses where the ball is in your court.
 pub fn waits_on_you(s: Status) -> bool {
@@ -51,6 +52,8 @@ pub struct Item {
     /// (or its spec's tickets) plus everything that depends on it.
     pub held_secs: f64,
     pub score: f32,
+    /// The refiner's questions, so none is answered without being seen.
+    pub questions: Vec<Question>,
     /// When it started waiting (its last change).
     pub since: DateTime<Utc>,
     /// Decisions you can make right in the Inbox, one key each.
@@ -69,8 +72,36 @@ pub struct QuickAction {
     /// The tradeoff or other detail, if any.
     pub hint: String,
     pub action: HumanAction,
-    /// Does your note go with it (escalations)?
+    /// Does your note go with it?
     pub takes_note: bool,
+}
+
+/// How long a decision has to reach the ticket before the Inbox asks again.
+pub const DECISION_LANDS: Duration = Duration::from_secs(5);
+
+/// A decision on its way to its ticket. The Inbox hides what was decided, not
+/// the ticket: when it waits on you again for something else, it shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Sent {
+    at: Instant,
+    since: DateTime<Utc>,
+}
+
+impl Sent {
+    /// You just decided the item that waits since `since`.
+    pub fn now(since: DateTime<Utc>) -> Self {
+        Self { at: Instant::now(), since }
+    }
+
+    /// Has it had its time to land?
+    pub fn expired(&self) -> bool {
+        self.at.elapsed() >= DECISION_LANDS
+    }
+
+    /// Is `item` still the one you decided?
+    pub fn hides(&self, item: &Item) -> bool {
+        !self.expired() && item.since == self.since
+    }
 }
 
 /// Where a "send back" goes, by the kind of item.
@@ -141,11 +172,12 @@ pub fn quick_actions(t: &Ticket) -> (Vec<QuickAction>, Option<SendBack>) {
             vec![qa('a', "Apply this setup", "Saves these settings to project.toml", HumanAction::Promote, false)],
             None,
         ),
-        Status::SpecReview => {
-            (vec![qa('a', "Approve the spec", "", HumanAction::ApproveSpec, false)], Some(SendBack::Spec))
-        }
+        Status::SpecReview => (
+            vec![qa('a', "Approve the spec", "", HumanAction::ApproveSpec { note: String::new() }, true)],
+            Some(SendBack::Spec),
+        ),
         Status::MergeReview => {
-            (vec![qa('a', "Approve the merge", "", HumanAction::ApproveMerge, false)], Some(SendBack::Merge))
+            (vec![qa('a', "Approve the merge", "", HumanAction::ApproveMerge, true)], Some(SendBack::Merge))
         }
         Status::Acceptance if t.meta.demo.is_some() => (
             vec![qa('a', "Accept the request", "Marks the request done", HumanAction::Accept, false)],
@@ -171,8 +203,18 @@ impl QuickAction {
             (HumanAction::ResolveEscalation { choice, .. }, true) => {
                 HumanAction::ResolveEscalation { choice: *choice, note: note.trim().to_string() }
             }
+            (HumanAction::ApproveSpec { .. }, true) => HumanAction::ApproveSpec { note: note.trim().to_string() },
+            (HumanAction::ApproveMerge, true) => approve_merge(note),
             (a, _) => a.clone(),
         }
+    }
+}
+
+/// Approve a merge. A note goes on the ticket's review log.
+pub fn approve_merge(note: &str) -> HumanAction {
+    match note.trim() {
+        "" => HumanAction::ApproveMerge,
+        note => HumanAction::FinishReview { verdict: ReviewVerdict::Approve, comments: vec![], note: note.to_string() },
     }
 }
 
@@ -201,6 +243,7 @@ pub fn items<'a>(board: impl IntoIterator<Item = &'a Ticket>, cfg: &PriorityConf
                 blocks: dependents.len() + held,
                 held_secs: own + dependents.iter().map(|d| est.agent_secs(d.meta.size)).sum::<f64>(),
                 score: priority::score(t, cfg).score,
+                questions: t.meta.questions.clone(),
                 since: t.meta.updated,
                 actions,
                 send_back,
@@ -350,6 +393,27 @@ mod tests {
         assert_eq!(items[0].ask, "Decide: Keep the old format?");
         assert_eq!(items[0].detail, "Recommended: Keep");
         assert_eq!(items[2].detail, "Waits because it's size M.");
+    }
+
+    #[test]
+    fn a_ticket_that_asks_again_shows_before_the_old_decision_expires() {
+        let (cfg, est) = (PriorityConfig::default(), Estimates::guesses(&crate::config::ForecastConfig::default()));
+        let mut ticket = t("T-001", Status::NeedsHuman);
+        let decided = items([&ticket], &cfg, &est).remove(0);
+        let sent = Sent::now(decided.since);
+        assert!(sent.hides(&decided), "just decided");
+        ticket.meta.status = Status::MergeReview;
+        ticket.meta.updated += chrono::Duration::seconds(3);
+        assert!(!sent.hides(&items([&ticket], &cfg, &est)[0]), "it asks something new");
+    }
+
+    #[test]
+    fn a_note_goes_with_an_approval() {
+        let (spec, _) = quick_actions(&t("R-001", Status::SpecReview));
+        assert_eq!(spec[0].with_note(" one page "), HumanAction::ApproveSpec { note: "one page".into() });
+        let (merge, _) = quick_actions(&t("T-001", Status::MergeReview));
+        assert_eq!(merge[0].with_note("  "), HumanAction::ApproveMerge);
+        assert!(matches!(merge[0].with_note("nice"), HumanAction::FinishReview { note, .. } if note == "nice"));
     }
 
     #[test]

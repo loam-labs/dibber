@@ -41,7 +41,7 @@ fn request_to_merged_code_end_to_end() {
     w.wait("R-001", Status::AwaitingUser);
     w.human("R-001", HumanAction::Answer { text: "hello".into() });
     w.wait("R-001", Status::SpecReview);
-    w.human("R-001", HumanAction::ApproveSpec);
+    w.human("R-001", HumanAction::ApproveSpec { note: String::new() });
 
     let t = w.wait("T-001", Status::MergeReview);
     assert!(t.section(sections::WORK_LOG).unwrap().contains("added hello.txt"));
