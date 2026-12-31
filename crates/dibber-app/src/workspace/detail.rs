@@ -152,7 +152,7 @@ impl Workspace {
                         let raised = e.raised_by.map_or("dibber", |r| r.as_str());
                         let mut opts = v_flex().gap_1();
                         for (i, o) in e.options.iter().enumerate() {
-                            opts = opts.children(self.render_look(s, t, &o.label, c));
+                            opts = opts.children(self.render_look(s, t, &o.label, 200., c));
                             let label = if i == 0 { format!("Recommended: {}", o.label) } else { o.label.clone() };
                             opts = opts.child(
                                 v_flex()
@@ -976,11 +976,11 @@ impl Workspace {
     }
 
     /// The pictures of a look you can pick, above its button on the card.
-    fn render_look(&self, s: &Session, t: &Ticket, name: &str, c: Colors) -> Option<AnyElement> {
+    pub(super) fn render_look(&self, s: &Session, t: &Ticket, name: &str, side: f32, c: Colors) -> Option<AnyElement> {
         let samples = t.meta.assets.as_ref()?.choosing()?;
         let i = samples.options.iter().position(|o| o.name == name)?;
         let made = samples.options[i].made.iter().flatten().enumerate();
-        let pictures = made.map(|(n, file)| asset_picture(s, t, format!("look-{i}-{n}"), Some(file), 200., c));
+        let pictures = made.map(|(n, file)| asset_picture(s, t, format!("look-{i}-{n}"), Some(file), side, c));
         Some(h_flex().gap(px(space::M)).pt(px(space::M)).flex_wrap().children(pictures).into_any_element())
     }
 
@@ -997,7 +997,7 @@ impl Workspace {
                 h_flex()
                     .gap(px(space::M))
                     .items_start()
-                    .child(picture(format!("image-{i}-{}", l.number), l.image.as_ref()))
+                    .children(l.image.as_ref().map(|n| picture(format!("image-{i}-{}", l.number), Some(n))))
                     .child(
                         v_flex()
                             .flex_1()

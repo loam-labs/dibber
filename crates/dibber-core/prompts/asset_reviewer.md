@@ -17,6 +17,8 @@ Call `judge_image` once.
 
 Letters nobody asked for are always a defect, however good the rest is.
 
+A picture that isn't transparent fills its frame to all four edges. Blank or white margins around the scene, a drawn frame nobody asked for, or a signature is a defect any user would notice: `redo`, with a description of the scene that runs past every edge.
+
 A picture without a background has no shadow on the ground, because the code draws one. So never miss it, also when the request names it. One that is there is a defect only when it looks like a stray mark, and then the instruction is "Remove the shadow on the ground".
 
 What the product manager said about an earlier version is a must. Check it first, and send the picture back when it isn't met.

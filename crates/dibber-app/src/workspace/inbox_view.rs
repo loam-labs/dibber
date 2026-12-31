@@ -377,6 +377,7 @@ impl Workspace {
         items: &[(usize, inbox::Item)],
         digests: &[(usize, Digest)],
         home: &[HomeRow],
+        open: Option<(usize, &Session)>,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -498,7 +499,7 @@ impl Workspace {
                         .child(div().flex_none().t_tertiary().text_color(c.fg3).child(meta)),
                 );
             if is_focused {
-                card = card.child(self.render_inbox_actions(i, item, c, cx));
+                card = card.child(self.render_inbox_actions(i, item, open, c, cx));
             } else {
                 let focus_id = id.clone();
                 card = card.cursor_pointer().hover(|d| d.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| {
@@ -539,13 +540,28 @@ impl Workspace {
 
     /// The focused Inbox item's decisions: its options and approvals (with
     /// their keys), a note box, sending work back, and opening the ticket.
+    /// `open` is the project on screen, which is not in `sessions` while drawing.
     pub(super) fn render_inbox_actions(
         &self,
         i: usize,
         item: &inbox::Item,
+        open: Option<(usize, &Session)>,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The looks to choose from. Without them, in a project that isn't open,
+        // the ticket is the place to pick one.
+        let session = open.filter(|(at, _)| *at == i).map(|(_, s)| s).or_else(|| self.sessions.get(&i));
+        let ticket = session.and_then(|s| Some((s, s.tickets.get(&item.id)?)));
+        let looks = ticket.filter(|_| item.pictures).map(|(s, t)| {
+            let options = t.meta.escalation.iter().flat_map(|e| &e.options);
+            let sheets = options.filter_map(|o| Some((o.label.clone(), self.render_look(s, t, &o.label, 120., c)?)));
+            h_flex()
+                .gap(px(space::XL))
+                .flex_wrap()
+                .children(sheets.map(|(name, pictures)| v_flex().child(div().t_label().child(name)).child(pictures)))
+        });
+        let unseen = item.pictures && looks.is_none();
         let mut buttons = h_flex().gap_2().flex_wrap();
         for (n, qa) in item.actions.iter().enumerate() {
             let (id, qa2) = (item.id.clone(), qa.clone());
@@ -557,7 +573,7 @@ impl Workspace {
                     this.inbox_note.update(cx, |s, cx| s.set_value("", window, cx));
                     this.decide(i, id.clone(), action, cx);
                 }));
-            if n == 0 {
+            if n == 0 && !unseen {
                 b = b.primary();
             }
             if !qa.hint.is_empty() {
@@ -593,12 +609,14 @@ impl Workspace {
         );
         let id = item.id.clone();
         buttons = buttons.child(
-            Button::new(SharedString::from(format!("open-{i}-{}", item.id))).small().ghost().label("o  Open").on_click(
-                cx.listener(move |this, _, _, cx| {
+            Button::new(SharedString::from(format!("open-{i}-{}", item.id)))
+                .small()
+                .map(|b| if unseen { b.primary() } else { b.ghost() })
+                .label(if unseen { "o  Open to see the looks" } else { "o  Open" })
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_item(i, id.clone());
                     cx.notify();
-                }),
-            ),
+                })),
         );
         let takes_note = item.actions.iter().any(|a| a.takes_note) || item.send_back.is_some();
         // Every question with its recommended answer: taking them all is one key.
@@ -610,6 +628,7 @@ impl Workspace {
         v_flex()
             .gap_2()
             .children(questions)
+            .children(looks)
             .when(item.actions.is_empty(), |d| {
                 d.child(div().t_tertiary().text_color(c.fg2).child("Press o to answer this one from its ticket."))
             })

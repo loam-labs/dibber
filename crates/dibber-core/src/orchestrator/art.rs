@@ -643,6 +643,15 @@ impl Orchestrator {
                         .with_context(|| format!("copying {}", source.display()))?;
                 }
                 asset.best = Some(name);
+                // And so does what each look was about, or the ticket shows empty frames.
+                for l in &mut asset.looks {
+                    let name = format!("{}-was-{}", set.items.len(), l.number);
+                    let brought = l.image.take().is_some_and(|image| {
+                        let source = self.asset_folder(&maker).join(format!("{image}.png"));
+                        std::fs::copy(source, folder.join(format!("{name}.png"))).is_ok()
+                    });
+                    l.image = brought.then_some(name);
+                }
             }
             let inside: Vec<String> = set.items.iter().map(|a| a.path.clone()).collect();
             if asset.series.is_some() || asset.based_on.as_ref().is_some_and(|b| b.file.is_none()) {

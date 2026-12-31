@@ -294,7 +294,10 @@ impl Asset {
                 "An even texture that looks the same everywhere and fills the picture to all four edges. Nothing large, \
                  nothing unique, no border, no text."
             }
-            _ => "It fills the picture to all four edges, with no border. No text, no watermark.",
+            _ => {
+                "It fills the picture to all four edges and is cropped by them, with no margin and no border. No text, \
+                 no watermark."
+            }
         };
         let say =
             |s: &str| if s.trim().is_empty() { String::new() } else { format!("{}. ", s.trim().trim_end_matches('.')) };
@@ -315,6 +318,13 @@ impl Asset {
     /// The same for an edit, if that is what's next: of the best version so
     /// far, or of `base`, the drawing a variant or a framed image starts from.
     pub fn edit(&self, base: Option<&str>, style: &str, ticket: &str, index: usize, n: u32) -> Option<(String, Ask)> {
+        // Your note may ask for another view or another size, and an edit keeps
+        // both: a window stayed small and askew. So every other try is drawn
+        // anew, and the look picks. A tile or a variant would lose what it shares.
+        let alone = self.based_on.is_none() && !self.series.as_ref().is_some_and(|s| s.framed);
+        if self.note_is_new() && alone && n % 2 == 1 {
+            return None;
+        }
         let (source, what) = match (&self.change, &self.best, &self.based_on) {
             (Some(c), Some(best), _) if c.how == How::Edit => (best.as_str(), c.instruction.clone()),
             (Some(c), _, Some(_)) if c.how == How::Redo && self.redos() >= VARIANT_EDITS => return None,
@@ -340,6 +350,11 @@ impl Asset {
         let what = what.trim().trim_end_matches('.');
         let prompt = format!("{what}. Keep everything else exactly the same.");
         Some((source.to_string(), Ask { prompt, ..self.ask("", ticket, index, n) }))
+    }
+
+    /// You sent it back, and nobody has looked at it since.
+    pub fn note_is_new(&self) -> bool {
+        self.round == 0 && !self.asked.is_empty()
     }
 
     /// How often a look sent it back to be drawn again.
@@ -668,6 +683,24 @@ pub(crate) mod tests {
         assert!(a.ask("Flat", "T-1", 0, 0).prompt.starts_with("A black crow, side view. Flat. "));
         a.judge(look(Verdict::Fix, "still odd"), None, "Fix it".into());
         assert_eq!((a.state, a.best.as_deref()), (State::Stuck, Some("0-r1-0")));
+    }
+
+    #[test]
+    fn what_you_ask_for_is_edited_and_also_drawn_anew() {
+        let mut a = asset("window.png");
+        (a.best, a.state) = (Some("0-r1-0".into()), State::Accepted);
+        a.send_back("Straight on, edge to edge");
+        assert!(a.edit(None, "Flat", "T-1", 0, 0).is_some());
+        assert!(a.edit(None, "Flat", "T-1", 0, 1).is_none());
+        let drawn = a.ask("Flat", "T-1", 0, 1).prompt;
+        assert!(drawn.starts_with("A crow. Straight on, edge to edge. Flat."), "{drawn}");
+        // A set on one tile keeps its tile.
+        let series = Series { name: "S".into(), design: "A tile".into(), framed: true, file: None };
+        let framed = Asset { series: Some(series), ..a.clone() };
+        assert!(framed.edit(None, "Flat", "T-1", 0, 1).is_some());
+        // After that the look decides, as for any other image.
+        a.judge(look(Verdict::Fix, "too dark"), Some("0-r1-1".into()), "Make it lighter".into());
+        assert!(a.edit(None, "Flat", "T-1", 0, 1).is_some());
     }
 
     #[test]

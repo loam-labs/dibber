@@ -31,6 +31,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   and asks which one all images should have. Say what to change and it draws
   others. Nothing else is drawn until you pick. If you like a look but not one
   of its images, pick it and say in the note what to change.
+- The Inbox shows the looks themselves when it asks you to pick one.
+- When you send an image back, one new version is an edit of it and one is drawn
+  again, so asking for another view or size works. Your note counts for more than
+  what Dibber found before it.
 - Your art direction comes first. Describe a look, name something it should feel
   like, or drop pictures on the request box: the looks Dibber draws are then
   close takes on it to choose from. Without a direction it asks once, and shows

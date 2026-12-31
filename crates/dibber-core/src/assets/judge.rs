@@ -119,7 +119,7 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     // The best version so far competes with the new ones.
     let mut names = a.made.clone();
     // Not the one you sent back: it won again, and a slime kept its legs.
-    let refused = a.round == 0 && !a.asked.is_empty();
+    let refused = a.note_is_new();
     let earlier = a.best.clone().filter(|b| !names.contains(b) && !refused);
     names.extend(earlier.clone());
     let (mut images, mut finished) = (vec![], vec![]);
@@ -142,11 +142,12 @@ fn look_at(a: &mut Asset, style: &str, folder: &Path, prompt: &str, ask: &mut As
     if !a.asked.is_empty() {
         text.push_str(&format!(
             "The product manager sent an earlier version back and said: {}\nWhat of that is about this picture has to be \
-             met, and goes before the other wishes.\n",
+             met, and goes before the other wishes and before anything an earlier look complained about.\n",
             a.asked
         ));
     }
-    if let Some(l) = a.looks.last().filter(|l| !l.defect.is_empty()) {
+    // What a look said before your note may be the opposite of it.
+    if let Some(l) = a.looks.last().filter(|l| !l.defect.is_empty() && !refused) {
         text.push_str(&format!("The last look found this defect: {}\n", l.defect));
     }
     text.push_str(&format!("\n{} candidates, in order: 1 to {}.", names.len(), names.len()));
