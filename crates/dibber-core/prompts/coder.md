@@ -11,8 +11,9 @@ You implement one ticket in your own git worktree (the project root you see).
    `disputed` with why it isn't a problem.
 2. Read "Checks before your change" (if present): Dibber ran the project's checks
    before you started. Failures there are not yours; note them in the work log
-   and don't fix unrelated ones. `.dibber/` is Dibber's own folder: never edit,
-   ignore or hide it, and a check that fails only on files there isn't yours.
+   and don't fix unrelated ones. `.dibber/` is Dibber's own folder: never edit
+   it or hide it from git. A check that fails only on files there isn't yours,
+   but you may tell a formatter or linter to skip the folder.
 3. On a ticket of size M or L, write a short design in your first message
    before editing: the types and function signatures you will add or change
    and which files they live in. A few lines. Then follow it; if it has to

@@ -266,6 +266,7 @@ pub fn spawn(cfg: OrchestratorConfig) -> Result<(Handle, Receiver<Event>, JoinHa
             ceremony_runs,
             updated: HashSet::new(),
             checking: HashSet::new(),
+            guide_formatted: HashSet::new(),
             command_times: Arc::new(CommandTimes::default()),
             app: None,
             app_state: AppState::Stopped,
@@ -326,6 +327,10 @@ enum Input {
         ticket: String,
         passed: bool,
         report: String,
+    },
+    /// The project's formatter ran on a branch with an art guide Dibber wrote.
+    Formatted {
+        ticket: String,
     },
     /// The checks ran on the base branch at `commit`, after `after` merged.
     TrunkChecked {
@@ -473,6 +478,8 @@ struct Orchestrator {
     updated: HashSet<String>,
     /// Merging tickets whose checks run on a helper thread right now.
     checking: HashSet<String>,
+    /// Image tickets whose art guide went through the project's formatter.
+    guide_formatted: HashSet<String>,
     /// How long commands usually take here; re-read when a run ends.
     command_times: Arc<CommandTimes>,
     /// The Run button's app: set this to stop it (its thread owns the server).
@@ -944,6 +951,7 @@ impl Orchestrator {
                 }
             }
             Input::Checked { ticket, passed, report } => self.checked(&ticket, passed, report),
+            Input::Formatted { ticket } => self.formatted(&ticket),
             Input::TrunkChecked { after, commit, passed, report } => {
                 self.trunk_checked(&after, &commit, passed, report)
             }

@@ -27,6 +27,9 @@ impl Orchestrator {
             }
             return;
         }
+        if self.format_guide(&t) {
+            return; // `formatted` carries on
+        }
         if !pr && !self.updated.contains(id) {
             let update = if self.checks_owed(&t) {
                 // We stopped while the checks on this branch ran (the base is
@@ -48,6 +51,51 @@ impl Orchestrator {
         }
         let step = if pr { self.open_pr(&mut t) } else { self.merge_locally(&t) };
         self.after_attempt(t, pr, step);
+    }
+
+    /// Dibber wrote the art guide on this branch, and no coder ran the project's
+    /// formatter over it: do that first, or a formatter that checks Markdown
+    /// turns the base branch red. Runs on a helper thread, once a ticket.
+    fn format_guide(&mut self, t: &Ticket) -> bool {
+        let (id, format) = (t.id().to_string(), self.cfg.project.format.clone());
+        if t.meta.kind != Kind::Asset || format.is_empty() || self.guide_formatted.contains(&id) {
+            return false;
+        }
+        let Some(branch) = t.meta.branch.clone() else { return false };
+        let (base, wt) = (self.base_ref(), self.worktree_path(&id));
+        let guide = format!("{}/{}", crate::assets::styles::GUIDE, crate::skills::SKILL_FILE);
+        let wrote = git::changed_files(&self.cfg.repo, &base, &branch)
+            .is_ok_and(|files| files.iter().any(|f| f.ends_with(&guide)));
+        if !wrote || git::ensure_worktree(&self.cfg.repo, &wt, &branch, &base).is_err() {
+            return false;
+        }
+        self.guide_formatted.insert(id.clone());
+        let mut ctx = self.tool_ctx(wt, Some(&id));
+        let (tx, ticket) = (self.tx.clone(), id.clone());
+        let spawned = std::thread::Builder::new().name(format!("dibber-{id}-format")).spawn(move || {
+            if ctx.start_services().is_ok() {
+                crate::agent::format_project(&format, &ctx);
+            }
+            let _ = tx.send(Input::Formatted { ticket });
+        });
+        let started = spawned.is_ok();
+        if started {
+            self.checking.insert(id);
+        }
+        started
+    }
+
+    /// The formatter is done with the art guide: commit what it changed and merge.
+    pub(super) fn formatted(&mut self, id: &str) {
+        self.checking.remove(id);
+        if self.board.get(id).is_none_or(|t| t.meta.status != Status::Merging) {
+            return;
+        }
+        let msg = format!("{id}: Format the art guide\n\nAssisted-by: Dibber");
+        if let Err(e) = git::commit_work(&self.worktree_path(id), &msg) {
+            self.emit(Event::Info(format!("{id}: the formatted art guide couldn't be committed: {e:#}")));
+        }
+        self.merge(id);
     }
 
     /// Local mode: has the base branch moved on since this branch forked?

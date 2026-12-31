@@ -19,6 +19,12 @@ pub const MAX_ROUNDS: u32 = 3;
 /// second round costs another swap.
 pub const CANDIDATES: u32 = 2;
 
+/// A variant is made by changing its original, so it stays the same crow. When
+/// that was sent back to draw again this often, the change is too big for an
+/// edit: thirsty plants kept their upright leaves round after round. It is
+/// then drawn from its own description.
+const VARIANT_EDITS: usize = 2;
+
 /// How the drawings of one image in a series differ. Another seed would draw
 /// another frame; other words with the same seed keep it.
 const WORDINGS: [&str; 4] =
@@ -311,6 +317,7 @@ impl Asset {
     pub fn edit(&self, base: Option<&str>, style: &str, ticket: &str, index: usize, n: u32) -> Option<(String, Ask)> {
         let (source, what) = match (&self.change, &self.best, &self.based_on) {
             (Some(c), Some(best), _) if c.how == How::Edit => (best.as_str(), c.instruction.clone()),
+            (Some(c), _, Some(_)) if c.how == How::Redo && self.redos() >= VARIANT_EDITS => return None,
             (Some(c), _, Some(_)) => (base?, format!("Change it to show this: {}", c.instruction)),
             (None, _, Some(b)) => (base?, b.change.clone()),
             (_, _, None) if self.series.as_ref().is_some_and(|s| s.framed) => {
@@ -333,6 +340,11 @@ impl Asset {
         let what = what.trim().trim_end_matches('.');
         let prompt = format!("{what}. Keep everything else exactly the same.");
         Some((source.to_string(), Ask { prompt, ..self.ask("", ticket, index, n) }))
+    }
+
+    /// How often a look sent it back to be drawn again.
+    fn redos(&self) -> usize {
+        self.looks.iter().filter(|l| l.verdict == Verdict::Redo).count()
     }
 
     /// Record a look. `best` is the candidate it picked.
@@ -760,6 +772,10 @@ pub(crate) mod tests {
         set.items[0].judge(look(Verdict::Redo, "a penguin"), Some("0-r1-0".into()), "A crow with stars".into());
         let (source, ask) = set.items[0].edit(base.as_deref(), "Flat", "T-1", 0, 0).unwrap();
         assert!(source == "1-r3-0" && ask.prompt.starts_with("Change it to show this: A crow with stars."));
+        // Wrong again: changing the crow doesn't get there, so it is drawn from its description.
+        set.items[0].judge(look(Verdict::Redo, "not dizzy"), Some("0-r2-0".into()), "A crow seeing stars".into());
+        assert!(set.items[0].edit(base.as_deref(), "Flat", "T-1", 0, 0).is_none());
+        assert!(set.items[0].ask("Flat", "T-1", 0, 0).prompt.starts_with("A crow seeing stars. Flat."));
         // Another crow means another dizzy crow.
         (set.items[0].state, set.items[0].round) = (State::Accepted, 2);
         set.send_back(&[("crow.png".into(), "rounder".into())], "");
