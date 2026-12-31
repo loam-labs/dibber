@@ -12,10 +12,12 @@
 //! read the closest one before editing under its folder.
 
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 
 use crate::config::{Compaction, DIBBER_DIR, EditMode, ProjectConfig, dibber_home};
+use crate::services::{self, DockerIssue};
 use crate::skills;
 use crate::ticket::{Kind, Status, Ticket, sections};
 use crate::tools::{Toolbox, browser, finish, fs, git, hashline, service, shell, skill, web};
@@ -358,6 +360,24 @@ pub fn prompt_breakdown(role: Role, repo: &Path, project: &ProjectConfig) -> Res
     Ok(parts)
 }
 
+/// A hung Docker must not hold up the run that only wants to know if it's there.
+const DOCKER_WAIT: Duration = Duration::from_secs(4);
+
+/// Which place to recommend for a new project, going by what works here now.
+fn where_to_run(docker: &std::result::Result<(), DockerIssue>) -> &'static str {
+    match docker {
+        Ok(()) => "Docker is running on this computer, so either works: put your recommendation first.",
+        Err(DockerIssue::NotRunning(_)) => {
+            "Docker is installed on this computer but not running, so recommend \"On this machine\" and put it \
+             first. Say in the other option's `why` that Docker has to be started for it."
+        }
+        Err(DockerIssue::NotInstalled) => {
+            "Docker isn't installed on this computer, so recommend \"On this machine\" and put it first. Say in the \
+             other option's `why` that Docker has to be installed for it."
+        }
+    }
+}
+
 /// Preamble + role prompt + skill index + project instructions + checks.
 fn system_prompt(
     role: Role,
@@ -372,7 +392,8 @@ fn system_prompt(
     let role_prompt = if role == Role::Refiner && crate::onboarding::fingerprint(repo, &project.base_branch).empty {
         let extra = match skeleton {
             Some(s) => load_prompt("_skeleton_pending", repo)?.replace("{skeleton}", s.trim_end()),
-            None => load_prompt("_new_project", repo)?,
+            None => load_prompt("_new_project", repo)?
+                .replace("{docker}", where_to_run(&services::docker_status_within(DOCKER_WAIT))),
         };
         format!("{}\n\n{extra}", role_prompt.trim_end())
     } else {
@@ -578,6 +599,18 @@ mod tests {
         std::fs::write(repo.join("index.html"), "<h1>hi</h1>").unwrap();
         crate::git::commit_all(&repo, "code").unwrap();
         assert!(!build(Role::Refiner, &repo, &p).unwrap().system_prompt.contains(new), "the stack is set");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_dev_container_is_only_recommended_where_docker_runs() {
+        assert!(!where_to_run(&Ok(())).contains("On this machine"));
+        for missing in [DockerIssue::NotInstalled, DockerIssue::NotRunning("no daemon".into())] {
+            assert!(where_to_run(&Err(missing)).contains("recommend \"On this machine\""));
+        }
+        let repo = crate::git::testutil::temp_repo("roles-docker");
+        let prompt = build(Role::Refiner, &repo, &ProjectConfig::default()).unwrap().system_prompt;
+        assert!(prompt.contains("Where should it run?") && !prompt.contains("{docker}"));
         let _ = std::fs::remove_dir_all(&repo);
     }
 

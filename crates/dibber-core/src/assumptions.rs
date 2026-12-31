@@ -143,7 +143,9 @@ pub fn add(ledger: &mut Vec<Entry>, ticket: &str, by: &str, new: &[Assumed], at:
         if text.is_empty() || ledger.iter().any(|e| e.ticket == ticket && e.text == text) {
             continue;
         }
-        let n = ledger.iter().filter(|e| e.ticket == ticket).count() + 1;
+        let numbers =
+            ledger.iter().filter(|e| e.ticket == ticket).filter_map(|e| e.id.rsplit("/A").next()?.parse().ok());
+        let n = numbers.max().unwrap_or(0u32) + 1;
         let e = Entry {
             id: format!("{ticket}/A{n}"),
             ticket: ticket.to_string(),
@@ -158,6 +160,20 @@ pub fn add(ledger: &mut Vec<Entry>, ticket: &str, by: &str, new: &[Assumed], at:
         added.push(e);
     }
     added
+}
+
+/// A new spec replaces the last draft, and what that draft assumed goes with
+/// it: you may have said the opposite since. What you decided yourself stays.
+/// Returns the whole ledger.
+pub fn drop_draft(repo: &Path, ticket: &str, by: &str) -> Result<Vec<Entry>> {
+    let mut ledger = load(repo);
+    let before = ledger.len();
+    let undecided = |e: &Entry| matches!(e.status, Status::Open | Status::Noted);
+    ledger.retain(|e| !(e.ticket == ticket && e.by == by && undecided(e)));
+    if ledger.len() != before {
+        save(repo, &ledger)?;
+    }
+    Ok(ledger)
 }
 
 /// Record an agent's assumptions on disk. Returns the whole ledger.
@@ -228,6 +244,25 @@ mod tests {
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].id, "T-001/A3");
         assert_eq!(add(&mut l, "T-002", "refiner", &[a("x", false)], at)[0].id, "T-002/A1");
+    }
+
+    #[test]
+    fn a_new_draft_drops_what_the_last_one_assumed_but_not_your_decisions() {
+        let dir = std::env::temp_dir().join(format!("dibber-assume-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut l = record(&dir, "R-001", "refiner", &[a("due today", false), a("no accounts", true)]).unwrap();
+        decide(&mut l, "R-001/A2", Status::Confirmed, "").unwrap();
+        write(&dir, &l).unwrap();
+        record(&dir, "T-002", "refiner", &[a("other ticket", false)]).unwrap();
+
+        drop_draft(&dir, "R-001", "refiner").unwrap();
+        let l = record(&dir, "R-001", "refiner", &[a("due after the interval", false)]).unwrap();
+        let ids: Vec<_> = l.iter().map(|e| (e.id.as_str(), e.text.as_str())).collect();
+        assert_eq!(
+            ids,
+            [("R-001/A2", "no accounts"), ("T-002/A1", "other ticket"), ("R-001/A3", "due after the interval")]
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

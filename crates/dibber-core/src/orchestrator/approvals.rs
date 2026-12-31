@@ -16,6 +16,17 @@ impl Orchestrator {
         }
     }
 
+    /// A new spec: what the last draft assumed no longer counts.
+    pub(super) fn drop_draft_assumptions(&self, t: &mut Ticket, role: Role) {
+        if t.section(sections::ASSUMPTIONS).is_none() {
+            return;
+        }
+        match assumptions::drop_draft(&self.cfg.repo, t.id(), role.as_str()) {
+            Ok(ledger) => t.set_section(sections::ASSUMPTIONS, assumptions::render(&ledger, t.id())),
+            Err(e) => self.emit(Event::Error(format!("replacing the last draft's assumptions failed: {e:#}"))),
+        }
+    }
+
     /// You confirmed or rejected an assumption. A rejection files a follow-up
     /// request, so the refiner works out what was built on it.
     pub(super) fn review_assumption(&mut self, id: &str, confirm: bool) -> Result<()> {
