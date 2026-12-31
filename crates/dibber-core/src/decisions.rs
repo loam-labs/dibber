@@ -70,10 +70,10 @@ pub fn from_action(t: &Ticket, action: &HumanAction, at: DateTime<Utc>) -> Optio
             let options = e.options.iter().map(|c| c.label.clone()).collect();
             Some(make(DecisionKind::Escalation, e.decision.trim().to_string(), with_note(picked, note), options))
         }
-        (Status::SpecReview, HumanAction::ApproveSpec) => Some(make(
+        (Status::SpecReview, HumanAction::ApproveSpec { note }) => Some(make(
             DecisionKind::Spec,
             "Is this spec what you want built?".into(),
-            "Approved as written".into(),
+            with_note("Approved as written", note),
             vec![],
         )),
         (Status::SpecReview, HumanAction::RejectSpec { comment }) => Some(make(

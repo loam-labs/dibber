@@ -254,14 +254,14 @@ pub struct Workspace {
     /// The Inbox item your keys act on: (project, ticket).
     inbox_focus: Option<(usize, String)>,
     /// Items you just decided, hidden until their project catches up.
-    inbox_sent: HashMap<(usize, String), Instant>,
+    inbox_sent: HashMap<(usize, String), inbox::Sent>,
     /// Inbox items you put off until office hours (`~/.dibber/snoozed.json`).
     snoozes: Snoozes,
     /// Per project, how many of its Inbox items are snoozed right now.
     snoozed: HashMap<usize, usize>,
     /// Your note for the focused Inbox item (goes with an option, or is the
     /// comment when you send work back).
-    inbox_note: Entity<InputState>,
+    inbox_note: Entity<TextareaState>,
     /// The Inbox takes keys (1-4, a, n, j/k, o) while it has focus.
     inbox_keys: FocusHandle,
     /// Focus the Inbox on the next frame (it was just shown).
@@ -321,8 +321,9 @@ impl Workspace {
                 .placeholder("What do you want? Describe it from the user's point of view…")
         });
         let reply = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).placeholder("Your answer or note…"));
-        let inbox_note =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Add a note, or say why you're sending it back…"));
+        let inbox_note = cx.new(|cx| {
+            TextareaState::new(window, cx).auto_grow(1, 8).placeholder("Add a note, or say why you're sending it back…")
+        });
         let inbox_keys = cx.focus_handle();
         let ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("When will R-001 land?"));
         let ask_enter = cx.subscribe_in(&ask_input, window, |this, _, ev: &InputEvent, window, cx| {

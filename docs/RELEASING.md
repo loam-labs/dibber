@@ -16,8 +16,9 @@ version being worked on, and the notes for it collect under `Unreleased` in
 
 1. A pull request merges into `main`, and CI passes.
 2. The Release workflow starts by itself. It numbers the candidate
-   (`v<version>-rc.<n>`), builds Windows, macOS and Linux, smoke tests each
-   build, signs the checksums and publishes a pre-release.
+   (`v<version>-rc.<n>`), builds Windows, macOS and Linux, smoke tests every
+   build but the one for Apple silicon, signs the checksums and publishes a
+   pre-release.
 3. Dibber's updater shows it to anyone on the candidate channel, with the notes
    from the changelog.
 
@@ -32,9 +33,14 @@ finishes, only the newest commit gets a candidate.
 2. Merge it. A candidate is built from that merge.
 3. Install the candidate from the Releases page, or from Settings > Updates
    with pre-releases on, and try it.
-4. Open **Actions > Release > Run workflow**, and put the candidate's tag, for
+4. Check macOS, which CI doesn't: open **Actions > macOS > Run workflow** on
+   `main` and wait for it to pass. A job cancelled with no steps got no
+   machine from GitHub, so run it again. The Apple silicon build is made on an
+   Intel Mac and never started there, so also open that candidate on a Mac with
+   Apple silicon.
+5. Open **Actions > Release > Run workflow**, and put the candidate's tag, for
    example `v0.1.0-rc.3`, in **promote**.
-5. Open a pull request that starts the next version:
+6. Open a pull request that starts the next version:
    `bash script/stamp-version.sh 0.1.1`, or a bigger step if you plan one.
    Until it merges, merges to `main` build no candidates.
 

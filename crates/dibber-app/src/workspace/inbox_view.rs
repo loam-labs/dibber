@@ -133,8 +133,8 @@ impl Workspace {
         }
         all.sort_by(|a, b| inbox::order(&a.1, &b.1));
         // Hide what you just decided until its project catches up (a few seconds at most).
-        self.inbox_sent.retain(|_, at| at.elapsed() < Duration::from_secs(5));
-        all.retain(|(i, it)| !self.inbox_sent.contains_key(&(*i, it.id.clone())));
+        self.inbox_sent.retain(|_, sent| !sent.expired());
+        all.retain(|(i, it)| !self.inbox_sent.get(&(*i, it.id.clone())).is_some_and(|sent| sent.hides(it)));
         // And what you snoozed, until office hours.
         let now = chrono::Utc::now();
         if self.snoozes.prune(now) {
@@ -239,7 +239,15 @@ impl Workspace {
             .and_then(|p| items.get(p + 1).or_else(|| p.checked_sub(1).and_then(|q| items.get(q))))
             .map(|(j, it)| (*j, it.id.clone()));
         self.sessions[&i].send(Command::Human { ticket: id.clone(), action });
-        self.inbox_sent.insert((i, id), Instant::now());
+        if let Some(p) = pos {
+            self.inbox_sent.insert((i, id), inbox::Sent::now(items[p].1.since));
+            // If the decision doesn't land, the item comes back: draw that too.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(inbox::DECISION_LANDS).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         self.digests.clear();
         self.focus_inbox = true;
         cx.notify();
@@ -469,7 +477,7 @@ impl Workspace {
                         .child(div().min_w_0().truncate().text_color(c.fg2).child(item.title.clone())),
                 )
                 .child(div().t_strong().child(item.ask.clone()))
-                .when(!item.detail.is_empty(), |d| {
+                .when(!item.detail.is_empty() && !(is_focused && !item.questions.is_empty()), |d| {
                     d.child(div().t_secondary().text_color(c.fg2).truncate().child(item.detail.clone()))
                 });
             let mut card = v_flex()
@@ -593,12 +601,19 @@ impl Workspace {
             ),
         );
         let takes_note = item.actions.iter().any(|a| a.takes_note) || item.send_back.is_some();
+        // Every question with its recommended answer: taking them all is one key.
+        let questions = item.questions.iter().map(|q| {
+            v_flex().gap(px(space::HAIR)).child(div().t_label().child(q.question.clone())).children(
+                q.options.first().map(|o| div().t_secondary().text_color(c.fg2).child(format!("Recommended: {o}"))),
+            )
+        });
         v_flex()
             .gap_2()
+            .children(questions)
             .when(item.actions.is_empty(), |d| {
                 d.child(div().t_tertiary().text_color(c.fg2).child("Press o to answer this one from its ticket."))
             })
-            .when(takes_note, |d| d.child(Input::new(&self.inbox_note).small()))
+            .when(takes_note, |d| d.child(Textarea::new(&self.inbox_note)))
             .child(buttons)
             .into_any_element()
     }

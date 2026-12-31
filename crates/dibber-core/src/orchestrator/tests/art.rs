@@ -149,7 +149,7 @@ fn images_are_planned_made_in_a_pass_and_used() {
     assert!(r.section(sections::IMAGES).unwrap().contains("`art/crow.png` 32x32, transparent"));
     let refiner = format!("{:?}", model.seen.lock().unwrap()[0]);
     assert!(refiner.contains("write no ticket for making"), "the refiner knows who draws");
-    w.human("R-001", HumanAction::ApproveSpec);
+    w.human("R-001", HumanAction::ApproveSpec { note: String::new() });
 
     // First you see the crow in a few looks, and nothing else is made.
     let card = w.wait("T-003", Status::NeedsHuman).meta.escalation.unwrap();

@@ -493,7 +493,11 @@ pub enum HumanAction {
         #[serde(default)]
         note: String,
     },
-    ApproveSpec,
+    /// Build it. A note goes to every ticket the spec becomes.
+    ApproveSpec {
+        #[serde(default)]
+        note: String,
+    },
     RejectSpec {
         comment: String,
     },
@@ -960,8 +964,18 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
             t.append_section(sections::CONVERSATION, &Question::answers_markdown(&questions, &answers, &note));
             move_to(t, Intake)?;
         }
-        (SpecReview, HumanAction::ApproveSpec) => {
-            let drafts = parse_proposal(t)?;
+        (SpecReview, HumanAction::ApproveSpec { note }) => {
+            let mut drafts = parse_proposal(t)?;
+            let note = note.trim();
+            if !note.is_empty() {
+                t.append_section(sections::CONVERSATION, &format!("**You (approving the spec):** {note}"));
+                for d in &mut drafts {
+                    let said = format!(
+                        "The product manager approved the spec with this note. Follow what applies to this ticket:\n{note}"
+                    );
+                    d.pointers = format!("{}\n\n{said}", d.pointers.trim()).trim().to_string();
+                }
+            }
             move_to(t, FannedOut)?;
             // No tickets means nothing left to build. With no children, nothing
             // would ever finish and close the request: close it now.
@@ -1103,7 +1117,7 @@ pub fn auto_accept(t: &mut Ticket, rules: &Rules) -> Result<()> {
 /// or merge exactly as your click would, and say so on the ticket.
 pub fn auto_approve(t: &mut Ticket, rules: &Rules) -> Result<Effect> {
     let (section, action) = match t.meta.status {
-        Status::SpecReview => (sections::CONVERSATION, HumanAction::ApproveSpec),
+        Status::SpecReview => (sections::CONVERSATION, HumanAction::ApproveSpec { note: String::new() }),
         Status::MergeReview => (sections::REVIEW_LOG, HumanAction::ApproveMerge),
         s => bail!("{}: nothing to auto-approve in {s}", t.id()),
     };
@@ -1809,8 +1823,17 @@ mod tests {
 
         // The proposal survives a save/load round trip of the ticket file.
         let mut r = Ticket::parse(&r.to_markdown()).unwrap();
-        let fx = apply_human(&mut r, HumanAction::ApproveSpec, &Rules::default()).unwrap();
+        let mut noted = r.clone();
+        let fx = apply_human(&mut r, HumanAction::ApproveSpec { note: String::new() }, &Rules::default()).unwrap();
         assert_eq!(fx, Effect::CreateTickets(vec![draft]));
+
+        // A note typed while approving reaches the tickets, not only the request.
+        let approve = HumanAction::ApproveSpec { note: " Keep it to one page. ".into() };
+        let Effect::CreateTickets(drafts) = apply_human(&mut noted, approve, &Rules::default()).unwrap() else {
+            panic!("expected tickets")
+        };
+        assert!(drafts[0].pointers.ends_with("Keep it to one page."), "{}", drafts[0].pointers);
+        assert!(noted.section(sections::CONVERSATION).unwrap().contains("Keep it to one page."));
         assert_eq!(r.meta.status, Status::FannedOut);
     }
 
@@ -1964,7 +1987,7 @@ mod tests {
         };
         apply_outcome(&mut r, Outcome::ProposeSpec(Box::new(spec)), &rules).unwrap();
         assert!(r.section(sections::PROPOSED_TICKETS).unwrap().contains("nothing is left to build"));
-        let fx = apply_human(&mut r, HumanAction::ApproveSpec, &rules).unwrap();
+        let fx = apply_human(&mut r, HumanAction::ApproveSpec { note: String::new() }, &rules).unwrap();
         assert_eq!((r.meta.status, fx), (Status::Done, Effect::None));
         assert!(r.section(sections::SUMMARY).unwrap().contains(NOTHING_TO_BUILD));
     }

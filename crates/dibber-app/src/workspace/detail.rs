@@ -252,9 +252,12 @@ impl Workspace {
                     };
                     actions = actions
                         .child(div().text_color(c.needs_you).child(hint))
-                        .child(Button::new("approve-spec").primary().label(label).on_click(
-                            cx.listener(|this, _, window, cx| this.act(HumanAction::ApproveSpec, window, cx)),
-                        ))
+                        .child(Button::new("approve-spec").primary().label(label).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                let note = this.reply_text(cx);
+                                this.act(HumanAction::ApproveSpec { note }, window, cx)
+                            },
+                        )))
                         .child(Textarea::new(&self.reply))
                         .child(h_flex().gap_2().child(
                             Button::new("reject-spec").label("Send back with feedback").on_click(cx.listener(
@@ -274,9 +277,12 @@ impl Workspace {
                                 .label("Review changes")
                                 .on_click(cx.listener(|this, _, window, cx| this.open_review(window, cx))),
                         )
-                        .child(Button::new("approve-merge").label("Approve merge").on_click(
-                            cx.listener(|this, _, window, cx| this.act(HumanAction::ApproveMerge, window, cx)),
-                        ))
+                        .child(Button::new("approve-merge").label("Approve merge").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                let action = inbox::approve_merge(&this.reply_text(cx));
+                                this.act(action, window, cx)
+                            },
+                        )))
                         .child(Textarea::new(&self.reply))
                         .child(Button::new("pm-changes").label("Request changes").on_click(cx.listener(
                             |this, _, window, cx| {
