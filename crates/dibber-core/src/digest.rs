@@ -200,13 +200,12 @@ fn last_seen_path() -> PathBuf {
     dibber_home().join("last_seen")
 }
 
-/// When you last marked things as seen; a day ago the first time.
-pub fn last_seen() -> DateTime<Utc> {
+/// When you last marked things as seen. None until the first time.
+pub fn last_seen() -> Option<DateTime<Utc>> {
     std::fs::read_to_string(last_seen_path())
         .ok()
         .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
         .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|| Utc::now() - chrono::Duration::days(1))
 }
 
 /// Record that you have seen everything up to `at`.

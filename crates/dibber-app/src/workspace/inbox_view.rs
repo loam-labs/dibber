@@ -18,15 +18,16 @@ impl Workspace {
     /// metrics and tickets on disk, so closed projects count too).
     pub(super) fn digests(&mut self) -> Vec<(usize, Digest)> {
         let mut out = vec![];
+        let since = self.last_seen.unwrap_or_else(|| chrono::Utc::now() - chrono::Duration::days(1));
         for i in 0..self.projects.len() {
             if !self.digests.get(&i).is_some_and(|(at, _)| at.elapsed() < DISK_PEEK) {
                 let repo = self.projects[i].path.clone();
                 let transitions = metrics::load(&repo).unwrap_or_default();
                 let records = dibber_core::forecast::load_records(&repo);
                 let d = match self.sessions.get(&i) {
-                    Some(s) => digest::since(s.tickets.values(), &transitions, &records, self.last_seen),
+                    Some(s) => digest::since(s.tickets.values(), &transitions, &records, since),
                     None if Board::tickets_dir(&repo).is_dir() => Board::load(&repo)
-                        .map(|b| digest::since(b.all(), &transitions, &records, self.last_seen))
+                        .map(|b| digest::since(b.all(), &transitions, &records, since))
                         .unwrap_or_default(),
                     None => Digest::default(),
                 };
@@ -45,7 +46,7 @@ impl Workspace {
         if let Err(e) = digest::mark_seen(now) {
             self.notice = Some(format!("Could not save ~/.dibber/last_seen: {e:#}"));
         }
-        self.last_seen = now;
+        self.last_seen = Some(now);
         self.digests.clear();
         cx.notify();
     }
@@ -61,17 +62,17 @@ impl Workspace {
         if digests.is_empty() {
             return None;
         }
-        let ago = human_duration((chrono::Utc::now() - self.last_seen).num_seconds().max(0) as f64);
+        let heading = match self.last_seen {
+            Some(at) => {
+                let ago = human_duration((chrono::Utc::now() - at).num_seconds().max(0) as f64);
+                format!("Since you last looked {ago} ago")
+            }
+            None => "In the last day".to_string(),
+        };
         let mut card = v_flex().pt(px(space::L)).gap(px(space::S)).child(
             h_flex()
                 .justify_between()
-                .child(
-                    div()
-                        .t_secondary()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.fg2)
-                        .child(format!("Since you last looked {ago} ago")),
-                )
+                .child(div().t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child(heading))
                 .child(
                     Button::new("mark-seen")
                         .small()

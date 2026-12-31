@@ -23,6 +23,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Images are made in batches. On one graphics card, Dibber unloads the chat
   model once, makes every image that is ready, and loads the chat model
   again. "Batch asset generation" in Settings turns this off.
+- A new project is quieter. The reminder to back up your work comes with the
+  first finished ticket, and questions that wait for your answer are shown once.
 - Dibber looks at each image it made. A chat model that reads images accepts
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
