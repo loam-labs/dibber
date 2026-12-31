@@ -246,7 +246,7 @@ pub struct Workspace {
     /// What happened in each project since `last_seen`, refreshed now and then.
     digests: HashMap<usize, (Instant, Digest)>,
     /// When you last marked the digest as seen.
-    last_seen: chrono::DateTime<chrono::Utc>,
+    last_seen: Option<chrono::DateTime<chrono::Utc>>,
     /// OS notifications for new things that wait on you.
     notifier: Notifier,
     /// Quiet hours, from `[notify]` in ~/.dibber/config.toml.

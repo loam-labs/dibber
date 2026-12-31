@@ -427,6 +427,12 @@ impl Workspace {
                 Some(i) => sec.body[..i].trim_end(),
                 None => sec.body.as_str(),
             };
+            let text = match sec.heading.as_str() {
+                sections::CONVERSATION if status == Status::AwaitingUser => {
+                    Question::without_open(text, &t.meta.questions)
+                }
+                _ => text,
+            };
             if text.trim().is_empty() {
                 continue;
             }
