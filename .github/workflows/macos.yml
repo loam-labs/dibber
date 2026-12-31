@@ -1,0 +1,52 @@
+# macOS: the same gates as CI, every night instead of on every pull request.
+#
+# GitHub is short of arm64 Macs. A job that gets no machine is cancelled after
+# 15 minutes without running a step, which kept main red and stopped release
+# candidates: https://github.com/actions/runner-images/issues/15291
+# The Intel job rarely waits, so there is a result most nights. The arm64 job
+# runs on what most Mac users have. "Cancelled" with no steps means no machine,
+# not a broken build.
+#
+# Run it by hand on main before promoting a release (docs/RELEASING.md).
+name: macOS
+
+on:
+  schedule:
+    - cron: "0 7 * * *" # 07:00 UTC, before North America wakes up
+  workflow_dispatch:
+  # A change to this file tries itself out. It isn't a required check.
+  pull_request:
+    paths: [".github/workflows/macos.yml"]
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # A debug build: the smoke test needs the binary, not an optimized one.
+      - run: cargo build -p dibber-app --locked
+      - name: Smoke test the built binary
+        run: ./target/debug/dibber --smoke
