@@ -615,11 +615,17 @@ fn format_tree(format: &[String], ctx: &ToolCtx, on_event: &mut dyn FnMut(AgentE
 /// Install the project's packages and run its formatter, for files Dibber wrote
 /// itself. Like `format_tree`, never a gate.
 pub fn format_project(format: &[String], ctx: &ToolCtx) {
+    install_packages(ctx);
+    format_tree(format, ctx, &mut |_| {});
+}
+
+/// The project's setup, such as `npm ci`, in a worktree no agent has worked in.
+/// If it fails, what needs the packages says so.
+pub fn install_packages(ctx: &ToolCtx) {
     let setup = ctx.preview.setup.trim();
     if !setup.is_empty() {
         let _ = run_shell(setup, ctx, ctx.check_timeout(setup));
     }
-    format_tree(format, ctx, &mut |_| {});
 }
 
 /// Run the project's checks once (no events). (all passed, markdown report).

@@ -697,8 +697,10 @@ impl Job {
     /// The demo is done: look at its screenshots with nothing else in mind.
     /// With scenarios to answer it walked past enemies wider than their road.
     fn look_at_screens(&self, mut outcome: Outcome, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
-        let (Some(ImageStep::Screens { prompt, request }), Outcome::SubmitDemo { defects, .. }) =
-            (&self.images, &mut outcome)
+        let (
+            Some(ImageStep::Screens { prompt, doubts, request, pictures }),
+            Outcome::SubmitDemo { summary, defects, .. },
+        ) = (&self.images, &mut outcome)
         else {
             return outcome;
         };
@@ -709,7 +711,9 @@ impl Job {
         on_event(AgentEvent::Text { text: "\nLooking at the screenshots as a whole...\n".into() });
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
         // Without an answer the demo still stands.
-        let seen = demo::first_look(shots, prompt, request, defects, &mut ask).unwrap_or_default();
+        let seen = demo::first_look(shots.clone(), prompt, request, defects, &mut ask).unwrap_or_default();
+        let (seen, unsure) = demo::settle(shots, doubts, seen.clone(), pictures, &mut ask).unwrap_or((seen, vec![]));
+        summary.push_str(&demo::doubts(&unsure));
         for d in &seen {
             on_event(AgentEvent::Text { text: format!("{}: {}\n", d.place, d.sees) });
         }

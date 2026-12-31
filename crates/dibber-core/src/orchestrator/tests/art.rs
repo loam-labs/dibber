@@ -473,3 +473,27 @@ fn the_reviewer_gets_a_first_look_at_the_screenshots() {
     drop(seen);
     w.handle.send(Command::Shutdown);
 }
+
+#[test]
+fn new_images_pass_the_checks_before_they_merge() {
+    for (name, check, end) in
+        [("art-green", "test -f crow.png", Status::Done), ("art-red", "test ! -f crow.png", Status::NeedsHuman)]
+    {
+        let (mut w, _) = world(name, vec![verdict(1, "accept", "")], Painter::good(), |r| {
+            let file = r.join(".dibber/project.toml");
+            let mut toml: toml_edit::DocumentMut = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+            toml["checks"] = toml_edit::value(toml_edit::Array::from_iter([check]));
+            std::fs::write(&file, toml.to_string()).unwrap();
+            asset_ticket(r, &["crow.png"], Status::Todo);
+        });
+        w.wait("T-001", Status::MergeReview);
+        w.human("T-001", HumanAction::ApproveMerge);
+        let t = w.wait("T-001", end);
+        assert_eq!(w.repo.join("crow.png").exists(), end == Status::Done, "{name}");
+        if end == Status::NeedsHuman {
+            let card = t.meta.escalation.unwrap().summary;
+            assert!(card.contains("checks fail on the branch with these images") && card.contains(check), "{card}");
+        }
+        w.handle.send(Command::Shutdown);
+    }
+}
