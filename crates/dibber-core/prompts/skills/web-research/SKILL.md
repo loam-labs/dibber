@@ -26,9 +26,12 @@ answers (read the code, the lockfile, the vendored docs first), and don't search
    registry page. Treat blogs, forums and Q&A sites as hints to verify.
 3. On a long page, use `find` with the API or error name instead of reading
    every part.
-4. Check dates. A 2019 answer about a library that had a major release since
+4. For a package's current version, skip the search: `fetch_url` its page on
+   npmjs.com, pypi.org or crates.io. You get the version, what it requires and
+   whether it is deprecated, in a few lines.
+5. Check dates. A 2019 answer about a library that had a major release since
    is probably wrong now.
-5. If sources disagree, trust the newest primary source and say what you saw.
+6. If sources disagree, trust the newest primary source and say what you saw.
 
 ## Afterwards
 - If your finish tool takes `research`, put the facts there.
