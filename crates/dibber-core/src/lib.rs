@@ -39,7 +39,8 @@
 //!     (`check_page`), and the before/after screenshots shown to you and in PRs;
 //!     `files_server`: serves project files to it when no app is configured;
 //!     `tdd`: the red-green proof that a change's new tests actually test it;
-//!     `web`: keyless web search and page reading (`web_search`, `fetch_url`)
+//!     `web`: keyless web search and page reading (`web_search`, `fetch_url`);
+//!     `registry`: package pages, read from the registry's API
 //! 13. `services`: backing services (databases…) in Docker, one copy per
 //!     ticket, whose connection details reach every command as env vars
 //! 14. `onboarding`: the one setup run of a new project (checks, preview,
@@ -98,6 +99,7 @@ pub mod orchestrator;
 pub mod priority;
 pub mod proc;
 pub mod product;
+pub mod registry;
 pub mod research;
 pub mod retro;
 pub mod review;

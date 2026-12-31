@@ -148,6 +148,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Long command output keeps more of its end, where the errors usually are,
   and cuts on line breaks. Progress bars show only their last frame, and an
   edit's reply shows the changed lines with their numbers.
+- Agents read a package's version from the npm, PyPI or crates.io registry in a
+  few lines, also when they open its web page. npm's pages used to refuse them,
+  and whole registry answers filled the context of a local model.
+- Search results that share no word with the search are dropped.
 - The refiner reads a tool or link you name before it disagrees with you,
   and aims for small tickets. The setup run drafts product goals from the
   requests you approved.

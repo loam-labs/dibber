@@ -187,6 +187,30 @@ fn result_url(href: &str) -> Option<String> {
     (matches!(real.scheme(), "http" | "https") && !engine_page).then(|| real.to_string())
 }
 
+/// The results that share a word with the query. An engine that is out of its
+/// depth answers with popular pages (a search for a package once gave "Root
+/// beer"), and an agent can't always tell. Searches in a script without spaces
+/// between words are left alone: there is no word to compare.
+fn related(query: &str, mut hits: Vec<Hit>) -> Vec<Hit> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> =
+        query.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2 && !COMMON.contains(w)).collect();
+    if words.is_empty() || !query.is_ascii() {
+        return hits;
+    }
+    hits.retain(|h| {
+        let text = format!("{} {} {}", h.title, h.url, h.snippet).to_lowercase();
+        words.iter().any(|w| text.contains(w))
+    });
+    hits
+}
+
+/// Words that say nothing about what a search is for.
+const COMMON: [&str; 16] = [
+    "the", "and", "for", "with", "how", "what", "from", "latest", "version", "current", "stable", "release", "new",
+    "best", "use", "using",
+];
+
 /// An element's text with whitespace collapsed.
 fn text(s: &Selection) -> String {
     s.text().split_whitespace().collect::<Vec<_>>().join(" ")
@@ -275,7 +299,7 @@ fn direct_url(raw: &str) -> Result<Url> {
             url = Url::parse(&raw)?;
         }
     }
-    Ok(url)
+    Ok(crate::registry::api_url(&url).unwrap_or(url))
 }
 
 /// GET a public page, following redirects only to other public hosts.
@@ -363,7 +387,8 @@ fn to_page(url: &str, content_type: &str, body: &str) -> Result<Page> {
     if !textual {
         bail!("{url} is {content_type}, not a page fetch_url can read");
     }
-    Ok(Page { url: url.into(), title: String::new(), text: body.to_string(), fetched, rendered: false })
+    let text = crate::registry::facts(url, body).unwrap_or_else(|| body.to_string());
+    Ok(Page { url: url.into(), title: String::new(), text, fetched, rendered: false })
 }
 
 /// (title, markdown) of a page's main content; all of its text if
@@ -580,7 +605,13 @@ impl WebRun {
                     if cancel() {
                         bail!("stopped");
                     }
-                    Ok(engine.parse(&engine.request(query)?))
+                    let hits = engine.parse(&engine.request(query)?);
+                    let found = hits.len();
+                    let hits = related(query, hits);
+                    if hits.is_empty() && found > 0 {
+                        bail!("its {found} results had nothing to do with the search");
+                    }
+                    Ok(hits)
                 }),
             ));
         }
@@ -684,6 +715,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("down: HTTP 403") && err.contains("empty: no results"), "{err}");
+    }
+
+    #[test]
+    fn results_that_share_no_word_with_the_search_are_dropped() {
+        let hit = |title: &str, url: &str| Hit { title: title.into(), url: url.into(), snippet: String::new() };
+        let hits = || {
+            vec![
+                hit("Root beer", "https://en.wikipedia.org/wiki/Root_beer"),
+                hit("Getting started", "https://vitest.dev/guide/"),
+                hit("The latest version of everything", "https://news.example/"),
+            ]
+        };
+        let kept = related("vitest latest version", hits());
+        assert_eq!(kept.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Getting started"]);
+        assert!(
+            related("@vitejs/plugin-react", vec![hit("At sign", "https://en.wikipedia.org/wiki/At_sign")]).is_empty()
+        );
+        assert_eq!(related("最新の安定版", hits()).len(), 3, "no words to compare");
+        assert_eq!(related("latest version", hits()).len(), 3, "nothing specific was asked");
     }
 
     #[test]
@@ -797,6 +847,15 @@ mod tests {
             let hits = engine.parse(&engine.request("serde json rust").unwrap());
             assert!(!hits.is_empty(), "{engine:?} returned no results");
             println!("{}: {} hits, first {:?}", engine.name(), hits.len(), hits[0]);
+        }
+        for (url, name) in [
+            ("https://www.npmjs.com/package/@vitejs/plugin-react", "@vitejs/plugin-react "),
+            ("https://pypi.org/project/ruff/", "ruff "),
+            ("https://crates.io/crates/serde", "serde "),
+        ] {
+            let page = fetch(url, &|_| bail!("no browser")).unwrap();
+            println!("==== {url}\n{}", page.text);
+            assert!(page.text.starts_with(name) && page.text.len() < 3000, "{}", page.text);
         }
         let page = fetch("https://docs.rs/serde_json/latest/serde_json/", &|_| bail!("no browser")).unwrap();
         assert!(page.text.contains("JSON"), "{}", page.text);
