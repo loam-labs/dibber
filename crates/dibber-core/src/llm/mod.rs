@@ -98,6 +98,8 @@ pub enum ModelErrorKind {
     UnknownModel,
     /// The conversation no longer fits the model's context window.
     ContextTooLong,
+    /// The server is fine, but it couldn't read a tool call: ask again.
+    BadToolCall,
     /// Any other refusal (a bad request...): retrying won't help.
     Other,
     /// No model is set up yet (first run): the human picks one.
@@ -147,6 +149,10 @@ pub fn classify(status: Option<u16>, body: &str) -> ModelErrorKind {
     // llama.cpp, Ollama, LM Studio: "the model is still loading" (often a 503).
     if has(&["loading model", "model is loading", "model loading", "still loading", "currently loading"]) {
         return Unreachable;
+    }
+    // llama.cpp answers 500 when a call's arguments are cut off or garbled.
+    if has(&["failed to parse tool call"]) {
+        return BadToolCall;
     }
     match status {
         Some(401 | 403) => return Auth,
@@ -314,6 +320,11 @@ mod tests {
         let cases = [
             (Some(503), r#"{"error":{"message":"Loading model","type":"unavailable_error","code":503}}"#, Unreachable),
             (Some(500), "internal server error", Unreachable),
+            (
+                Some(500),
+                r#"{"error":{"code":500,"message":"Failed to parse tool call arguments as JSON: [json.exception.parse_error.101]"}}"#,
+                BadToolCall,
+            ),
             (Some(502), "<html>Bad Gateway</html>", Unreachable),
             (Some(429), r#"{"error":{"message":"Rate limit reached"}}"#, Unreachable),
             (Some(200), r#"{"error":"model is loading, try again"}"#, Unreachable),
