@@ -13,6 +13,7 @@ pub mod fs;
 pub mod git;
 pub mod hashline;
 pub mod lsp;
+pub mod machine;
 pub mod service;
 pub mod shell;
 pub mod skill;

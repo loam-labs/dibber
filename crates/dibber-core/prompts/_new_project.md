@@ -37,15 +37,18 @@ that). Every other ticket `depends_on` it. It contains:
   `format` setting runs after every edit, so say both in AGENTS.md. Name no
   tool you didn't look up;
 - when the product has something to look at, a start command that serves it
-  on the port in `$PORT`;
+  on `$HOST` and `$PORT`, both set by Dibber, and on `127.0.0.1` when `$HOST`
+  isn't set. Never have it listen on all interfaces by default;
 - a `.gitignore` for the stack's dependency and build folders;
 - unless the PM chose "On this machine": a `.devcontainer/devcontainer.json`
   (the open standard, containers.dev)
   with an `image` of the chosen stack at a pinned, verified tag (or a small
   Dockerfile via `build`) and a `postCreateCommand` that installs
   dependencies. Dibber runs every command and check in it, so they behave the
-  same on every machine. The start command listens on `$HOST` (all
-  interfaces in the container) and `$PORT`;
+  same on every machine;
+- when the PM chose "On this machine": the language version the stack needs,
+  in `pointers`. Never tell the coder to install a program or switch versions
+  for the whole computer: that is the PM's to do, so the coder escalates;
 - a `README.md` with a `## Try it` section: what to open first once the app
   runs. Later tickets add the dev logins they create to it, and Dibber shows
   it next to the running app;
