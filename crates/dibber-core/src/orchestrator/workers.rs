@@ -377,10 +377,14 @@ impl Orchestrator {
         let summary = outcome_name(&outcome);
         let mut next = t.clone();
         let assumed = assumptions::in_outcome(&outcome);
+        let new_draft = matches!(outcome, Outcome::ProposeSpec(_));
         let effect = match workflow::apply_outcome(&mut next, outcome, &self.rules) {
             Ok(fx) => {
                 // Before the gate, which counts what you haven't reviewed.
                 if let Some(role) = role {
+                    if new_draft {
+                        self.drop_draft_assumptions(&mut next, role);
+                    }
                     self.record_assumptions(&mut next, role, &assumed);
                 }
                 fx

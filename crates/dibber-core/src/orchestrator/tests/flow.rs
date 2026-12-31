@@ -326,3 +326,32 @@ fn tasks_inherit_the_request_priority_unless_scored() {
     let p = task_priority(&d, Some(&parent)).unwrap();
     assert_eq!((p.value, p.risk, p.class), (2, 2, Some(PriorityClass::Security)));
 }
+
+/// You send a spec back with a correction: the next draft doesn't still list
+/// what the first one assumed next to a spec that says the opposite.
+#[test]
+fn a_new_draft_of_a_spec_lists_only_its_own_assumptions() {
+    let spec = |assumed: &str| {
+        json!({
+            "user_story": "As a visitor...", "scenarios": "GIVEN x WHEN y THEN z", "assumptions": [assumed],
+            "tickets": [{"title": "Add a page", "user_story": "As a visitor...", "goal": "a page",
+                         "bdd": "GIVEN x WHEN y THEN z", "size": "XS"}]
+        })
+    };
+    let mut w = World::new(
+        "new-draft",
+        vec![
+            S::call("propose_spec", spec("Dates count from today")),
+            S::call("propose_spec", spec("The page has no sign-in")),
+        ],
+    );
+    w.handle.send(Command::NewRequest { title: "Page".into(), text: "A page".into() });
+    let r = w.wait("R-001", Status::SpecReview);
+    assert!(r.section(sections::ASSUMPTIONS).unwrap().contains("Dates count from today"));
+    w.human("R-001", HumanAction::RejectSpec { comment: "Dates count from the last visit".into() });
+    let r = w.wait_until("R-001", "the second draft", |t| {
+        t.meta.status == Status::SpecReview
+            && t.section(sections::ASSUMPTIONS).is_some_and(|a| a.contains("The page has no sign-in"))
+    });
+    assert!(!r.section(sections::ASSUMPTIONS).unwrap().contains("Dates count from today"));
+}

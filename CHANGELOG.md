@@ -130,6 +130,12 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   preview.
 - A coder whose last-turn submit fails the checks hands its work to a fresh
   run instead of sending it to review.
+- The refiner decides small details itself and notes them as assumptions, and
+  checks that its tickets agree with each other before it shows you the spec.
+- A new project is only recommended a dev container when Docker is running. Its
+  first ticket sets up a build command, and a README that holds for everyone.
+- A new version of a spec drops what the last one assumed, unless you confirmed
+  it.
 - Long command output keeps more of its end, where the errors usually are,
   and cuts on line breaks. Progress bars show only their last frame, and an
   edit's reply shows the changed lines with their numbers.

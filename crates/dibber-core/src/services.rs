@@ -66,7 +66,12 @@ impl DockerIssue {
 
 /// Is the Docker engine there and answering?
 pub fn docker_status() -> Result<(), DockerIssue> {
-    match docker(&["version", "--format", "{{.Server.Version}}"], Duration::from_secs(20)) {
+    docker_status_within(Duration::from_secs(20))
+}
+
+/// `docker_status`, with your own patience for a Docker that hangs.
+pub fn docker_status_within(timeout: Duration) -> Result<(), DockerIssue> {
+    match docker(&["version", "--format", "{{.Server.Version}}"], timeout) {
         Ok(_) => Ok(()),
         Err(DockerError::Missing) => Err(DockerIssue::NotInstalled),
         Err(e) => Err(DockerIssue::NotRunning(first_line(&e.to_string()))),
