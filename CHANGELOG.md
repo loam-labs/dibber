@@ -17,9 +17,6 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - What Dibber looks up while it shapes a request is kept on the ticket, with
   the source and the date. Later rounds of questions build on it instead of
   searching again, and the tickets made from the spec carry it too.
-- An agent that keeps making the same mistake is told exactly what to change. A tool
-  call that the model server can't read is asked for again at once, where Dibber
-  used to wait minutes for a server that was fine.
 - Dibber makes the images a request needs, with an image model you run
   yourself. Pick it in Settings under Models, and a Test button tries one
   image. The spec lists every image before you approve it.
@@ -65,6 +62,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - When a reviewer approves a change, Dibber looks again at the images on its
   screenshots. One with stray letters or a wrong subject goes back for a
   correction, and the change still merges.
+- An agent that keeps making the same mistake is told exactly what to change. A tool
+  call that the model server can't read is asked for again at once, where Dibber
+  used to wait minutes for a server that was fine.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
