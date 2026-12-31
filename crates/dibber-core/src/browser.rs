@@ -558,6 +558,11 @@ const REPORT: &str = r#"
 "#;
 
 impl Session {
+    /// Does it show the project's app, and not only its files?
+    pub fn has_app(&self) -> bool {
+        self.preview.is_some()
+    }
+
     /// Launch a browser looking at `preview` (if any) with project files under `root`.
     pub fn launch(cfg: &PreviewConfig, preview: Option<Preview>, root: &Path) -> Result<Self> {
         let path = find_browser(&cfg.browser)?;

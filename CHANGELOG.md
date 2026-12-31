@@ -65,6 +65,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
+- Agents see a new project's app in the browser from its first ticket on. Before,
+  that only worked once the first ticket had merged.
 - The demo looks at the finished whole, not only at the scenarios. It uses the
   app for a while, then Dibber looks at the screenshots with nothing else in
   mind, and both list what looks broken or unfinished. Dibber makes tickets for
