@@ -50,29 +50,6 @@ impl Orchestrator {
         self.after_attempt(t, pr, step);
     }
 
-    /// The files this ticket's branch would conflict in, if it merged now.
-    pub(super) fn conflicts(&self, t: &Ticket) -> Vec<String> {
-        let Some(branch) = t.meta.branch.as_deref() else { return vec![] };
-        git::conflicts(&self.cfg.repo, &self.base_ref(), branch, DIBBER_DIR)
-    }
-
-    /// Something merged: say on the tickets that wait for your approval
-    /// whether they still merge.
-    pub(super) fn recheck_conflicts(&mut self) {
-        let waiting: Vec<Ticket> = self.board.with_status(Status::MergeReview).cloned().collect();
-        for mut t in waiting {
-            let now = self.conflicts(&t);
-            if now == t.meta.conflicts {
-                continue;
-            }
-            t.meta.conflicts = now;
-            let id = t.id().to_string();
-            if let Err(e) = self.save(t, Some(Status::MergeReview), "dibber", None) {
-                self.emit(Event::Error(format!("{id}: {e:#}")));
-            }
-        }
-    }
-
     /// Local mode: has the base branch moved on since this branch forked?
     pub(super) fn behind_base(&self, t: &Ticket) -> bool {
         let Some(branch) = t.meta.branch.as_deref() else { return false };
@@ -190,6 +167,29 @@ impl Orchestrator {
         }
         self.emit(Event::Info(format!("{}: running the checks that a restart interrupted, before merging", t.id())));
         self.run_branch_checks(t, false, wt, "")
+    }
+
+    /// The files this ticket's branch would conflict in, if it merged now.
+    pub(super) fn conflicts(&self, t: &Ticket) -> Vec<String> {
+        let Some(branch) = t.meta.branch.as_deref() else { return vec![] };
+        git::conflicts(&self.cfg.repo, &self.base_ref(), branch, DIBBER_DIR)
+    }
+
+    /// Something merged: say on the tickets that wait for your approval
+    /// whether they still merge.
+    pub(super) fn recheck_conflicts(&mut self) {
+        let waiting: Vec<Ticket> = self.board.with_status(Status::MergeReview).cloned().collect();
+        for mut t in waiting {
+            let now = self.conflicts(&t);
+            if now == t.meta.conflicts {
+                continue;
+            }
+            t.meta.conflicts = now;
+            let id = t.id().to_string();
+            if let Err(e) = self.save(t, Some(Status::MergeReview), "dibber", None) {
+                self.emit(Event::Error(format!("{id}: {e:#}")));
+            }
+        }
     }
 
     /// The checks on a branch Dibber updated finished.
