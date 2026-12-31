@@ -30,6 +30,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Dibber looks at each image it made. A chat model that reads images accepts
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
+- Dibber notices more when it looks at a page: text too faint to read, and text
+  the window's edge cuts off.
+- When you or the reviewer send work back, the coder looks at the page again
+  after its last edit before it says that something is fixed.
 - You pick the look of a project's images from pictures. Right after you
   approve the spec, Dibber draws the main image and a few icons in a few looks
   and asks which one all images should have. Say what to change and it draws

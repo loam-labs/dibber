@@ -32,7 +32,7 @@ use crate::roles::RoleSpec;
 use crate::tdd;
 use crate::tools::shell::run_shell;
 use crate::tools::{ToolCtx, ToolResult, truncate};
-use crate::workflow::{Outcome, Response, Role};
+use crate::workflow::{Outcome, Response, ResponseStatus, Role};
 
 /// Everything the agent may know, besides its role prompt and the repo.
 #[derive(Default)]
@@ -111,6 +111,8 @@ pub enum Harness {
     GitUnfinished,
     /// Submit refused once: a named page failed on the after side.
     ShotsBroken,
+    /// Submit refused once: a fix nobody looked at since the last edit.
+    NotLookedAt,
     /// The model server was unreachable; waiting before asking again.
     ModelRetry,
     /// The model server takes only so many requests at once (`max_concurrent`);
@@ -205,6 +207,7 @@ pub fn run(
     let mut last_error = None;
     let mut same_errors = 0;
     let mut shots_refused = false;
+    let mut look = LastLook::default();
 
     for turn in 1..=max_turns {
         if ctx.cancelled() {
@@ -276,10 +279,13 @@ pub fn run(
 
             match result {
                 ToolResult::Finish(mut outcome) => {
-                    if let Outcome::SubmitForReview { responses, .. } = &outcome {
+                    if let Outcome::SubmitForReview { responses, screenshots, .. } = &outcome {
                         let refusal = match (unanswered(&input.open_items, responses), unfinished_git(ctx)) {
                             (Some(r), _) => Some((Harness::ItemsUnanswered, r)),
                             (None, Some(r)) => Some((Harness::GitUnfinished, r)),
+                            (None, None) if !last && look.is_due(responses, !screenshots.is_empty()) => {
+                                Some((Harness::NotLookedAt, look.refuse(responses)))
+                            }
                             (None, None) => {
                                 format_tree(&spec.format, ctx, on_event);
                                 gate(&baseline, ctx, on_event).map(|r| (Harness::ChecksBroken, r))
@@ -342,8 +348,12 @@ pub fn run(
                     }
                     return outcome;
                 }
-                ToolResult::Output(out) => reply(&mut msgs, call, truncate(&out, max_output), on_event),
+                ToolResult::Output(out) => {
+                    look.after(&call.name, !out.starts_with("error"));
+                    reply(&mut msgs, call, truncate(&out, max_output), on_event)
+                }
                 ToolResult::Image { text, png } => {
+                    look.after(&call.name, true);
                     let mut text = truncate(&text, max_output);
                     if !vision {
                         // Otherwise text-only models go looking for the PNG to "view" it.
@@ -632,6 +642,45 @@ fn unanswered(open: &[String], responses: &[Response]) -> Option<String> {
          Then call submit_for_review again.",
         missing.join(", ")
     ))
+}
+
+/// Has the coder looked at the page since it last changed a file? "Fixed" said
+/// from memory sent the same defect back three times.
+#[derive(Default)]
+struct LastLook {
+    looked: bool,
+    edited_since: bool,
+    refused: bool,
+}
+
+impl LastLook {
+    fn after(&mut self, tool: &str, ok: bool) {
+        match tool {
+            "check_page" if ok => (self.looked, self.edited_since) = (true, false),
+            "edit_file" | "write_file" if ok => self.edited_since = true,
+            _ => {}
+        }
+    }
+
+    /// Only for review items said to be fixed, on work users can see. Once: the
+    /// last edit may have been a test.
+    fn is_due(&self, responses: &[Response], visible: bool) -> bool {
+        let fixed = responses.iter().any(|r| r.status == ResponseStatus::Fixed);
+        fixed && self.edited_since && !self.refused && (visible || self.looked)
+    }
+
+    fn refuse(&mut self, responses: &[Response]) -> String {
+        self.refused = true;
+        let fixed: Vec<&str> =
+            responses.iter().filter(|r| r.status == ResponseStatus::Fixed).map(|r| r.item.trim()).collect();
+        format!(
+            "error: submit refused. You changed files and haven't looked at the page since. Check each item you \
+             call fixed ({}) with check_page, in the place the review names and with a screenshot, and say in its \
+             `evidence` what you saw. Then call submit_for_review again. If the last edit can't change what \
+             users see, submit again as it is.",
+            fixed.join(", ")
+        )
+    }
 }
 
 /// Dibber commits the worktree on submit (and finishes a merge it started):
@@ -1105,6 +1154,37 @@ mod tests {
         let seen = llm.seen.lock().unwrap();
         assert!(seen[1].iter().any(|m| matches!(m, Msg::Tool { content, .. } if content.contains("B1, B2"))));
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_fix_users_can_see_is_looked_at_after_the_last_edit() {
+        let fixed = [Response { item: "B1".into(), status: ResponseStatus::Fixed, evidence: "moved it".into() }];
+        let disputed = [Response { status: ResponseStatus::Disputed, ..fixed[0].clone() }];
+        let edited = || {
+            let mut l = LastLook::default();
+            l.after("check_page", true);
+            l.after("edit_file", true);
+            l
+        };
+        let mut l = edited();
+        assert!(l.is_due(&fixed, false));
+        assert!(l.refuse(&fixed).contains("(B1)"));
+        assert!(!l.is_due(&fixed, false), "once");
+        assert!(!edited().is_due(&disputed, true));
+        assert!(!edited().is_due(&[], true), "not a fix round");
+
+        let mut l = edited();
+        l.after("check_page", false);
+        assert!(l.is_due(&fixed, true), "a call that failed shows nothing");
+        let mut l = edited();
+        l.after("check_page", true);
+        l.after("write_file", false);
+        assert!(!l.is_due(&fixed, true));
+
+        let mut l = LastLook::default();
+        l.after("edit_file", true);
+        assert!(!l.is_due(&fixed, false), "nothing to see");
+        assert!(l.is_due(&fixed, true), "it names pages, so it can look at them");
     }
 
     #[test]
