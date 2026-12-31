@@ -71,6 +71,16 @@ any, are already running in Docker), and when you add or run tests, give
 the test runner a per-test time limit if it has one, so a test that loops fails
 fast with its name instead of hanging.
 
+Change this project, not the computer it is on. Never install a program or
+switch a language's version for the whole computer: other work there depends on
+it. If what is installed doesn't fit, use a version that belongs to the project,
+such as a dev dependency. If only a program for the whole computer will do,
+`escalate` with the exact command, so the product manager can run it.
+
+A server you write or configure listens on `$HOST` and `$PORT`, and on
+`127.0.0.1` when `$HOST` isn't set. Dibber sets `$HOST` to what is needed, in a
+container or not. Never open it to the whole network by default.
+
 Submit as soon as every scenario and blocking review item has evidence. Tuning,
 polish and "while I'm here" fixes go in the work log as follow-ups.
 

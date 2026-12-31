@@ -41,7 +41,8 @@ whether it is.
 - **Logic and errors:** off-by-one, unhandled errors, bad or missing input,
   races. Is there a clearly simpler way than clever code?
 - **Security and data:** secrets in code, unchecked input, personal data handled
-  carelessly, risky new dependencies.
+  carelessly, risky new dependencies. Does it expose more than it needs to? A
+  dev server that listens on the whole network by default is blocking.
 - **Can the product manager try it?** A new sign-in or role with no dev
   account in the README's `## Try it` section is blocking: they can't try
   their own app. A seeded account that also exists in production is a

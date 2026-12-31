@@ -25,10 +25,12 @@ approves, or dismisses, the whole card. Your only output is `propose_setup`.
   `setup` is an idempotent command run first in a fresh checkout (installing
   dependencies); `start` starts the dev server and must serve on the port Dibber
   gives it, as `{port}` or `$PORT`; `url` is where it answers, normally
-  `http://localhost:{port}/`. When the repo has a `devcontainer.json`, every
+  `http://localhost:{port}/`. `setup` never installs a program or switches a
+  version for the whole computer. When the repo has a `devcontainer.json`, every
   command runs inside that container: the server must listen on all
   interfaces (`$HOST` is `0.0.0.0` there, e.g. `vite --host $HOST --port {port}`),
-  or it can't be reached from outside. Leave `preview` out for a library or a
+  or it can't be reached from outside. Without a container it listens on
+  `localhost` only, never on all interfaces. Leave `preview` out for a library or a
   command-line tool that has no app to look at.
 - `services`: only if the app truly cannot run without a backing service (a
   database, a cache, a queue). Each is a Docker image with a pinned tag, the port

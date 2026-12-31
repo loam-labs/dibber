@@ -211,6 +211,16 @@ fn preflight(command: &str, ctx: &ToolCtx) -> Option<String> {
                 .into(),
         );
     }
+    if ctx.toolchain.is_none()
+        && let Some(part) = super::machine::machine_change(command)
+    {
+        return Some(format!(
+            "error: not run: `{part}` changes the whole computer, and other work there depends on it. Use what \
+             is installed if it fits, or a version that belongs to this project, such as a dev dependency. If \
+             only this will do, don't look for a way around it: escalate if you can, or say in your summary \
+             which command the product manager has to run and why."
+        ));
+    }
     syntax_error(command, ctx).map(|e| {
         format!(
             "error: not run: the shell can't read this command as written:\n{e}\nFix the quoting. For \
@@ -935,6 +945,13 @@ mod tests {
         assert_eq!(bad("cat <<A <<B\nx\nA\n").as_deref(), Some("B"));
         assert_eq!(bad("cat <<<hello"), None);
         assert_eq!(bad("echo $((1<<2))"), None);
+    }
+
+    #[test]
+    fn a_machine_wide_install_is_refused_without_a_container() {
+        let ctx = ctx_in(&std::env::temp_dir());
+        let out = run(&RunCommand::new(&ctx.shell), json!({"command": "volta install node@24"}), &ctx);
+        assert!(out.starts_with("error: not run: `volta install node@24` changes the whole computer"), "{out}");
     }
 
     #[test]

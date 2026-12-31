@@ -9,6 +9,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Added
 
+- Without a dev container, agents can no longer install programs or switch
+  language versions for your whole computer. They use a version that belongs to
+  the project, or ask you.
+- Without a dev container, Dibber starts your app with `HOST` set to
+  `127.0.0.1`, so an app that reads it answers only on your computer.
 - What Dibber looks up while it shapes a request is kept on the ticket, with
   the source and the date. Later rounds of questions build on it instead of
   searching again, and the tickets made from the spec carry it too.

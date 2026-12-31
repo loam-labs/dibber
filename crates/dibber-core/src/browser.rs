@@ -238,7 +238,8 @@ impl Preview {
     /// (the scrubbed environment, see `envscrub.rs`) plus `env` (services).
     /// With `toolchain`, both commands run in the ticket's container, on one
     /// of its published ports, with `HOST=0.0.0.0` so the server answers
-    /// from outside the container.
+    /// from outside the container. Without one `HOST` is `127.0.0.1`: only
+    /// this computer can open the app.
     pub fn start(
         cfg: &PreviewConfig,
         root: &Path,
@@ -288,10 +289,8 @@ impl Preview {
                 }
             }
         };
-        let mut extra = vec![("PORT", port.to_string())];
-        if toolchain.is_some() {
-            extra.push(("HOST", "0.0.0.0".to_string()));
-        }
+        let host = if toolchain.is_some() { "0.0.0.0" } else { "127.0.0.1" };
+        let extra = [("PORT", port.to_string()), ("HOST", host.to_string())];
 
         if let Some(tc) = toolchain {
             tc.before().context("copying the worktree into the container")?;
@@ -956,6 +955,24 @@ mod tests {
         assert_eq!(announced_urls(log), ["http://localhost:3000/", "http://localhost:51761/"]);
         // Remote addresses are never followed.
         assert!(announced_urls("see https://example.com:8443/docs").is_empty());
+    }
+
+    #[test]
+    fn without_a_container_the_app_is_told_to_listen_on_this_computer_only() {
+        let root = std::env::temp_dir().join(format!("dibber-preview-host-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let shell = crate::config::ProjectConfig::default().shell_prefix();
+        let var = if shell[0] == "cmd" { "%HOST%" } else { "$HOST" };
+        // The setup writes down what it was given, then stops the start.
+        let cfg = PreviewConfig {
+            setup: format!("echo {var}> host.txt && exit 1"),
+            start: "unused".into(),
+            ..Default::default()
+        };
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        assert!(Preview::start(&cfg, &root, &shell, &env, &[], None, &AtomicBool::new(false)).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("host.txt")).unwrap().trim(), "127.0.0.1");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
