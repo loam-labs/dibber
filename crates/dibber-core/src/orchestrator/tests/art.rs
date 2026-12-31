@@ -370,9 +370,13 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
     }
     assert!(w.repo.join("gem.png").exists(), "the placeholder came with the code");
     // No request ties these together, so each hand-in is a ticket of its own.
+    // Both are looked at before you approve one: a gem that merged first would
+    // rightly be compared with the crow, a look this script has no answer for.
     for id in ["T-003", "T-004"] {
         let t = w.wait(id, Status::MergeReview);
         assert_eq!(t.meta.depends_on, ["T-002"]);
+    }
+    for id in ["T-003", "T-004"] {
         w.human(id, HumanAction::ApproveMerge);
         w.wait(id, Status::Done);
     }
