@@ -191,6 +191,12 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   agent's answer go through instead of leaving the ticket stuck.
 - Before screenshots work again for projects whose app runs in a dev
   container.
+- The art guide Dibber writes goes through your project's formatter before it
+  merges, so it no longer turns your lint check red.
+- "Draw again" on a variant, such as a thirsty version of a plant, draws it from
+  its own description when changing the original twice didn't get there.
+- The reviewer no longer sends a change back because it tells a formatter or
+  linter to skip `.dibber`.
 
 ## [0.0.1] - 2026-12-13
 

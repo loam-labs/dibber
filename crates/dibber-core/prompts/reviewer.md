@@ -16,7 +16,8 @@ whether it is.
 3. **Use the signals you already have.** "Checks on this branch" is Dibber
    running the project's checks: a failure the change caused is blocking. A
    failure only in `.dibber/`, Dibber's own folder, is never the coder's to fix,
-   and hiding that folder from git or a tool is blocking. The Screenshots show
+   and hiding that folder from git is blocking. Telling a formatter or linter to
+   skip it is fine. The Screenshots show
    before and after. Look at them as the user would, scenario by scenario: is everything the scenario needs on screen, whole and readable,
    with nothing cut off, overlapping or off the edge? A screen that looks wrong
    is blocking even when the tests pass. Read each text

@@ -142,7 +142,15 @@ fn images_are_planned_made_in_a_pass_and_used() {
     script.push(verdict(2, "accept", "")); // the title, after its code merged
     script.push(belongs());
     let p = Painter::good();
-    let (mut w, model) = world("art-flow", script, p.clone(), |_| {});
+    // A formatter that leaves a mark on what it formats.
+    let format = r#"echo formatted>> ".agents/skills/art-style/SKILL.md""#;
+    let (mut w, model) = world("art-flow", script, p.clone(), |r| {
+        let file = r.join(".dibber/project.toml");
+        let old = std::fs::read_to_string(&file).unwrap();
+        let mut toml: toml_edit::DocumentMut = old.parse().unwrap();
+        toml["format"] = toml_edit::value(toml_edit::Array::from_iter([format]));
+        std::fs::write(&file, toml.to_string()).unwrap();
+    });
 
     w.handle.send(Command::NewRequest { title: "Crows".into(), text: "A game with crows".into() });
     let r = w.wait("R-001", Status::SpecReview);
@@ -177,6 +185,7 @@ fn images_are_planned_made_in_a_pass_and_used() {
     assert!(w.repo.join("art/crow.png").exists());
     let guide = std::fs::read_to_string(w.repo.join(".agents/skills/art-style/SKILL.md")).unwrap();
     assert!(guide.contains("## Style\n\nClay lines") && guide.contains("## Palette"), "{guide}");
+    assert!(guide.trim_end().ends_with("formatted"), "the project's formatter ran on what Dibber wrote: {guide}");
 
     let placeholder = picture::placeholder("art/title.png", 32, 32, true).unwrap();
     for id in ["T-002", "T-001"] {
