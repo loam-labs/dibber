@@ -17,6 +17,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - What Dibber looks up while it shapes a request is kept on the ticket, with
   the source and the date. Later rounds of questions build on it instead of
   searching again, and the tickets made from the spec carry it too.
+- Forecasts for a new project learn from its first finished tickets, whatever
+  their size. They used to be hours too long until five of each size were done.
 - Dibber makes the images a request needs, with an image model you run
   yourself. Pick it in Settings under Models, and a Test button tries one
   image. The spec lists every image before you approve it.
