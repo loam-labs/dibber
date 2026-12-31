@@ -6,7 +6,8 @@
 //!    (worker free, ticket blocked). Time already spent is subtracted.
 //!    Under `min_samples` finished tickets of a size, the guesses in
 //!    `[forecast]` are used instead (spread ×0.5–×2) and the forecast is
-//!    marked low confidence.
+//!    marked low confidence. The guesses move with how fast finished tickets
+//!    of any size went (`Pace`), so a new project isn't hours off for long.
 //! 2. Tickets are handed to `max_parallel` workers in the scheduler's order,
 //!    each starting once its dependencies are done.
 //! 3. A request finishes when its last child does.
@@ -106,6 +107,42 @@ fn rank(s: Status) -> u8 {
     }
 }
 
+/// (agent, human) seconds of finished tickets, per size.
+type Pool = BTreeMap<Size, Vec<(f64, f64)>>;
+
+/// How this project compares with the guesses in `[forecast]`, from finished
+/// tickets of every size: 0.25 = four times as fast. The model, the machine and
+/// you set the speed, and they are the same for a small ticket and a large one,
+/// so the first small one says something about the large ones too.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    agent: f64,
+    human: f64,
+}
+
+impl Pace {
+    fn of(pool: &Pool, cfg: &ForecastConfig) -> Self {
+        let ratio = |secs: f64, guess: f64| (secs / (guess * 60.0).max(1.0)).clamp(0.05, 20.0).ln();
+        // The guess counts as one more ticket: a single fast one doesn't settle it.
+        let mean = |logs: Vec<f64>| (logs.iter().sum::<f64>() / (logs.len() as f64 + 1.0)).exp();
+        let done = || pool.iter().flat_map(|(size, all)| all.iter().map(|done| (*size, *done)));
+        Self {
+            agent: mean(done().map(|(size, (agent, _))| ratio(agent, cfg.agent_minutes(size))).collect()),
+            human: mean(done().map(|(_, (_, human))| ratio(human, cfg.human_minutes)).collect()),
+        }
+    }
+}
+
+fn finished(hist: &BTreeMap<String, TicketHistory>) -> Pool {
+    let mut pool = Pool::new();
+    for h in hist.values() {
+        if let (Some(size), Some(_), false) = (h.size, h.done, h.kind == Kind::Request) {
+            pool.entry(size).or_default().push((h.split.agent_secs, h.split.human_secs));
+        }
+    }
+    pool
+}
+
 /// Forecast when open work will finish, by simulating the history many times.
 pub fn forecast(
     board: &[Ticket],
@@ -115,13 +152,8 @@ pub fn forecast(
     workers: usize,
     now: DateTime<Utc>,
 ) -> Forecast {
-    // History: (agent, human) seconds of every finished, sized task.
-    let mut pool: BTreeMap<Size, Vec<(f64, f64)>> = BTreeMap::new();
-    for h in hist.values() {
-        if let (Some(size), Some(_), false) = (h.size, h.done, h.kind == Kind::Request) {
-            pool.entry(size).or_default().push((h.split.agent_secs, h.split.human_secs));
-        }
-    }
+    let pool = finished(hist);
+    let pace = Pace::of(&pool, cfg);
 
     let mut open: Vec<&Ticket> = board.iter().filter(|t| is_open_work(t)).collect();
     // The scheduler's order, so ETAs follow what will actually run first.
@@ -161,7 +193,7 @@ pub fn forecast(
     let mut humans = vec![0.0; items.len()];
     let mut req_finishes = vec![Vec::with_capacity(runs); requests.len()];
     for _ in 0..runs {
-        let (finish, human) = simulate(&items, &pool, cfg, workers.max(1), &mut rng);
+        let (finish, human) = simulate(&items, &pool, pace, cfg, workers.max(1), &mut rng);
         for (i, f) in finish.iter().enumerate() {
             finishes[i].push(*f);
             humans[i] += human[i];
@@ -193,7 +225,8 @@ pub fn forecast(
 /// One possible future: (finish time, time waiting on you) per item, in seconds from now.
 fn simulate(
     items: &[Item],
-    pool: &BTreeMap<Size, Vec<(f64, f64)>>,
+    pool: &Pool,
+    pace: Pace,
     cfg: &ForecastConfig,
     workers: usize,
     rng: &mut Rng,
@@ -210,7 +243,7 @@ fn simulate(
         let item = &items[i];
         placed[i] = true;
 
-        let (agent, wait) = draw(item.size, pool, cfg, rng);
+        let (agent, wait) = draw(item.size, pool, pace, cfg, rng);
         let agent = if item.agent_done { 0.0 } else { remaining(agent, item.spent.agent_secs) };
         let wait = remaining(wait, item.spent.human_secs);
         let deps_done = item.deps.iter().map(|&d| finish[d]).fold(0.0, f64::max);
@@ -232,10 +265,13 @@ fn simulate(
 }
 
 /// (agent, human) seconds for one ticket of this size.
-fn draw(size: Size, pool: &BTreeMap<Size, Vec<(f64, f64)>>, cfg: &ForecastConfig, rng: &mut Rng) -> (f64, f64) {
+fn draw(size: Size, pool: &Pool, pace: Pace, cfg: &ForecastConfig, rng: &mut Rng) -> (f64, f64) {
     match pool.get(&size) {
         Some(samples) if samples.len() >= cfg.min_samples => samples[rng.below(samples.len())],
-        _ => (cfg.agent_minutes(size) * 60.0 * rng.spread(), cfg.human_minutes * 60.0 * rng.spread()),
+        _ => (
+            cfg.agent_minutes(size) * 60.0 * pace.agent * rng.spread(),
+            cfg.human_minutes * 60.0 * pace.human * rng.spread(),
+        ),
     }
 }
 
@@ -284,7 +320,7 @@ impl Rng {
 
 /// How much agent time one ticket of each size usually takes: the median of
 /// finished tickets of that size once there are `min_samples` of them, else
-/// the `[forecast]` guess. Unsized tickets count as M.
+/// the `[forecast]` guess at this project's pace. Unsized tickets count as M.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estimates {
     per_size: BTreeMap<Size, f64>,
@@ -294,17 +330,15 @@ impl Estimates {
     /// Typical agent time per size from finished tickets, or the configured defaults.
     pub fn new(hist: &BTreeMap<String, TicketHistory>, cfg: &ForecastConfig) -> Self {
         let mut per_size = BTreeMap::new();
+        let pool = finished(hist);
+        let pace = Pace::of(&pool, cfg);
         for size in [Size::XS, Size::S, Size::M, Size::L] {
-            let mut done: Vec<f64> = hist
-                .values()
-                .filter(|h| h.size == Some(size) && h.done.is_some() && h.kind != Kind::Request)
-                .map(|h| h.split.agent_secs)
-                .collect();
+            let mut done: Vec<f64> = pool.get(&size).into_iter().flatten().map(|(agent, _)| *agent).collect();
             let secs = if done.len() >= cfg.min_samples.max(1) {
                 done.sort_by(f64::total_cmp);
                 done[done.len() / 2]
             } else {
-                cfg.agent_minutes(size) * 60.0
+                cfg.agent_minutes(size) * 60.0 * pace.agent
             };
             per_size.insert(size, secs);
         }
@@ -460,6 +494,29 @@ mod tests {
             f,
             "same board, same forecast"
         );
+    }
+
+    #[test]
+    fn the_first_finished_tickets_move_the_guesses_for_every_size() {
+        let board = vec![task("T-001", Size::M, Status::Todo)];
+        // Small tickets that took a tenth of what `[forecast]` says.
+        let fast = |n: usize| {
+            let mut h = history(n);
+            for t in h.values_mut() {
+                t.split.agent_secs = cfg().agent_minutes(Size::S) * MIN / 10.0;
+                t.split.human_secs = cfg().human_minutes * MIN / 10.0;
+            }
+            h
+        };
+        let p50 =
+            |n| forecast(&board, &fast(n), &cfg(), &PriorityConfig::default(), 1, Utc::now()).etas["T-001"].p50_secs;
+        let (none, one, four) = (p50(0), p50(1), p50(4));
+        assert!(one < none / 2.0 && one > none / 5.0, "one ticket counts, but doesn't settle it: {none} {one}");
+        assert!(four < none / 5.0 && four > none / 10.0, "{none} {four}");
+        let m = |n| Estimates::new(&fast(n), &cfg()).agent_secs(Some(Size::M));
+        assert_eq!(m(0), cfg().agent_minutes(Size::M) * MIN);
+        assert!(m(4) < m(1) && m(1) < m(0));
+        assert!(forecast(&board, &fast(9), &cfg(), &PriorityConfig::default(), 1, Utc::now()).low_confidence);
     }
 
     #[test]
