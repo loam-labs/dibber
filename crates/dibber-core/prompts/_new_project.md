@@ -38,7 +38,9 @@ that). Every other ticket `depends_on` it. It contains:
   tool you didn't look up;
 - when the product has something to look at, a start command that serves it
   on `$HOST` and `$PORT`, both set by Dibber, and on `127.0.0.1` when `$HOST`
-  isn't set. Never have it listen on all interfaces by default;
+  isn't set. Never have it listen on all interfaces by default. Put the command
+  in the ticket's pointers too: until the skeleton merges, `check_page` needs it
+  as `start` to show the app;
 - a `.gitignore` for the stack's dependency and build folders;
 - unless the PM chose "On this machine": a `.devcontainer/devcontainer.json`
   (the open standard, containers.dev)

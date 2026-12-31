@@ -62,6 +62,8 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - When a reviewer approves a change, Dibber looks again at the images on its
   screenshots. One with stray letters or a wrong subject goes back for a
   correction, and the change still merges.
+- Agents see a new project's app in the browser from its first ticket on. Before,
+  that only worked once the first ticket had merged.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
