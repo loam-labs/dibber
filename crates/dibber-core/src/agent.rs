@@ -16,7 +16,8 @@
 //!   baseline fails;
 //! - on the coder's submit, a red-green proof that the new tests catch the
 //!   change (`tdd.rs`), recorded with the outcome;
-//! - a nudge when the model repeats the same call, or replies with plain text;
+//! - a nudge when the model repeats the same call or the same mistake, or replies
+//!   with plain text;
 //! - when the conversation nears the model's window, the older turns are
 //!   replaced by the model's own summary of them (`compact`), else old tool
 //!   output is elided.
@@ -94,7 +95,7 @@ pub enum AgentEvent {
 pub enum Harness {
     /// Replied with plain text instead of a tool call.
     TextNudge,
-    /// Made the same call 3 times in a row.
+    /// Made the same call, or got the same error from a tool, 3 times in a row.
     RepeatNudge,
     /// A turn-budget note (check-in, wrap-up, last turn).
     Budget,
@@ -121,6 +122,10 @@ const NUDGE: &str = "Reminder: plain text does nothing. Continue the work with t
                      and finish by calling exactly one of your terminal tools.";
 const REPEAT_NUDGE: &str = "You have made the same call 3 times in a row; the result won't change. \
                             Try a different approach, or finish with one of your terminal tools.";
+const BAD_CALL_NUDGE: &str = "Your last tool call couldn't be read: its arguments weren't valid JSON. \
+                              Make the call again, shorter, with complete JSON.";
+/// How often one turn asks again after a tool call nobody could read.
+const MAX_BAD_CALLS: usize = 2;
 const MAX_TOOL_OUTPUT: usize = 30_000;
 /// Screenshots kept in the conversation; older ones are replaced by a note.
 const MAX_IMAGES: usize = 3;
@@ -197,6 +202,8 @@ pub fn run(
     let max_output = MAX_TOOL_OUTPUT.min(window_chars / 8);
     let mut last_call = (String::new(), String::new());
     let mut repeats = 0;
+    let mut last_error = None;
+    let mut same_errors = 0;
     let mut shots_refused = false;
 
     for turn in 1..=max_turns {
@@ -244,15 +251,30 @@ pub fn run(
         }
 
         // 3. Run each tool call; a terminal tool ends the run.
-        let mut stuck = false;
+        let mut stuck = None;
         for call in &resp.tool_calls {
             on_event(AgentEvent::ToolCall { name: call.name.clone(), arguments: call.arguments.clone() });
             let this_call = (call.name.clone(), call.arguments.trim().to_string());
             repeats = if this_call == last_call { repeats + 1 } else { 1 };
             last_call = this_call;
-            stuck |= repeats == 3;
+            if repeats == 3 {
+                stuck = Some(REPEAT_NUDGE.to_string());
+            }
 
-            match spec.toolbox.run(call, ctx) {
+            let result = spec.toolbox.run(call, ctx);
+            // Rewording a call that is refused for the same reason each time is
+            // a loop too, although no two calls are alike.
+            let error = match &result {
+                ToolResult::Output(out) if out.starts_with("error:") => Some((call.name.clone(), out.clone())),
+                _ => None,
+            };
+            same_errors = if error.is_some() && error == last_error { same_errors + 1 } else { 1 };
+            if same_errors == 3 && stuck.is_none() {
+                stuck = error.as_ref().map(|(name, why)| same_error_nudge(name, why));
+            }
+            last_error = error;
+
+            match result {
                 ToolResult::Finish(mut outcome) => {
                     if let Outcome::SubmitForReview { responses, .. } = &outcome {
                         let refusal = match (unanswered(&input.open_items, responses), unfinished_git(ctx)) {
@@ -344,12 +366,20 @@ pub fn run(
             }
         }
         // User turns go after all of this turn's tool results.
-        if stuck {
+        if let Some(nudge) = stuck {
             on_event(AgentEvent::Harness { kind: Harness::RepeatNudge, note: last_call.0.clone() });
-            msgs.push(Msg::User(REPEAT_NUDGE.into()));
+            msgs.push(Msg::User(nudge));
         }
     }
     Outcome::Failed { error: format!("no result after {max_turns} turns") }
+}
+
+fn same_error_nudge(tool: &str, why: &str) -> String {
+    format!(
+        "`{tool}` has failed 3 times in a row for the same reason, whatever else you changed:\n{}\n\
+         Change exactly what it names, or do without this call.",
+        truncate(why, 500)
+    )
 }
 
 /// One model call. A server that is unreachable (down, restarting, loading
@@ -367,6 +397,8 @@ pub(crate) fn ask_model(
 ) -> Result<ChatResponse, Box<Outcome>> {
     let mut waits = 0;
     let mut retried_plain = false;
+    let mut bad_calls = 0;
+    let mut msgs = std::borrow::Cow::Borrowed(msgs);
     loop {
         // A server with a request limit: queue for a slot, held for the whole reply
         // (and freed when `_slot` drops, whatever happens). Each "waiting" note
@@ -380,7 +412,7 @@ pub(crate) fn ask_model(
             Delta::Text(t) => on_event(AgentEvent::Text { text: t.to_string() }),
             Delta::Thinking(t) => on_event(AgentEvent::Thinking { text: t.to_string() }),
         };
-        let reply = llm.chat(msgs, tools, &mut stream);
+        let reply = llm.chat(&msgs, tools, &mut stream);
         drop(slot); // not while waiting to retry
         let err = match reply {
             Ok(r) => return Ok(r),
@@ -414,6 +446,19 @@ pub(crate) fn ask_model(
                          bigger window, raise `context_tokens` under [models.{name}] in Dibber's config.toml \
                          (or in Settings), or split the ticket"
                     ),
+                }));
+            }
+            // Sent again unchanged, it would most likely go wrong the same way.
+            Some(ModelErrorKind::BadToolCall) if bad_calls < MAX_BAD_CALLS => {
+                bad_calls += 1;
+                on_event(AgentEvent::Harness { kind: Harness::ModelRetry, note: "unreadable tool call".into() });
+                if bad_calls == 1 {
+                    msgs.to_mut().push(Msg::User(BAD_CALL_NUDGE.into()));
+                }
+            }
+            Some(ModelErrorKind::BadToolCall) => {
+                return Err(Box::new(Outcome::Failed {
+                    error: format!("the model kept writing tool calls that can't be read: {error}"),
                 }));
             }
             Some(ModelErrorKind::Other) => {
@@ -978,6 +1023,22 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_tool_call_is_asked_for_again_without_waiting() {
+        let (repo, ctx) = setup("bad-call");
+        let spec =
+            RoleSpec { retry_secs: &[], ..roles::build(Role::Reviewer, &repo, &ProjectConfig::default()).unwrap() };
+        let bad = || S::fail(K::BadToolCall, "HTTP 500: Failed to parse tool call arguments as JSON");
+        let llm = S::with_steps(vec![bad(), bad(), Ok(approve())]);
+        assert!(ask_model(&spec, &llm, &[], &[], &ctx, &mut |_| {}).is_ok());
+        let heard: Vec<usize> = llm.seen.lock().unwrap().iter().map(Vec::len).collect();
+        assert_eq!(heard, [0, 1, 1], "told once");
+        let llm = S::with_steps(vec![bad(), bad(), bad(), Ok(approve())]);
+        let out = ask_model(&spec, &llm, &[], &[], &ctx, &mut |_| {}).map_err(|o| *o);
+        assert!(matches!(&out, Err(Outcome::Failed { error }) if error.contains("can't be read")), "{out:?}");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn a_stop_ends_the_wait() {
         let (repo, ctx) = setup("cancel-wait");
         ctx.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1194,6 +1255,27 @@ mod tests {
         let seen = llm.seen.lock().unwrap();
         let nudged = |i: usize| seen[i].iter().any(|m| matches!(m, Msg::User(u) if u == REPEAT_NUDGE));
         assert!(!nudged(2) && nudged(3));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn the_same_error_from_different_calls_gets_a_nudge() {
+        let (repo, ctx) = setup("same-error");
+        let spec = roles::build(Role::Reviewer, &repo, &ProjectConfig::default()).unwrap();
+        // Reworded every time, and `file` is still missing.
+        let refused = |n: usize| {
+            let item = json!({"description": format!("wrong {n}"), "failure": "it breaks", "evidence": "cargo test"});
+            S::call("request_changes", json!({"blocking": [item], "suggestions": [], "summary": "s"}))
+        };
+        let read = || S::call("read_file", json!({"path":"hello.txt"}));
+        let script = vec![refused(1), refused(2), read(), refused(3), refused(4), refused(5), approve()];
+        let llm = S::new(script);
+        run(&spec, &input(), &llm, &ctx, 10, &mut |_| {});
+        let seen = llm.seen.lock().unwrap();
+        let nudges = |i: usize| {
+            seen[i].iter().filter(|m| matches!(m, Msg::User(u) if u.contains("for the same reason"))).count()
+        };
+        assert_eq!((nudges(5), nudges(6)), (0, 1), "{:?}", seen[6]);
         let _ = std::fs::remove_dir_all(&repo);
     }
 

@@ -62,6 +62,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - When a reviewer approves a change, Dibber looks again at the images on its
   screenshots. One with stray letters or a wrong subject goes back for a
   correction, and the change still merges.
+- An agent that keeps making the same mistake is told exactly what to change. A tool
+  call that the model server can't read is asked for again at once, where Dibber
+  used to wait minutes for a server that was fine.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
