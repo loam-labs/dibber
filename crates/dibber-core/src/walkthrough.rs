@@ -1,14 +1,14 @@
 //! Request-level acceptance: "did my request work?"
 //!
-//! When the last ticket of a request is done, a demo run (`Role::Demo`) walks
-//! the request's GIVEN/WHEN/THEN scenarios on the merged base, like a sprint
-//! review, and answers each one with evidence. The answers become the
-//! request's `Demo` section: one screen with a line per scenario, screenshots
-//! and the commit it ran on.
+//! When the last ticket of a request is done, the tester (`Role::Tester`) walks
+//! the request's GIVEN/WHEN/THEN scenarios on the merged base and answers each
+//! one with evidence. That run is a walkthrough. Its answers become the
+//! request's `Walkthrough` section: one screen with a line per scenario,
+//! screenshots and the commit it ran on.
 //!
-//! The demo also lists defects: what looks broken or unfinished. A second look
+//! The tester also lists defects: what looks broken or unfinished. A second look
 //! at its screenshots (`first_look`) adds what it missed. They become tickets of
-//! the same request and the demo runs again, a few times at most. Then you
+//! the same request and it is walked again, a few times at most. Then you
 //! accept, or reply and a follow-up request is filed. This file holds the pure
 //! parts, `orchestrator/acceptance.rs` the moves.
 
@@ -19,8 +19,8 @@ use serde_json::json;
 
 use crate::assets::plan::AskModel;
 use crate::llm::{Msg, ToolSpec};
-use crate::ticket::{DemoSummary, Ticket, sections};
-use crate::workflow::{Defect, DemoScenario, Outcome, TicketDraft};
+use crate::ticket::{Ticket, WalkthroughSummary, sections};
+use crate::workflow::{Defect, Outcome, ScenarioResult, TicketDraft};
 
 /// The scenarios of a request's Acceptance section, by name. A scenario is a
 /// block starting with a `Scenario: <name>` line; a spec written as bare
@@ -68,9 +68,9 @@ pub fn resolve(expected: &[String], answered: &str) -> Option<usize> {
     })
 }
 
-/// The check `submit_demo` makes: every scenario of the request is answered,
+/// The check `submit_walkthrough` makes: every scenario of the request is answered,
 /// and nothing else. The error says what to fix.
-pub fn check(expected: &[String], answers: &[DemoScenario]) -> Result<()> {
+pub fn check(expected: &[String], answers: &[ScenarioResult]) -> Result<()> {
     let mut answered = vec![false; expected.len()];
     let mut unknown = vec![];
     for a in answers {
@@ -84,7 +84,7 @@ pub fn check(expected: &[String], answers: &[DemoScenario]) -> Result<()> {
     if missing.is_empty() && unknown.is_empty() {
         return Ok(());
     }
-    let mut msg = String::from("the demo must answer every scenario of the request, once each.");
+    let mut msg = String::from("the walkthrough must answer every scenario of the request, once each.");
     if !missing.is_empty() {
         msg.push_str(&format!("\nNot answered yet:\n{}", missing.join("\n")));
     }
@@ -94,20 +94,20 @@ pub fn check(expected: &[String], answers: &[DemoScenario]) -> Result<()> {
     bail!("{msg}")
 }
 
-/// The Demo section for a finished demo, and its numbers. `commit` is the
+/// The Walkthrough section for a finished walkthrough, and its numbers. `commit` is the
 /// base commit it ran on; `shot_path` turns a screenshot name into the path
 /// of the kept PNG (None if there is no such file).
 pub fn card(
     expected: &[String],
-    answers: &[DemoScenario],
+    answers: &[ScenarioResult],
     summary: &str,
     defects: &[Defect],
     base: &str,
     commit: &str,
     shot_path: impl Fn(&str) -> Option<String>,
-) -> (String, DemoSummary) {
+) -> (String, WalkthroughSummary) {
     let mut out = format!("Ran on `{base}` at {commit}.\n\n");
-    let mut sum = DemoSummary { total: expected.len(), ..Default::default() };
+    let mut sum = WalkthroughSummary { total: expected.len(), ..Default::default() };
     let mut lines = vec![];
     for (i, name) in expected.iter().enumerate() {
         let answer = answers.iter().find(|a| resolve(expected, &a.scenario) == Some(i));
@@ -145,7 +145,7 @@ pub fn card(
 /// Screenshots one look takes.
 const MAX_SCREENS: usize = 6;
 
-/// The demo's screenshots in the order it took them: no two the same, and when
+/// The walkthrough's screenshots in the order it took them: no two the same, and when
 /// there are many, a few from start to end.
 pub fn screens(folder: &Path) -> Vec<Vec<u8>> {
     let mut files: Vec<_> = std::fs::read_dir(folder)
@@ -183,7 +183,7 @@ pub fn first_look(
     look(shots, prompt, text, ask)
 }
 
-/// The demo used the app and named none of these, so the two disagree: a second
+/// The walkthrough used the app and named none of these, so the two disagree: a second
 /// question sorts what `first_look` saw into what is surely wrong, which becomes
 /// work, and what is for you to judge. A plant that was meant to look thirsty was
 /// once repainted because nobody asked. `pictures` says what each file shows.
@@ -224,7 +224,7 @@ pub fn settle(
     Ok((plain(sure), plain(unsure)))
 }
 
-/// What `settle` left open, for the end of the demo's summary.
+/// What `settle` left open, for the end of the walkthrough's summary.
 pub fn doubts(unsure: &[Defect]) -> String {
     if unsure.is_empty() {
         return String::new();
@@ -272,7 +272,7 @@ pub fn defects_schema(about: &str) -> serde_json::Value {
 /// Defects one ticket takes, like the scenarios of any other.
 const DEFECTS_A_TICKET: usize = 3;
 
-/// The tickets that fix what a demo found, one after the other: they often
+/// The tickets that fix what a walkthrough found, one after the other: they often
 /// touch the same screen. `pictures` lists the images the project has.
 pub fn fixes(title: &str, defects: &[Defect], pictures: &str) -> Vec<TicketDraft> {
     let parts = defects.len().div_ceil(DEFECTS_A_TICKET);
@@ -292,16 +292,17 @@ pub fn fixes(title: &str, defects: &[Defect], pictures: &str) -> Vec<TicketDraft
             })
             .collect();
         let part = if parts > 1 { format!(" ({} of {parts})", n + 1) } else { String::new() };
-        let mut pointers = "The demo of the finished request found these. Look at each on the running app first, find \
+        let mut pointers =
+            "The walkthrough of the finished request found these. Look at each on the running app first, find \
                             its cause, and look again after the fix."
-            .to_string();
+                .to_string();
         if !pictures.is_empty() {
             pointers.push_str(&format!("\n\nPictures the project has:\n{pictures}"));
         }
         out.push(TicketDraft {
-            title: format!("Fix what the demo of {title} showed{part}"),
+            title: format!("Fix what the walkthrough of {title} showed{part}"),
             user_story: "As a user, I want the finished thing to look and work right, so that I trust it.".into(),
-            goal: "What the demo found is gone.".into(),
+            goal: "What the walkthrough found is gone.".into(),
             bdd: bdd.join("\n\n"),
             pointers,
             depends_on: n.checked_sub(1).into_iter().collect(),
@@ -318,18 +319,21 @@ pub fn fixes(title: &str, defects: &[Defect], pictures: &str) -> Vec<TicketDraft
     out
 }
 
-/// The Demo section of a demo that couldn't run (the numbers say why).
+/// The Walkthrough section of a walkthrough that couldn't run (the numbers say why).
 pub fn failed_card(why: &str, base: &str) -> String {
-    format!("The demo couldn't run on `{base}`: {}\n\nYou can still accept, reply, or run the demo again.", why.trim())
+    format!(
+        "The walkthrough couldn't run on `{base}`: {}\n\nYou can still accept, reply, or walk through it again.",
+        why.trim()
+    )
 }
 
-/// Write a finished demo onto the request.
-pub fn record(t: &mut Ticket, card: String, summary: DemoSummary) {
-    t.append_section(sections::DEMO, &card);
-    t.meta.demo = Some(summary);
+/// Write a finished walkthrough onto the request.
+pub fn record(t: &mut Ticket, card: String, summary: WalkthroughSummary) {
+    t.append_section(sections::WALKTHROUGH, &card);
+    t.meta.walkthrough = Some(summary);
 }
 
-/// The screenshots a Demo section links to: (label, repo-relative path).
+/// The screenshots a Walkthrough section links to: (label, repo-relative path).
 pub fn screenshots(section: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     for line in section.lines() {
@@ -359,8 +363,8 @@ fn one_line(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
-    fn answer(scenario: &str, passed: bool) -> DemoScenario {
-        DemoScenario { scenario: scenario.into(), passed, evidence: "ran it".into(), screenshot: None }
+    fn answer(scenario: &str, passed: bool) -> ScenarioResult {
+        ScenarioResult { scenario: scenario.into(), passed, evidence: "ran it".into(), screenshot: None }
     }
 
     #[test]
@@ -447,7 +451,7 @@ mod tests {
         let found: Vec<Defect> = (1..=4).map(defect).collect();
         let made = fixes("Shop", &found, "- `a.png` 32x32. A pear.");
         assert_eq!(made.len(), 2);
-        assert_eq!(made[0].title, "Fix what the demo of Shop showed (1 of 2)");
+        assert_eq!(made[0].title, "Fix what the walkthrough of Shop showed (1 of 2)");
         assert_eq!((made[0].depends_on.clone(), made[1].depends_on.clone()), (vec![], vec![0]));
         assert_eq!((scenarios(&made[0].bdd).len(), scenarios(&made[1].bdd).len()), (3, 1), "{}", made[0].bdd);
         assert!(made[1].bdd.contains("GIVEN screen 4") && made[1].bdd.contains("THEN sharp 4"), "{}", made[1].bdd);
@@ -462,14 +466,20 @@ mod tests {
         a.screenshot = Some("home".into());
         let (card, sum) =
             card(&expected, &[a, answer("Empty cart", false)], "Mostly works.", &[defect(1)], "main", "abc1234", |n| {
-                Some(format!(".dibber/shots/R-001/demo/{n}.png"))
+                Some(format!(".dibber/shots/R-001/walkthrough/{n}.png"))
             });
         assert!(card.contains("Ran on `main` at abc1234."), "{card}");
-        assert!(card.contains("- ✓ **Greeting**: ran it [screenshot](.dibber/shots/R-001/demo/home.png)"), "{card}");
+        assert!(
+            card.contains("- ✓ **Greeting**: ran it [screenshot](.dibber/shots/R-001/walkthrough/home.png)"),
+            "{card}"
+        );
         assert!(card.contains("- ✗ **Empty cart**: ran it") && card.contains("Mostly works."), "{card}");
         assert!(card.contains("**What looked wrong**\n\n- screen 1: blurry 1 Expected: sharp 1"), "{card}");
         assert_eq!((sum.passed, sum.total, sum.failed.clone()), (1, 2, vec!["Empty cart".to_string()]));
         assert!(!sum.all_passed());
-        assert_eq!(screenshots(&card), vec![("Greeting".to_string(), ".dibber/shots/R-001/demo/home.png".to_string())]);
+        assert_eq!(
+            screenshots(&card),
+            vec![("Greeting".to_string(), ".dibber/shots/R-001/walkthrough/home.png".to_string())]
+        );
     }
 }

@@ -52,7 +52,7 @@ pub struct Plan {
     pub repo: PathBuf,
     /// The project's slug (labels and names).
     pub project: String,
-    /// The ticket, or `_trunk`, `_demo`, `_onboard`, `run`.
+    /// The ticket, or `_trunk`, `_walkthrough`, `_onboard`, `run`.
     pub owner: String,
     /// The folder mounted at the workspace folder.
     pub worktree: PathBuf,

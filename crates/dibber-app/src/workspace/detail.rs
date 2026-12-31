@@ -343,13 +343,14 @@ impl Workspace {
                         ));
                 }
                 Status::Acceptance => {
-                    let ask = match t.meta.demo.as_ref() {
-                        None => "Its tickets are done. A demo will run through its scenarios next.".to_string(),
+                    let ask = match t.meta.walkthrough.as_ref() {
+                        None => "Its tickets are done. The tester will walk through its scenarios next.".to_string(),
                         Some(d) if d.error.is_some() => {
-                            "The demo couldn't run. Demo below says why. Did the request work anyway?".to_string()
+                            "The walkthrough couldn't run. The card below says why. Did the request work anyway?"
+                                .to_string()
                         }
                         Some(d) => {
-                            format!("{} of {} demo scenarios passed. Did it work?", d.passed, d.total)
+                            format!("{} of {} scenarios passed the walkthrough. Did it work?", d.passed, d.total)
                         }
                     };
                     actions = actions
@@ -365,7 +366,7 @@ impl Workspace {
                             h_flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("reply-demo")
+                                    Button::new("reply-walkthrough")
                                         .label("Send as a follow-up request")
                                         .tooltip("Closes this request and files your reply as a new one")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -375,10 +376,15 @@ impl Workspace {
                                             }
                                         })),
                                 )
-                                .when(t.meta.demo.is_some(), |d| {
-                                    d.child(Button::new("rerun-demo").ghost().label("Run the demo again").on_click(
-                                        cx.listener(|this, _, window, cx| this.act(HumanAction::RerunDemo, window, cx)),
-                                    ))
+                                .when(t.meta.walkthrough.is_some(), |d| {
+                                    d.child(
+                                        Button::new("rerun-walkthrough")
+                                            .ghost()
+                                            .label("Walk through it again")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.act(HumanAction::RerunWalkthrough, window, cx)
+                                            })),
+                                    )
                                 }),
                         );
                 }
@@ -1273,7 +1279,7 @@ pub(super) enum DetailTab {
     /// What waits on you, then the spec and the conversation.
     #[default]
     Overview,
-    /// Is it ready to merge: proof, follow-ups, the review log, the demo.
+    /// Is it ready to merge: proof, follow-ups, the review log, the walkthrough.
     Checks,
     /// What happened: the work log, escalations and the timeline.
     Activity,
@@ -1291,7 +1297,7 @@ impl DetailTab {
     /// Which tab a ticket section belongs on.
     fn of_section(heading: &str) -> Self {
         match heading {
-            sections::REVIEW_LOG | sections::DEMO | sections::FOLLOW_UPS => DetailTab::Checks,
+            sections::REVIEW_LOG | sections::WALKTHROUGH | sections::FOLLOW_UPS => DetailTab::Checks,
             sections::WORK_LOG | sections::ESCALATIONS | sections::SUMMARY => DetailTab::Activity,
             _ => DetailTab::Overview,
         }

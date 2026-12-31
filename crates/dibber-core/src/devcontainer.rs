@@ -406,7 +406,7 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-/// `dibber-<project>-<owner>-dev`: the toolchain container of a ticket (or `_trunk`, `_demo`...).
+/// `dibber-<project>-<owner>-dev`: the toolchain container of a ticket (or `_trunk`, `_walkthrough`...).
 pub fn container_name(project: &str, owner: &str) -> String {
     format!("dibber-{}-{}-dev", clean(project), clean(owner))
 }
@@ -432,7 +432,7 @@ pub struct Create<'a> {
     pub image: &'a str,
     /// The project's slug (`dibber.project` label).
     pub project: &'a str,
-    /// The ticket (or `_trunk`, `_demo`...): `dibber.ticket` label.
+    /// The ticket (or `_trunk`, `_walkthrough`...): `dibber.ticket` label.
     pub owner: &'a str,
     pub worktree: &'a Path,
     /// The network the ticket's services are on.

@@ -309,7 +309,7 @@ impl Workspace {
             .children(block("The coder's summary", t.section(sections::SUMMARY)))
             .children(self.render_screenshots(s, t, c))
             .children(self.render_images(s, t, c))
-            .children(block("Demo", t.section(sections::DEMO)))
+            .children(block("Walkthrough", t.section(sections::WALKTHROUGH)))
             .when(!r.review.notes.is_empty(), |d| {
                 d.child(
                     v_flex()
@@ -387,7 +387,7 @@ impl Workspace {
         };
         let (label, hue) = lane_words(plan.lane, c);
         let advice = match plan.lane {
-            autonomy::Lane::Auto => "Nothing flagged. Read the summary and try the demo.",
+            autonomy::Lane::Auto => "Nothing flagged. Read the summary and skim the change.",
             autonomy::Lane::Targeted => "Read the flagged files below and skim the rest.",
             autonomy::Lane::Deep => "Hard to undo or risky in several ways. Read every file.",
         };

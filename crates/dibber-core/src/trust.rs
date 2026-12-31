@@ -28,7 +28,7 @@ use crate::config::DIBBER_DIR;
 use crate::metrics::Transition;
 use crate::ticket::{Size, Status};
 
-/// The two gates that learn from history (acceptance always shows you a demo).
+/// The two gates that learn from history (acceptance always shows you a walkthrough).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GateKind {

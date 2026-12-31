@@ -40,7 +40,7 @@ fn doing(role: Role) -> &'static str {
         Role::Refiner => "is writing the spec",
         Role::Coder => "is building it",
         Role::Reviewer => "is reviewing the change",
-        Role::Demo => "is trying the finished request",
+        Role::Tester => "is trying the finished request",
         Role::Artist => "is making the images",
         _ => "is working on it",
     }
@@ -76,8 +76,8 @@ pub fn glance(t: &Ticket, running: Option<Role>, kids: (usize, usize)) -> Glance
             let (done, total) = kids;
             other(Who::Dibber, format!("In progress: {done} of {total} tickets done"))
         }
-        Acceptance if t.meta.demo.is_some() => you("Waiting on you: did the request work?".into()),
-        Acceptance => agent(Role::Demo, "Next: a demo of the finished request"),
+        Acceptance if t.meta.walkthrough.is_some() => you("Waiting on you: did the request work?".into()),
+        Acceptance => agent(Role::Tester, "Next: a walkthrough of the finished request"),
         Todo | InProgress | ChangesRequested if t.meta.kind == Kind::Asset => {
             agent(Role::Artist, "Next: images are made in one batch")
         }

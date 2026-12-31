@@ -63,8 +63,9 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   page's features, are planned as a set. They share one frame and view as well
   as a look, so they come out as if one person designed them. A new
   one that joins the set later matches too.
-- After a demo, Dibber only makes tickets for what is clearly wrong. What it isn't
-  sure about, such as how healthy a plant in a picture looks, is yours to judge.
+- After a walkthrough, Dibber only makes tickets for what is clearly wrong. What
+  it isn't sure about, such as how healthy a plant in a picture looks, is yours
+  to judge.
 - The project's checks run on new images before they are merged.
 - The look you pick is saved in the project as an art guide, the Agent Skill
   `art-style`, with the design of each set. Later images follow it, and you can
@@ -85,13 +86,13 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   `send_back_asset` when it doesn't work on the page.
 - Agents see a new project's app in the browser from its first ticket on. Before,
   that only worked once the first ticket had merged.
-- The demo looks at the finished whole, not only at the scenarios. It uses the
+- The tester looks at the finished whole, not only at the scenarios. It uses the
   app for a while, then Dibber looks at the screenshots with nothing else in
   mind, and both list what looks broken or unfinished. Dibber makes tickets for
-  that and runs the demo again before it asks you. It does this up to twice, and
-  not when you asked to see every demo. The look at the screenshots needs a chat
-  model that reads images.
-- The demo hears about images that no code seems to use.
+  that and has it walked through again before it asks you. It does this up to
+  twice, and not when you asked to see every walkthrough. The look at the
+  screenshots needs a chat model that reads images.
+- The tester hears about images that no code seems to use.
 - Agents can use what is drawn on a canvas, such as a game, a map or a chart.
   `check_page` clicks, moves and drags the mouse at a point, and can run
   JavaScript in the page.
@@ -133,6 +134,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Changed
 
+- The agent that tries a finished request is now called the tester, and what it
+  leaves on the ticket is a walkthrough. Both were called the demo. Rename `demo`
+  to `tester` in `project.toml` and in your own prompt files, since Dibber no
+  longer reads the old name. A request that waits for you to accept it is
+  walked through once more.
 - Before each review, Dibber takes a first look at the screenshots without the
   ticket in mind and tells the reviewer what a user would find odd, such as a
   label that doesn't fit its value. Needs a chat model that reads images.

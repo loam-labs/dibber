@@ -116,12 +116,12 @@ fn check(outcome: &mut Outcome, ctx: &ToolCtx) -> Result<()> {
     if let Outcome::RequestChanges { feedback, .. } = outcome {
         check_findings(feedback)?;
     }
-    if let Outcome::SubmitDemo { scenarios, defects, .. } = outcome {
-        crate::demo::check(&ctx.demo_scenarios, scenarios)?;
-        if defects.len() > crate::demo::MAX_DEFECTS {
+    if let Outcome::SubmitWalkthrough { scenarios, defects, .. } = outcome {
+        crate::walkthrough::check(&ctx.walkthrough_scenarios, scenarios)?;
+        if defects.len() > crate::walkthrough::MAX_DEFECTS {
             anyhow::bail!(
                 "at most {} defects: keep the ones a user notices first, and join what has one cause",
-                crate::demo::MAX_DEFECTS
+                crate::walkthrough::MAX_DEFECTS
             );
         }
     }
@@ -325,10 +325,10 @@ pub fn request_changes() -> Finish {
     }
 }
 
-/// The finish tool that submits a demo.
-pub fn submit_demo() -> Finish {
+/// The finish tool that submits a walkthrough.
+pub fn submit_walkthrough() -> Finish {
     Finish {
-        name: "submit_demo",
+        name: "submit_walkthrough",
         description: "Report how each scenario of the request worked when you walked it on the merged base. \
                       Answer EVERY scenario in 'Scenarios to answer', once each; the call is refused until you do. \
                       Ends this run.",
@@ -340,7 +340,7 @@ pub fn submit_demo() -> Finish {
                 "screenshot":{"type":"string","description":"Optional: the name of a check_page screenshot you took that shows it"}
             },"required":["scenario","passed","evidence"]}},
             "summary":{"type":"string","description":"2-4 sentences for the product manager: did the request work, and what to look at first if not"},
-            "defects": crate::demo::defects_schema("Everything a user would call broken or unfinished that you saw this run. Not things you couldn't check. Empty when there is nothing")
+            "defects": crate::walkthrough::defects_schema("Everything a user would call broken or unfinished that you saw this run. Not things you couldn't check. Empty when there is nothing")
         },"required":["scenarios","summary","defects"]}),
     }
 }

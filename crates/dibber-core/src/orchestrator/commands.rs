@@ -79,10 +79,10 @@ impl Orchestrator {
                 if effect == Effect::ApplySetup {
                     self.apply_setup(&mut t)?;
                 }
-                // A reply to a demo: file the follow-up first, so the request can name it.
+                // A reply to a walkthrough: file the follow-up first, so the request can name it.
                 if let Effect::FollowUp(reply) = &effect {
                     let follow = self.file_follow_up(&t, reply)?;
-                    t.append_section(sections::DEMO, &format!("Follow-up filed as {follow}."));
+                    t.append_section(sections::WALKTHROUGH, &format!("Follow-up filed as {follow}."));
                 }
                 if let Effect::ApplyTrust(p) = &effect {
                     self.apply_trust(&mut t, p)?;
