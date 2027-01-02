@@ -207,6 +207,11 @@ pub fn render(ledger: &[Entry], ticket: &str) -> String {
     ledger.iter().filter(|e| e.ticket == ticket).map(Entry::line).collect::<Vec<_>>().join("\n")
 }
 
+/// The ids of a ticket's assumptions.
+pub fn ids(ledger: &[Entry], ticket: &str) -> Vec<String> {
+    ledger.iter().filter(|e| e.ticket == ticket).map(|e| e.id.clone()).collect()
+}
+
 /// How many of a ticket's assumptions still wait for you.
 pub fn open_count(ledger: &[Entry], ticket: &str) -> usize {
     ledger.iter().filter(|e| e.ticket == ticket && e.status == Status::Open).count()

@@ -166,13 +166,67 @@ fn a_conflict_is_left_open_and_the_coder_resolves_it_by_editing_files() {
     assert_eq!(t.meta.open_items, vec!["M1".to_string()]);
 
     // The coder's fix round runs and resolves it; Dibber finishes the merge.
-    let t = w.wait_until("T-002", "back in merge review", |t| t.meta.status == Status::MergeReview);
-    assert!(t.meta.conflicts.is_empty(), "resolved: {:?}", t.meta.conflicts);
-    w.human("T-002", HumanAction::ApproveMerge);
-    w.wait("T-002", Status::Done);
+    // You approved this before, and nothing new needs you.
+    let t = w.wait("T-002", Status::Done);
+    assert!(t.section(sections::REVIEW_LOG).unwrap().contains("**Your approval stands.**"), "{}", t.to_markdown());
     assert_eq!(std::fs::read_to_string(w.repo.join("same.txt")).unwrap(), "one\ntwo\n", "both changes landed");
     let merges = git::git(&w.repo, &["log", "--merges", "--format=%s"]).unwrap();
     assert!(merges.contains("Merge branch 'main'"), "Dibber's own merge of the base is in the history: {merges}");
+    w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn a_conflict_fix_with_something_new_comes_back_to_you() {
+    let mut second = writes("same.txt", "two\n");
+    second.extend([
+        S::call("write_file", json!({"path": "same.txt", "content": "one\ntwo\n"})),
+        S::call(
+            "submit_for_review",
+            json!({"work_log": "w", "assumptions": ["One comes before two"],
+                   "responses": [{"item": "M1", "status": "fixed", "evidence": "both lines kept"}]}),
+        ),
+        S::call("approve", json!({"notes": "ok", "summary": "s"})),
+    ]);
+    let (mut w, _) = parallel_world("parnew", [writes("same.txt", "one\n"), second], |_| {});
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.wait("T-002", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    w.human("T-002", HumanAction::ApproveMerge);
+    w.wait("T-002", Status::ChangesRequested);
+    let t = w.wait_until("T-002", "back in merge review", |t| t.meta.status == Status::MergeReview);
+    assert!(t.meta.conflicts.is_empty(), "resolved: {:?}", t.meta.conflicts);
+    let log = t.section(sections::REVIEW_LOG).unwrap();
+    assert!(log.contains("new since you approved it: the coder made a new assumption"), "{log}");
+    w.human("T-002", HumanAction::ApproveMerge);
+    w.wait("T-002", Status::Done);
+    w.handle.send(Command::Shutdown);
+}
+
+/// A ticket you sent back used to be fixed on an old copy of the app, and
+/// conflicted once you had approved it.
+#[test]
+fn a_fix_round_starts_from_the_latest_base() {
+    let mut second = writes("b.txt", "b\n");
+    second.extend([
+        S::call("write_file", json!({"path": "c.txt", "content": "loud\n"})),
+        S::call("submit_for_review", json!({"work_log": "w"})),
+        S::call("approve", json!({"notes": "ok", "summary": "s"})),
+    ]);
+    let (mut w, _) = parallel_world("parfresh", [writes("a.txt", "a\n"), second], |_| {});
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.wait("T-002", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    w.human("T-002", HumanAction::RequestChanges { comment: "Say it louder".into() });
+    w.wait("T-002", Status::ChangesRequested);
+    w.wait_until("T-002", "back in merge review", |t| t.meta.status == Status::MergeReview);
+    let wt = std::env::temp_dir().join(format!("dibber-wt-parfresh-{}", std::process::id())).join("T-002");
+    assert!(wt.join("a.txt").exists() && wt.join("c.txt").exists(), "the round had the newer work in it");
+    w.human("T-002", HumanAction::ApproveMerge);
+    w.wait("T-002", Status::Done);
     w.handle.send(Command::Shutdown);
 }
 

@@ -114,6 +114,21 @@ pub struct SkillChange {
     pub action: SkillAction,
 }
 
+/// What you had in front of you at a merge review, and whether you approved it.
+/// While nothing in here has grown, your approval outlives a conflict fix.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct Approval {
+    /// The risks that are about the work itself (`autonomy::lasting`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub risks: Vec<String>,
+    /// Ids of the ticket's assumptions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+    /// You approved it.
+    #[serde(default)]
+    pub given: bool,
+}
+
 /// What a ticket is: a request, a task, a chore and so on.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -419,6 +434,9 @@ pub struct Meta {
     /// you know before you approve. Looked at again after every merge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+    /// What you saw at the last merge review (`workflow::approval_stands`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
     /// Local merges: the branch commit whose checks (run after Dibber merged
     /// the base into the branch) haven't answered yet. Survives a restart, so
     /// an interrupted check is run again instead of being skipped. On a
@@ -508,6 +526,7 @@ impl Ticket {
                 trust: None,
                 trunk_fix: false,
                 conflicts: vec![],
+                approval: None,
                 setup_fix: None,
                 checks_owed: None,
                 walkthrough: None,
