@@ -230,6 +230,32 @@ fn a_fix_round_starts_from_the_latest_base() {
     w.handle.send(Command::Shutdown);
 }
 
+/// Both tickets change one file without a conflict. Two right changes can
+/// still be wrong together, so the reviewer sees them as one before the merge.
+#[test]
+fn work_that_shares_a_file_is_reviewed_together_once() {
+    let lines = |top: &str, end: &str| format!("{top}\n{}{end}\n", "-\n".repeat(12));
+    let mut second = writes("same.txt", &lines("top", "two"));
+    second.push(S::call("approve", json!({"notes": "fine together", "summary": "s"})));
+    let (mut w, _) = parallel_world("partogether", [writes("same.txt", &lines("one", "end")), second], |_| {});
+    std::fs::write(w.repo.join("same.txt"), lines("top", "end")).unwrap();
+    git::git(&w.repo, &["add", "same.txt"]).unwrap();
+    git::git(&w.repo, &["commit", "-q", "-m", "same.txt"]).unwrap();
+    w.handle.send(Command::Reload);
+    w.wait("T-001", Status::MergeReview);
+    w.wait("T-002", Status::MergeReview);
+    w.human("T-001", HumanAction::ApproveMerge);
+    w.wait("T-001", Status::Done);
+    w.human("T-002", HumanAction::ApproveMerge);
+    let t = w.wait("T-002", Status::Done);
+    let log = t.section(sections::REVIEW_LOG).unwrap();
+    assert!(log.contains("**Reviewed again before merging.**"), "{log}");
+    assert!(log.contains("- T-001: First. Also changed `same.txt`"), "{log}");
+    assert!(log.contains("fine together") && log.contains("**Your approval stands.**"), "{log}");
+    assert_eq!(std::fs::read_to_string(w.repo.join("same.txt")).unwrap(), lines("one", "two"));
+    w.handle.send(Command::Shutdown);
+}
+
 #[test]
 fn changes_that_merge_but_break_together_go_back() {
     let (mut w, _) = parallel_world(

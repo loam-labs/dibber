@@ -75,6 +75,35 @@ pub fn base_moved(repo: &Path, base: &str, branch: &str, except: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// One change that reached the base branch: its subject line and its files.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Landed {
+    pub subject: String,
+    pub files: Vec<String>,
+}
+
+/// Where `branch` first left `base`, however often `base` was merged into it since.
+pub fn first_fork(repo: &Path, base: &str, branch: &str) -> Option<String> {
+    let own = git(repo, &["rev-list", "--first-parent", "--reverse", &format!("{base}..{branch}")]).ok()?;
+    let parent = git(repo, &["rev-parse", "--verify", &format!("{}^", own.lines().next()?)]).ok()?;
+    Some(parent.trim().to_string())
+}
+
+/// What landed on `base` after `from`, oldest first, leaving out changes
+/// that are only under `except`.
+pub fn landed(repo: &Path, from: &str, base: &str, except: &str) -> Result<Vec<Landed>> {
+    let (range, exclude) = (format!("{from}..{base}"), format!(":(exclude){except}"));
+    let args = ["log", "--first-parent", "-m", "--reverse", "--name-only", "--format=%x00%s", &range, "--", "."];
+    let out = git(repo, &[&args[..], &[exclude.as_str()]].concat())?;
+    Ok(out
+        .split('\0')
+        .filter_map(|one| {
+            let mut lines = one.lines().map(|l| l.trim().trim_matches('"')).filter(|l| !l.is_empty());
+            Some(Landed { subject: lines.next()?.to_string(), files: lines.map(str::to_string).collect() })
+        })
+        .collect())
+}
+
 /// The files outside `except` that would conflict if `branch` merged into
 /// `base`. Tried without a checkout. Empty when it would merge, and when git
 /// can't tell: `merge-tree --write-tree` needs git 2.38.
@@ -344,7 +373,7 @@ fn restore_reformatted_lockfiles(dir: &Path) {
 
 /// Files a package manager writes: `Cargo.lock`, `package-lock.json`,
 /// `pnpm-lock.yaml`, `packages.lock.json`, `go.sum` and the like.
-fn is_lockfile(path: &str) -> bool {
+pub(crate) fn is_lockfile(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     name.ends_with(".lock")
         || name.contains("-lock.")
@@ -1181,6 +1210,30 @@ mod tests {
 
     /// The coffee store's T-002: Biome re-indented package-lock.json, an
     /// 8,583-line diff with no meaning. A real dependency change stays.
+    #[test]
+    fn what_landed_beside_a_branch_is_known_after_the_base_came_in() {
+        let repo = temp_repo("landed");
+        let commit = |file: &str, subject: &str| {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), subject).unwrap();
+            git(&repo, &["add", "-A"]).unwrap();
+            git(&repo, &["commit", "-q", "-m", subject]).unwrap();
+        };
+        git(&repo, &["checkout", "-q", "-b", "mine"]).unwrap();
+        assert_eq!(first_fork(&repo, "main", "mine"), None, "no work on it yet");
+        commit("mine.txt", "mine");
+        git(&repo, &["checkout", "-q", "-b", "theirs", "main"]).unwrap();
+        commit("theirs.txt", "theirs");
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        commit(".dibber/note.md", "board");
+        git(&repo, &["merge", "-q", "--no-ff", "-m", "Merge T-001: Theirs", "theirs"]).unwrap();
+        git(&repo, &["checkout", "-q", "mine"]).unwrap();
+        git(&repo, &["merge", "-q", "-m", "base", "main"]).unwrap();
+        let fork = first_fork(&repo, "main", "mine").unwrap();
+        let expected = Landed { subject: "Merge T-001: Theirs".into(), files: vec!["theirs.txt".into()] };
+        assert_eq!(landed(&repo, &fork, "main", ".dibber").unwrap(), vec![expected]);
+    }
+
     #[test]
     fn a_reformatted_lockfile_is_put_back_but_a_real_change_stays() {
         let (repo, wt) = repo_with_ticket_branch("lockfmt");

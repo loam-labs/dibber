@@ -134,6 +134,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - You approve a merge once. When newer work gets in the way, the coder settles the
   conflict, the reviewer looks again and it merges. It only comes back to you if
   something is new, such as another assumption, and then the Inbox says what.
+- Features are tried together. When work that merged meanwhile changed the same
+  files, the reviewer gets both in one branch and tries them together, once, before
+  the ticket merges.
+- A change you ask for on one ticket reaches the request's other tickets too, so a
+  rule you correct isn't built the old way next door.
 - Work that is sent back is fixed on top of everything merged since, so you judge
   the app as it will ship.
 

@@ -437,6 +437,10 @@ pub struct Meta {
     /// What you saw at the last merge review (`workflow::approval_stands`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
+    /// It was approved, and then reviewed once more together with work that
+    /// merged meanwhile. Once per ticket, so a busy board doesn't go round in circles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tried_together: bool,
     /// Local merges: the branch commit whose checks (run after Dibber merged
     /// the base into the branch) haven't answered yet. Survives a restart, so
     /// an interrupted check is run again instead of being skipped. On a
@@ -527,6 +531,7 @@ impl Ticket {
                 trunk_fix: false,
                 conflicts: vec![],
                 approval: None,
+                tried_together: false,
                 setup_fix: None,
                 checks_owed: None,
                 walkthrough: None,
