@@ -53,6 +53,7 @@ mod board_view;
 mod ceremony_view;
 mod chrome;
 mod detail;
+mod guide;
 mod inbox_view;
 mod palette;
 mod people;
@@ -272,6 +273,8 @@ pub struct Workspace {
     window_active: bool,
     /// First run (no model configured): what the local model servers offered.
     first_run: FirstRun,
+    /// The first-run guide, shown while there are no projects.
+    guide: guide::Guide,
     /// The review screen, open on the selected ticket (replaces the board).
     review: Option<review::ReviewScreen>,
     /// The project chat panel is open (in the ticket panel's place).
@@ -357,6 +360,7 @@ impl Workspace {
             cx.notify();
         });
 
+        let guide = guide::Guide::new(window, cx);
         let updater = cx.new(Updater::new);
         let _update_subs = [
             cx.subscribe_in(&updater, window, |ws, _, found: &Found, window, cx| {
@@ -484,6 +488,10 @@ impl Workspace {
             if ws.window_active && ws.show_inbox {
                 ws.focus_inbox = true;
             }
+            // You may have been away to sign in or to start Docker.
+            if ws.window_active && ws.guide_shown() {
+                ws.look_at_tools(cx);
+            }
             cx.notify();
         });
 
@@ -537,6 +545,7 @@ impl Workspace {
             home: HashMap::new(),
             window_active: true,
             first_run: FirstRun::Idle,
+            guide,
             review: None,
             show_ask: false,
             palette: None,
@@ -716,6 +725,7 @@ impl Workspace {
                     if let Ok(g) = GlobalConfig::load_or_init() {
                         this.notify_cfg = g.notify;
                     }
+                    this.guide_model_changed();
                     cx.notify();
                 }));
                 // The Ceremonies button in Settings shows the ceremonies screen.
@@ -744,6 +754,7 @@ impl Workspace {
         }
         self.show_settings = false;
         self.show_inbox = false;
+        self.guide.open = false;
         self.active = Some(i);
         self.selected = None;
         self.ensure_session(i);
@@ -907,7 +918,8 @@ impl Workspace {
         self.active = match self.active {
             Some(a) if a == i => {
                 self.selected = None;
-                self.show_inbox = true;
+                // With no projects left, the guide is the way forward.
+                self.show_inbox = !self.projects.is_empty();
                 None
             }
             a => a.map(shift),
@@ -1039,6 +1051,7 @@ impl Render for Workspace {
             window.focus(&self.inbox_keys, cx);
         }
         match &session {
+            _ if self.guide_shown() => main = main.child(self.render_guide(c, cx)),
             _ if settings.is_some() => main = main.children(settings),
             _ if self.show_inbox => {
                 let open = active.zip(session.as_ref());
@@ -1072,8 +1085,9 @@ impl Render for Workspace {
                     if let Some(banner) = self.render_setup(s, c, cx) {
                         main = main.child(banner);
                     }
-                    if self.show_intake {
-                        main = main.child(self.render_intake(c, cx));
+                    let first = self.view == View::Board && s.first_request();
+                    if self.show_intake || first {
+                        main = main.child(self.render_intake(first.then(|| s.examples()), c, cx));
                     }
                     // News and problems are current, never left on screen: news
                     // shows for a minute, a problem for a few (or until you close it).
@@ -1103,6 +1117,8 @@ impl Render for Workspace {
                         peek = self.render_peek(s, c, cx);
                     }
                     main = main.child(match self.view {
+                        // Ten empty lanes say nothing: the form has the page to itself.
+                        View::Board if first && s.tickets.is_empty() => div().flex_1().into_any_element(),
                         View::Board => self.render_board(s, c, cx),
                         View::Forecast => self.render_forecast(s, c, cx),
                         View::Ceremonies => self.render_ceremonies(s, c, cx),

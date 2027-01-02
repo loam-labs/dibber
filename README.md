@@ -31,10 +31,9 @@ one is fine for a first look, and a strong coding model does much better.
    [Releases](https://github.com/loam-labs/dibber/releases). The builds aren't
    code-signed yet, so Windows and macOS will
    [warn you the first time](docs/GETTING_STARTED.md#3-install-or-build-dibber).
-2. Start it and click **+** next to **Projects**. Open a repo you have, or
-   create an empty one.
-3. Pick a model from the ones Dibber finds on your machine. Hosted models go in
-   Settings.
+2. Start it. The setup guide shows what your computer has and lets you pick a
+   model from the ones it finds. Hosted models go in Settings.
+3. Open a repo you have, or create an empty one.
 4. Click **New request**, say what you want and submit it.
 
 To build it yourself, install [Rust](https://rustup.rs) and run:
