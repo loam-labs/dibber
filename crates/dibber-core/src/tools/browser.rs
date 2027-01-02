@@ -42,6 +42,10 @@ impl Tool for CheckPage {
         }})
     }
     fn time_limit(&self, _args: &Value, ctx: &ToolCtx) -> Duration {
+        // Once the app is up, a call is only the page and its steps.
+        if ctx.browser.try_lock().is_ok_and(|b| b.as_ref().is_some_and(|s| !s.is_gone())) {
+            return Duration::from_secs(120);
+        }
         // First use may run [preview] setup and wait for the app to answer.
         let setup = if ctx.preview.setup.trim().is_empty() { 0 } else { PREVIEW_SETUP_SECS };
         Duration::from_secs(120 + ctx.preview.ready_timeout_secs + setup)
@@ -97,7 +101,15 @@ impl Tool for CheckPage {
         if let Some(&(_, w, h, mobile)) = viewport {
             session.set_viewport(w, h, mobile)?;
         }
-        let report = session.check(target, &steps, capture)?;
+        let report = session.check(target, &steps, capture);
+        if session.is_gone() {
+            *guard = None; // the next call starts a fresh one
+            anyhow::bail!(
+                "the page stopped answering and Dibber closed the browser. The next check_page starts a fresh one: \
+                 logins and typed text are gone. If the same step does it again, look for its cause in the app"
+            );
+        }
+        let report = report?;
         let mut text = report.to_text();
         match (shot, report.png) {
             (Some(name), Some(png)) => {
@@ -122,11 +134,11 @@ impl Tool for CheckPage {
 /// that isn't listed, so an `ms` missing here can never be sent.
 pub fn steps_schema(description: &str) -> Value {
     json!({"type":"array",
-        "description":format!("{description} Each step is one of: {{\"action\":\"click\",\"text\":\"Save\"}} or {{\"action\":\"click\",\"selector\":\"#save\"}} or, inside a canvas such as a game, a map or a chart, {{\"action\":\"click\",\"x\":640,\"y\":300}} in screen pixels from the top left; {{\"action\":\"hover\",\"x\":640,\"y\":300}}; {{\"action\":\"drag\",\"x\":100,\"y\":100,\"to_x\":300,\"to_y\":100}}; {{\"action\":\"js\",\"script\":\"document.title\"}} (runs in the page and reports what it returns); {{\"action\":\"type\",\"selector\":\"#email\",\"text\":\"a@b.c\"}}; {{\"action\":\"press\",\"key\":\"Enter\"}}; {{\"action\":\"select\",\"selector\":\"#size\",\"value\":\"L\"}}; {{\"action\":\"wait_for\",\"text\":\"Saved\"}} (or selector; up to 10 s); {{\"action\":\"wait_ms\",\"ms\":500}} (up to 10000); {{\"action\":\"scroll_to\",\"selector\":\"#footer\"}}"),
+        "description":format!("{description} Each step is one of: {{\"action\":\"click\",\"text\":\"Save\"}} or {{\"action\":\"click\",\"selector\":\"#save\"}} or, inside a canvas such as a game, a map or a chart, {{\"action\":\"click\",\"x\":640,\"y\":300}} in screen pixels from the top left; {{\"action\":\"hover\",\"x\":640,\"y\":300}}; {{\"action\":\"drag\",\"x\":100,\"y\":100,\"to_x\":300,\"to_y\":100}}; {{\"action\":\"js\",\"script\":\"document.title\"}} (runs in the page and reports what it returns); {{\"action\":\"type\",\"selector\":\"#email\",\"text\":\"a@b.c\"}}; {{\"action\":\"press\",\"key\":\"Enter\"}}; {{\"action\":\"select\",\"selector\":\"#size\",\"value\":\"L\"}}; {{\"action\":\"wait_for\",\"text\":\"Saved\"}} (or selector; up to 10 s); {{\"action\":\"wait_ms\",\"ms\":500}} (up to 10000); {{\"action\":\"scroll_to\",\"selector\":\"#footer\"}}; {{\"action\":\"dialog\",\"accept\":false}} before the step that opens a confirm or prompt, to answer Cancel (without it every dialog gets OK; add text to fill in a prompt)"),
         "items":{"type":"object","properties":{
-            "action":{"type":"string","enum":["click","hover","drag","js","type","press","select","wait_for","wait_ms","scroll_to"]},
+            "action":{"type":"string","enum":["click","hover","drag","js","type","press","select","wait_for","wait_ms","scroll_to","dialog"]},
             "selector":{"type":"string","description":"CSS selector (click, type, select, wait_for, scroll_to)"},
-            "text":{"type":"string","description":"Visible text to click or wait for, or text to type"},
+            "text":{"type":"string","description":"Visible text to click or wait for, text to type, or a prompt's answer"},
             "key":{"type":"string","description":"Key to press, e.g. Enter, Tab, Escape, ArrowRight"},
             "value":{"type":"string","description":"Option value or label to select"},
             "x":{"type":"number","description":"Screen pixels from the left (click, hover, drag)"},
@@ -134,7 +146,8 @@ pub fn steps_schema(description: &str) -> Value {
             "to_x":{"type":"number","description":"Where a drag ends"},
             "to_y":{"type":"number","description":"Where a drag ends"},
             "script":{"type":"string","description":"JavaScript for js: an expression, or statements with a return"},
-            "ms":{"type":"integer","description":"Milliseconds to wait (wait_ms)"}
+            "ms":{"type":"integer","description":"Milliseconds to wait (wait_ms)"},
+            "accept":{"type":"boolean","description":"dialog: true for OK, false for Cancel"}
         },"required":["action"]}})
 }
 
@@ -216,7 +229,7 @@ mod tests {
         assert!(err.contains("step 2") && err.contains("missing field `ms`") && err.contains("\"ms\":1000"), "{err}");
         // Every field a step can have is in the schema (grammar-constrained models can't send others).
         let props = steps_schema("x")["items"]["properties"].clone();
-        for f in ["action", "selector", "text", "key", "value", "ms", "x", "y", "to_x", "to_y", "script"] {
+        for f in ["action", "selector", "text", "key", "value", "ms", "x", "y", "to_x", "to_y", "script", "accept"] {
             assert!(props.get(f).is_some(), "{f} missing from schema");
         }
     }
