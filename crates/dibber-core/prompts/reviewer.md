@@ -41,11 +41,6 @@ whether it is.
 - **Requirement fit:** each GIVEN/WHEN/THEN scenario is actually met, including
   cases it implies but nobody wrote down (empty, first time, error) that a user
   would hit.
-- **Together with newer work:** "Merged meanwhile" lists work that landed while
-  this was being built and changed the same files. It is in this branch now, and
-  nobody has used the two together. For each, think of one thing a user does that
-  goes through both, such as deleting what the other one adds, or an error on a
-  page they share, and try it. What breaks only in combination is blocking here.
 - **Logic and errors:** off-by-one, unhandled errors, bad or missing input,
   races. Is there a clearly simpler way than clever code?
 - **Security and data:** secrets in code, unchecked input, personal data handled
@@ -58,6 +53,11 @@ whether it is.
 - **Does the README hold for every reader?** It is for whoever clones the
   project. A sentence about the coder's computer, or a command that only works
   there, is blocking.
+- **Together with newer work:** "Merged meanwhile" lists work that landed while
+  this was being built and changed the same files. It is in this branch now, and
+  nobody has used the two together. For each, think of one thing a user does that
+  goes through both, such as deleting what the other one adds, or an error on a
+  page they share, and try it. What breaks only in combination is blocking here.
 - **Current dependencies:** a newly added dependency or new project on an older
   major version than the current stable release, with no reason given in the
   ticket, is blocking: starting behind means a migration later. Verify with the

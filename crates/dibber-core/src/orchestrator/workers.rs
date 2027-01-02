@@ -189,12 +189,12 @@ impl Orchestrator {
             {
                 attachments.push(("Files changed".to_string(), stat));
             }
-            // Numbered by new-file line, so findings can cite `file:line`.
-            attachments.push(("Diff".to_string(), git::fit_diff(&git::number_diff(&diff), 60_000)));
             let landed = git::first_fork(&repo, &base_ref, branch).map(|fork| self.landed_beside(t, &fork));
             if let Some(landed) = landed.filter(|l| !l.is_empty()) {
                 attachments.push(("Merged meanwhile".to_string(), landed.join("\n")));
             }
+            // Numbered by new-file line, so findings can cite `file:line`.
+            attachments.push(("Diff".to_string(), git::fit_diff(&git::number_diff(&diff), 60_000)));
             if let Some((text, pngs)) = screenshots_for_review(t, &repo) {
                 attachments.push(("Screenshots".to_string(), text));
                 images = pngs;
