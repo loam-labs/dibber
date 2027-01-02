@@ -170,9 +170,11 @@ impl Drop for Swap {
 
 /// Refuse to load an image model when there clearly is no room for one.
 pub fn enough_memory() -> Result<()> {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    let ram = sys.available_memory() / 1_000_000;
+    // Zero means the system didn't say, and then memory is not held against it.
+    let ram = sysinfo::System::new().map_or(0, |mut sys| {
+        sys.refresh_memory();
+        sys.available_memory() / 1_000_000
+    });
     if ram > 0 && ram < MIN_FREE_RAM_MB {
         bail!("this machine has only {:.1} GB of memory free, too little to load an image model", ram as f64 / 1e3);
     }
