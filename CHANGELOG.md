@@ -127,6 +127,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   the dev logins they create to it, and the reviewer asks for them.
 - A note you type while approving a spec goes to every ticket it becomes, and
   one typed while approving a merge is kept in the review log.
+- The Inbox shows what to know before you approve a merge: what you get, what the
+  reviewer wants you to look at, faults left for later and what the agents assumed.
+- The reviewer checks what the coder assumed against what you asked for, and sends
+  the work back when they contradict.
 - The Inbox lists every question with its recommended answer, so you see what
   you accept. The note field grows with your text.
 - The Inbox and the ticket say when a change you are asked to approve conflicts
