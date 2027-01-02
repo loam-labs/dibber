@@ -96,11 +96,6 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Agents can use what is drawn on a canvas, such as a game, a map or a chart.
   `check_page` clicks, moves and drags the mouse at a point, and can run
   JavaScript in the page.
-- You approve a merge once. When newer work gets in the way, the coder settles the
-  conflict, the reviewer looks again and it merges. It only comes back to you if
-  something is new, such as another assumption, and then the Inbox says what.
-- Work that is sent back is fixed on top of everything merged since, so you judge
-  the app as it will ship.
 - Placeholder images have a colour of their own and a grid, so a stretched or
   far too large picture shows before the real one is in.
 - Dibber learns each model's context window from the server instead of
@@ -136,6 +131,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   you accept. The note field grows with your text.
 - The Inbox and the ticket say when a change you are asked to approve conflicts
   with work that merged since, and in which files.
+- You approve a merge once. When newer work gets in the way, the coder settles the
+  conflict, the reviewer looks again and it merges. It only comes back to you if
+  something is new, such as another assumption, and then the Inbox says what.
+- Work that is sent back is fixed on top of everything merged since, so you judge
+  the app as it will ship.
 
 ### Changed
 
