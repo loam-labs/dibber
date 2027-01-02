@@ -646,7 +646,8 @@ pub fn is_allowed(from: Status, to: Status) -> bool {
         InReview => matches!(to, ChangesRequested | MergeReview | Merging | NeedsHuman | Review),
         ChangesRequested => matches!(to, InProgress | Dismissed),
         MergeReview => matches!(to, Merging | ChangesRequested | Dismissed),
-        Merging => matches!(to, Done | ChangesRequested | NeedsHuman),
+        // Back to review: what merged meanwhile shares files with it.
+        Merging => matches!(to, Done | ChangesRequested | NeedsHuman | Review),
         NeedsHuman => !is_running(to) && !matches!(to, NeedsHuman | Merging | FannedOut | Acceptance | Done),
         Done => false,
         Dismissed => matches!(to, Backlog | Intake),
@@ -1143,6 +1144,37 @@ fn note_approval(t: &mut Ticket) {
     }
 }
 
+/// An approved ticket goes back to the reviewer, who tries it together with
+/// `landed`: work that merged since its last review and shares files with it.
+pub fn review_together(t: &mut Ticket, landed: &str) -> Result<()> {
+    move_to(t, Status::Review)?;
+    t.meta.tried_together = true;
+    t.append_section(
+        sections::REVIEW_LOG,
+        &format!("**Reviewed again before merging.** Newer work changed the same files:\n\n{landed}"),
+    );
+    Ok(())
+}
+
+/// What the product manager asked to change on a ticket, out of its review
+/// log: the blocks from their heading up to the next block's.
+pub fn pm_requests(t: &Ticket) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut theirs = false;
+    for line in t.section(sections::REVIEW_LOG).unwrap_or("").lines() {
+        if line.starts_with("**Product manager: changes requested") {
+            theirs = true;
+            out.push(String::new());
+        } else if line.starts_with("**") || line.starts_with("###") {
+            theirs = false;
+        } else if theirs && let Some(text) = out.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    out.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
 /// A ticket is at merge review with `now` to show you. If you approved it
 /// before a conflict sent it back and nothing in `now` is new, it merges on
 /// that approval. Otherwise it waits, and the answer is what is new.
@@ -1162,7 +1194,7 @@ pub fn approval_stands(t: &mut Ticket, now: Approval, rules: &Rules) -> std::res
     let effect = apply_human(t, HumanAction::ApproveMerge, rules).map_err(|e| vec![format!("{e:#}")])?;
     t.append_section(
         sections::REVIEW_LOG,
-        "**Your approval stands.** The coder fitted this to newer work and the reviewer approved it again. \
+        "**Your approval stands.** The reviewer approved this again together with newer work. \
          Nothing you would decide on has changed.",
     );
     Ok(effect)
@@ -2033,6 +2065,26 @@ mod tests {
         let fx = apply_human(&mut r, HumanAction::ApproveSpec { note: String::new() }, &rules).unwrap();
         assert_eq!((r.meta.status, fx), (Status::Done, Effect::None));
         assert!(r.section(sections::SUMMARY).unwrap().contains(NOTHING_TO_BUILD));
+    }
+
+    #[test]
+    fn what_the_product_manager_asked_for_is_found_in_the_review_log() {
+        let mut t = ticket(Status::MergeReview);
+        let said = "Compare transactions, not files.\n\nAlso on a second import.";
+        apply_human(&mut t, HumanAction::RequestChanges { comment: said.into() }, &Rules::default()).unwrap();
+        t.append_section(sections::REVIEW_LOG, "**Round 2: approved**\n\nNot theirs.");
+        assert_eq!(pm_requests(&t), vec![said.to_string()]);
+        // The same from the review screen.
+        t.meta.status = Status::MergeReview;
+        let on_screen = HumanAction::FinishReview {
+            verdict: ReviewVerdict::RequestChanges,
+            comments: vec![ReviewComment { file: "a.py".into(), line: 3, end_line: None, body: "Use cents".into() }],
+            note: "Round up".into(),
+        };
+        apply_human(&mut t, on_screen, &Rules::default()).unwrap();
+        let both = pm_requests(&t);
+        assert!(both.len() == 2 && both[1].contains("Round up") && both[1].contains("Use cents"), "{both:?}");
+        assert!(pm_requests(&ticket(Status::Todo)).is_empty());
     }
 
     #[test]

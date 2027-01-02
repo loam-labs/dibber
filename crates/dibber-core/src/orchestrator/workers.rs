@@ -139,6 +139,9 @@ impl Orchestrator {
         if matches!(role, Role::Coder | Role::Reviewer) && t.meta.branch.is_none() {
             t.meta.branch = Some(format!("dibber/{id}"));
         }
+        if role == Role::Reviewer && t.meta.kind != Kind::Asset {
+            self.review_on_latest(&mut t);
+        }
         self.save(t.clone(), Some(from), "dibber", None)?;
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -195,6 +198,10 @@ impl Orchestrator {
             {
                 attachments.push(("Files changed".to_string(), stat));
             }
+            let landed = git::first_fork(&repo, &base_ref, branch).map(|fork| self.landed_beside(t, &fork));
+            if let Some(landed) = landed.filter(|l| !l.is_empty()) {
+                attachments.push(("Merged meanwhile".to_string(), landed.join("\n")));
+            }
             // Numbered by new-file line, so findings can cite `file:line`.
             attachments.push(("Diff".to_string(), git::fit_diff(&git::number_diff(&diff), 60_000)));
             if let Some(words) = self.asked_for(t) {
@@ -204,6 +211,9 @@ impl Orchestrator {
                 attachments.push(("Screenshots".to_string(), text));
                 images = pngs;
             }
+        }
+        if code_role && let Some(said) = self.said_on_related(t) {
+            attachments.push(("What the product manager said on related tickets".to_string(), said));
         }
         if role == Role::Refiner {
             if self.cfg.assets.is_some() {
@@ -287,6 +297,25 @@ impl Orchestrator {
             transcript: self.transcript_path(t.id(), role),
             images: step,
             first_look: (role == Role::Reviewer).then(|| roles::load_prompt("review_look", &repo)).transpose()?,
+        })
+    }
+
+    /// Changes the product manager asked for on the request's other tickets.
+    /// This ticket was written before they said it, and may state the old rule.
+    fn said_on_related(&self, t: &Ticket) -> Option<String> {
+        let parent = t.meta.parent.as_deref()?;
+        let related = self.board.all().filter(|r| r.meta.parent.as_deref() == Some(parent) && r.id() != t.id());
+        let said: Vec<String> = related
+            .flat_map(|r| {
+                workflow::pm_requests(r).into_iter().map(move |text| format!("{}, {}:\n{text}", r.id(), r.meta.title))
+            })
+            .collect();
+        (!said.is_empty()).then(|| {
+            format!(
+                "Written after this ticket was. Where one changes a rule that this ticket also uses, the product \
+                 manager's words win over the ticket.\n\n{}",
+                crate::tools::truncate(&said.join("\n\n"), 4000)
+            )
         })
     }
 

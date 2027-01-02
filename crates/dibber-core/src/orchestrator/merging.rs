@@ -27,6 +27,9 @@ impl Orchestrator {
             }
             return;
         }
+        if t.meta.pr.is_none() && self.review_together(&t) {
+            return; // the reviewer's approval brings it back here
+        }
         if self.format_guide(&t) {
             return; // `formatted` carries on
         }
@@ -56,6 +59,75 @@ impl Orchestrator {
         }
         let step = if pr { self.open_pr(&mut t) } else { self.merge_locally(&t) };
         self.after_attempt(t, pr, step);
+    }
+
+    /// Work that merged after `t` was reviewed changes the same files. Each was
+    /// right alone, and passing checks don't show that they are right together,
+    /// so the reviewer tries them once more. A conflict goes to the coder first.
+    fn review_together(&mut self, t: &Ticket) -> bool {
+        let Some(branch) = t.meta.branch.as_deref() else { return false };
+        let (repo, base) = (&self.cfg.repo, self.base_ref());
+        if t.meta.tried_together || t.meta.trunk_fix || t.meta.kind == Kind::Asset || t.meta.skill.is_some() {
+            return false;
+        }
+        let Ok(fork) = git::git(repo, &["merge-base", &base, branch]) else { return false };
+        let landed = self.landed_beside(t, fork.trim());
+        if landed.is_empty() || !self.conflicts(t).is_empty() {
+            return false;
+        }
+        let (id, mut t) = (t.id().to_string(), t.clone());
+        let saved = workflow::review_together(&mut t, &landed.join("\n"))
+            .and_then(|_| self.save(t, Some(Status::Merging), "dibber", None));
+        match saved {
+            Ok(_) => self.emit(Event::Info(format!(
+                "{id}: newer work changed the same files, so the reviewer tries them together before it merges"
+            ))),
+            Err(e) => self.emit(Event::Error(format!("{id}: {e:#}"))),
+        }
+        true
+    }
+
+    /// What landed on the base after `from` in files that `t` changes too, one
+    /// line each. Tests, lockfiles and Markdown don't count: nearly every
+    /// ticket touches them, and the checks read them.
+    pub(super) fn landed_beside(&self, t: &Ticket, from: &str) -> Vec<String> {
+        let (repo, base) = (&self.cfg.repo, self.base_ref());
+        let Some(branch) = t.meta.branch.as_deref() else { return vec![] };
+        let (Ok(mine), Ok(landed)) =
+            (git::changed_files(repo, &base, branch), git::landed(repo, from, &base, DIBBER_DIR))
+        else {
+            return vec![];
+        };
+        let counts =
+            |f: &&String| mine.contains(f) && !autonomy::is_test_path(f) && !git::is_lockfile(f) && !f.ends_with(".md");
+        landed
+            .iter()
+            .filter_map(|l| {
+                let shared: Vec<String> = l.files.iter().filter(counts).map(|f| format!("`{f}`")).collect();
+                let what = l.subject.trim_start_matches("Merge ");
+                (!shared.is_empty()).then(|| format!("- {what}. Also changed {}", shared.join(", ")))
+            })
+            .collect()
+    }
+
+    /// Before a review: bring the base into the branch if that is clean, so the
+    /// reviewer looks at the app as it will ship. The checks before the merge
+    /// are then owed, because the coder ran them without the newer work.
+    pub(super) fn review_on_latest(&self, t: &mut Ticket) {
+        let Some(branch) = t.meta.branch.clone() else { return };
+        let (repo, base, wt) = (&self.cfg.repo, self.base_ref(), self.worktree_path(t.id()));
+        if !git::branch_exists(repo, &branch)
+            || !git::base_moved(repo, &base, &branch, DIBBER_DIR)
+            || !self.conflicts(t).is_empty()
+            || git::ensure_worktree(repo, &wt, &branch, &base).is_err()
+            || !git::dirty_files(&wt, &format!("{DIBBER_DIR}/")).is_ok_and(|d| d.is_empty())
+        {
+            return;
+        }
+        if matches!(git::merge_into_worktree(&wt, &base), Ok(Ok(true))) {
+            t.meta.checks_owed = git::branch_head(repo, &branch);
+            self.emit(Event::Info(format!("{}: merged {base} into the branch before the review", t.id())));
+        }
     }
 
     /// Dibber wrote the art guide on this branch, and no coder ran the project's
