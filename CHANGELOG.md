@@ -22,20 +22,32 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - What Dibber looks up while it shapes a request is kept on the ticket, with
   the source and the date. Later rounds of questions build on it instead of
   searching again, and the tickets made from the spec carry it too.
+- Forecasts for a new project learn from its first finished tickets, whatever
+  their size. They used to be hours too long until five of each size were done.
 - Dibber makes the images a request needs, with an image model you run
   yourself. Pick it in Settings under Models, and a Test button tries one
   image. The spec lists every image before you approve it.
 - Images are made in batches. On one graphics card, Dibber unloads the chat
   model once, makes every image that is ready, and loads the chat model
   again. "Batch asset generation" in Settings turns this off.
+- A new project is quieter. The reminder to back up your work comes with the
+  first finished ticket, and questions that wait for your answer are shown once.
 - Dibber looks at each image it made. A chat model that reads images accepts
   it, asks for an edit or has it drawn again, up to three rounds. After that
   you choose. Without such a model the images wait for you.
+- Dibber notices more when it looks at a page: text too faint to read, and text
+  the window's edge cuts off.
+- When you or the reviewer send work back, the coder looks at the page again
+  after its last edit before it says that something is fixed.
 - You pick the look of a project's images from pictures. Right after you
   approve the spec, Dibber draws the main image and a few icons in a few looks
   and asks which one all images should have. Say what to change and it draws
   others. Nothing else is drawn until you pick. If you like a look but not one
   of its images, pick it and say in the note what to change.
+- The Inbox shows the looks themselves when it asks you to pick one.
+- When you send an image back, one new version is an edit of it and one is drawn
+  again, so asking for another view or size works. Your note counts for more than
+  what Dibber found before it.
 - Your art direction comes first. Describe a look, name something it should feel
   like, or drop pictures on the request box: the looks Dibber draws are then
   close takes on it to choose from. Without a direction it asks once, and shows
@@ -56,6 +68,10 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   page's features, are planned as a set. They share one frame and view as well
   as a look, so they come out as if one person designed them. A new
   one that joins the set later matches too.
+- After a walkthrough, Dibber only makes tickets for what is clearly wrong. What
+  it isn't sure about, such as how healthy a plant in a picture looks, is yours
+  to judge.
+- The project's checks run on new images before they are merged.
 - The look you pick is saved in the project as an art guide, the Agent Skill
   `art-style`, with the design of each set. Later images follow it, and you can
   edit it.
@@ -67,16 +83,21 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - When a reviewer approves a change, Dibber looks again at the images on its
   screenshots. One with stray letters or a wrong subject goes back for a
   correction, and the change still merges.
+- An agent that keeps making the same mistake is told exactly what to change. A tool
+  call that the model server can't read is asked for again at once, where Dibber
+  used to wait minutes for a server that was fine.
 - Coders can ask for an image the plan missed with `request_asset` and build
   against a placeholder. Coders and reviewers can send an image back with
   `send_back_asset` when it doesn't work on the page.
-- The demo looks at the finished whole, not only at the scenarios. It uses the
+- Agents see a new project's app in the browser from its first ticket on. Before,
+  that only worked once the first ticket had merged.
+- The tester looks at the finished whole, not only at the scenarios. It uses the
   app for a while, then Dibber looks at the screenshots with nothing else in
   mind, and both list what looks broken or unfinished. Dibber makes tickets for
-  that and runs the demo again before it asks you. It does this up to twice, and
-  not when you asked to see every demo. The look at the screenshots needs a chat
-  model that reads images.
-- The demo hears about images that no code seems to use.
+  that and has it walked through again before it asks you. It does this up to
+  twice, and not when you asked to see every walkthrough. The look at the
+  screenshots needs a chat model that reads images.
+- The tester hears about images that no code seems to use.
 - Agents can use what is drawn on a canvas, such as a game, a map or a chart.
   `check_page` clicks, moves and drags the mouse at a point, and can run
   JavaScript in the page.
@@ -118,6 +139,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 
 ### Changed
 
+- The agent that tries a finished request is now called the tester, and what it
+  leaves on the ticket is a walkthrough. Both were called the demo. Rename `demo`
+  to `tester` in `project.toml` and in your own prompt files, since Dibber no
+  longer reads the old name. A request that waits for you to accept it is
+  walked through once more.
 - Before each review, Dibber takes a first look at the screenshots without the
   ticket in mind and tells the reviewer what a user would find odd, such as a
   label that doesn't fit its value. Needs a chat model that reads images.
@@ -128,9 +154,19 @@ Dibber is pre-1.0: anything can change between 0.x releases.
   preview.
 - A coder whose last-turn submit fails the checks hands its work to a fresh
   run instead of sending it to review.
+- The refiner decides small details itself and notes them as assumptions, and
+  checks that its tickets agree with each other before it shows you the spec.
+- A new project is only recommended a dev container when Docker is running. Its
+  first ticket sets up a build command, and a README that holds for everyone.
+- A new version of a spec drops what the last one assumed, unless you confirmed
+  it.
 - Long command output keeps more of its end, where the errors usually are,
   and cuts on line breaks. Progress bars show only their last frame, and an
   edit's reply shows the changed lines with their numbers.
+- Agents read a package's version from the npm, PyPI or crates.io registry in a
+  few lines, also when they open its web page. npm's pages used to refuse them,
+  and whole registry answers filled the context of a local model.
+- Search results that share no word with the search are dropped.
 - The refiner reads a tool or link you name before it disagrees with you,
   and aims for small tickets. The setup run drafts product goals from the
   requests you approved.

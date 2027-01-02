@@ -20,26 +20,28 @@ impl Orchestrator {
         if free == 0 {
             return;
         }
-        // A request waiting for its demo comes first: it is finished work that
-        // only needs showing. One at a time (they share the `_demo` checkout),
-        // and not while the base is red (the demo would show the breakage).
+        // A request waiting for its walkthrough comes first: it is finished work that
+        // only needs showing. One at a time (they share the `_walkthrough` checkout),
+        // and not while the base is red (the walkthrough would show the breakage).
         let mut free = free;
-        if self.setup.code_ready && self.trunk_hold().is_none() && !self.running.values().any(|r| r.role == Role::Demo)
+        if self.setup.code_ready
+            && self.trunk_hold().is_none()
+            && !self.running.values().any(|r| r.role == Role::Tester)
         {
             let next = self
                 .board
                 .all()
                 .filter(|t| {
-                    t.meta.kind == Kind::Request && t.meta.status == Status::Acceptance && t.meta.demo.is_none()
+                    t.meta.kind == Kind::Request && t.meta.status == Status::Acceptance && t.meta.walkthrough.is_none()
                 })
                 .filter(|t| !self.running.contains_key(t.id()))
                 .min_by_key(|t| t.meta.updated)
                 .map(|t| t.id().to_string());
             if let Some(id) = next {
-                match self.start_demo(&id) {
+                match self.start_walkthrough(&id) {
                     Ok(()) => free -= 1,
                     // Not started, and retrying every pass wouldn't help: the card says why.
-                    Err(e) => self.demo_failed(&id, &format!("{e:#}")),
+                    Err(e) => self.walkthrough_failed(&id, &format!("{e:#}")),
                 }
             }
         }
@@ -282,8 +284,8 @@ impl Orchestrator {
         if self.running.get(id).is_some_and(|r| r.chat) {
             return self.finish_chat(id, outcome, usage, model);
         }
-        if self.running.get(id).is_some_and(|r| r.role == Role::Demo) {
-            return self.finish_demo(id, outcome, usage, model);
+        if self.running.get(id).is_some_and(|r| r.role == Role::Tester) {
+            return self.finish_walkthrough(id, outcome, usage, model);
         }
         let running = self.running.remove(id);
         let role = running.as_ref().map(|r| r.role);
@@ -377,10 +379,14 @@ impl Orchestrator {
         let summary = outcome_name(&outcome);
         let mut next = t.clone();
         let assumed = assumptions::in_outcome(&outcome);
+        let new_draft = matches!(outcome, Outcome::ProposeSpec(_));
         let effect = match workflow::apply_outcome(&mut next, outcome, &self.rules) {
             Ok(fx) => {
                 // Before the gate, which counts what you haven't reviewed.
                 if let Some(role) = role {
+                    if new_draft {
+                        self.drop_draft_assumptions(&mut next, role);
+                    }
                     self.record_assumptions(&mut next, role, &assumed);
                 }
                 fx
@@ -650,7 +656,7 @@ impl Job {
         let text = format!("The change: {title}\n\nScreenshots, in order: {}", names.join(", "));
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
         // Without an answer the review goes on as it is.
-        let seen = crate::demo::look(shots, prompt, text, &mut ask).unwrap_or_default();
+        let seen = crate::walkthrough::look(shots, prompt, text, &mut ask).unwrap_or_default();
         if seen.is_empty() {
             return None;
         }
@@ -694,22 +700,27 @@ impl Job {
         }
     }
 
-    /// The demo is done: look at its screenshots with nothing else in mind.
+    /// The walkthrough is done: look at its screenshots with nothing else in mind.
     /// With scenarios to answer it walked past enemies wider than their road.
     fn look_at_screens(&self, mut outcome: Outcome, on_event: &mut dyn FnMut(AgentEvent)) -> Outcome {
-        let (Some(ImageStep::Screens { prompt, request }), Outcome::SubmitDemo { defects, .. }) =
-            (&self.images, &mut outcome)
+        let (
+            Some(ImageStep::Screens { prompt, doubts, request, pictures }),
+            Outcome::SubmitWalkthrough { summary, defects, .. },
+        ) = (&self.images, &mut outcome)
         else {
             return outcome;
         };
-        let shots = self.ctx.shots_dir.as_deref().map(demo::screens).unwrap_or_default();
+        let shots = self.ctx.shots_dir.as_deref().map(walkthrough::screens).unwrap_or_default();
         if shots.is_empty() || !self.provider.vision() {
             return outcome;
         }
         on_event(AgentEvent::Text { text: "\nLooking at the screenshots as a whole...\n".into() });
         let mut ask = |m: &[Msg], t: &[ToolSpec]| self.ask(m, t, on_event);
-        // Without an answer the demo still stands.
-        let seen = demo::first_look(shots, prompt, request, defects, &mut ask).unwrap_or_default();
+        // Without an answer the walkthrough still stands.
+        let seen = walkthrough::first_look(shots.clone(), prompt, request, defects, &mut ask).unwrap_or_default();
+        let (seen, unsure) =
+            walkthrough::settle(shots, doubts, seen.clone(), pictures, &mut ask).unwrap_or((seen, vec![]));
+        summary.push_str(&walkthrough::doubts(&unsure));
         for d in &seen {
             on_event(AgentEvent::Text { text: format!("{}: {}\n", d.place, d.sees) });
         }

@@ -92,7 +92,7 @@ pub struct Case {
     /// `onboard`: substrings the proposed checks must contain (one check each).
     #[serde(default)]
     pub expect_checks_contain: Vec<String>,
-    /// GIVEN/WHEN/THEN lines the spec should carry (the demo walks them).
+    /// GIVEN/WHEN/THEN lines the spec should carry (the tester walks them).
     #[serde(default)]
     pub scenarios: String,
     /// A fixture directory (relative to the suite file) or a git URL.
@@ -195,9 +195,9 @@ pub struct CaseResult {
     pub minutes: f64,
     /// Times a ticket landed in needs-human.
     pub escalations: u32,
-    /// Request cases: did the demo pass every scenario (None: no demo ran).
+    /// Request cases: did the walkthrough pass every scenario (None: no walkthrough ran).
     #[serde(default)]
-    pub demo: Option<bool>,
+    pub walkthrough: Option<bool>,
     /// Onboard cases: checks proposed, how many verified, and whether a
     /// preview (run command) was proposed.
     #[serde(default)]
@@ -347,7 +347,7 @@ fn script(case: &Case) -> Vec<ChatResponse> {
     }
 }
 
-/// A request's canned run: spec, the case's files, submit, approve, demo.
+/// A request's canned run: spec, the case's files, submit, approve, walkthrough.
 fn request_script(case: &Case) -> Vec<ChatResponse> {
     let scenarios = if case.scenarios.trim().is_empty() { DEFAULT_SCENARIO } else { case.scenarios.trim() };
     let spec = json!({
@@ -364,10 +364,10 @@ fn request_script(case: &Case) -> Vec<ChatResponse> {
     }
     v.push(S::call("submit_for_review", json!({"work_log": "scripted"})));
     v.push(S::call("approve", json!({"notes": "scripted", "summary": "Done."})));
-    let answers: Vec<_> = (1..=crate::demo::scenarios(scenarios).len().max(1))
+    let answers: Vec<_> = (1..=crate::walkthrough::scenarios(scenarios).len().max(1))
         .map(|n| json!({"scenario": n.to_string(), "passed": true, "evidence": "scripted"}))
         .collect();
-    v.push(S::call("submit_demo", json!({"scenarios": answers, "summary": "Done."})));
+    v.push(S::call("submit_walkthrough", json!({"scenarios": answers, "summary": "Done."})));
     v
 }
 
@@ -447,23 +447,23 @@ fn run_checks(project: &ProjectConfig, repo: &Path, checks: &[String]) -> std::r
 
 /// How a request's run ended.
 struct Driven {
-    /// Reached done, or acceptance with the demo recorded.
+    /// Reached done, or acceptance with the walkthrough recorded.
     finished: bool,
     turns: u32,
     /// Why not, when it did not finish.
     why: String,
-    /// The demo passed every scenario (None: no demo ran).
-    demo: Option<bool>,
+    /// The walkthrough passed every scenario (None: no walkthrough ran).
+    walkthrough: Option<bool>,
 }
 
-/// Pump events until the request finishes (through its demo), stalls or the
+/// Pump events until the request finishes (through its walkthrough), stalls or the
 /// clock runs out.
 fn drive(events: &Receiver<Event>, handle: &crate::orchestrator::Handle, limit: Duration) -> Driven {
     let deadline = Instant::now() + limit;
     let mut turns = 0;
     let mut answers = 0;
     let mut req: Option<Ticket> = None;
-    let stop = |turns, why: String| Driven { finished: false, turns, why, demo: None };
+    let stop = |turns, why: String| Driven { finished: false, turns, why, walkthrough: None };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match events.recv_timeout(left) {
@@ -476,12 +476,14 @@ fn drive(events: &Receiver<Event>, handle: &crate::orchestrator::Handle, limit: 
         }
         let Some(r) = req.take() else { continue };
         let status = r.meta.status;
-        let demo = r.meta.demo.as_ref().map(crate::ticket::DemoSummary::all_passed);
+        let walkthrough = r.meta.walkthrough.as_ref().map(crate::ticket::WalkthroughSummary::all_passed);
         req = Some(r);
         match status {
-            Status::Done => return Driven { finished: true, turns, why: String::new(), demo },
-            // At acceptance the demo run is still to come: wait for its card.
-            Status::Acceptance if demo.is_some() => return Driven { finished: true, turns, why: String::new(), demo },
+            Status::Done => return Driven { finished: true, turns, why: String::new(), walkthrough },
+            // At acceptance the walkthrough is still to come: wait for its card.
+            Status::Acceptance if walkthrough.is_some() => {
+                return Driven { finished: true, turns, why: String::new(), walkthrough };
+            }
             Status::NeedsHuman | Status::Dismissed => return stop(turns, format!("request ended in {status}")),
             Status::AwaitingUser if answers < 3 => {
                 answers += 1;
@@ -736,7 +738,7 @@ fn run_case_inner(suite: &Suite, case: &Case, opts: &Options, r: &mut CaseResult
         handle.send(Command::NewRequest { title: case.name.clone(), text: case.request.clone() });
         let d = drive(&events, &handle, limit);
         turns += d.turns;
-        r.demo = d.demo;
+        r.walkthrough = d.walkthrough;
         ran_request = d.finished;
         if !d.finished {
             verdict = Err(d.why);
@@ -853,7 +855,7 @@ pub fn run_suite(suite: &Suite, opts: &Options) -> Result<(PathBuf, Vec<CaseResu
 pub fn summary(rs: &[CaseResult]) -> String {
     let repeated = rs.iter().any(|r| r.rep > 1);
     let mut s = String::from(
-        "| case | pass | demo | bounces | turns | tokens in | tokens out | cached | peak context | top tool | minutes | escalations | notes |\n\
+        "| case | pass | walkthrough | bounces | turns | tokens in | tokens out | cached | peak context | top tool | minutes | escalations | notes |\n\
          |---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for r in rs {
@@ -864,7 +866,7 @@ pub fn summary(rs: &[CaseResult]) -> String {
         } else {
             "NO"
         };
-        let demo = match r.demo {
+        let walkthrough = match r.walkthrough {
             Some(true) => "yes",
             Some(false) => "NO",
             None => "-",
@@ -892,7 +894,7 @@ pub fn summary(rs: &[CaseResult]) -> String {
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} |\n",
             case,
             pass,
-            demo,
+            walkthrough,
             r.bounces,
             r.turns,
             r.tokens_in,
@@ -1031,7 +1033,7 @@ impl MetricDelta {
 
 const METRICS: [&str; 12] = [
     "pass",
-    "demo",
+    "walkthrough",
     "bounces",
     "turns",
     "tokens_in",
@@ -1047,7 +1049,7 @@ const METRICS: [&str; 12] = [
 fn metrics_of(r: &CaseResult) -> [f64; 12] {
     [
         f64::from(u8::from(r.pass)),
-        f64::from(u8::from(r.demo == Some(true))),
+        f64::from(u8::from(r.walkthrough == Some(true))),
         r.bounces.into(),
         r.turns.into(),
         r.tokens_in as f64,
@@ -1062,7 +1064,7 @@ fn metrics_of(r: &CaseResult) -> [f64; 12] {
 }
 
 /// One case's metrics over its runs: the median of each, except pass and
-/// demo, which are the share of runs that passed.
+/// walkthrough, which are the share of runs that passed.
 fn case_metrics(runs: &[&CaseResult]) -> [f64; 12] {
     let all: Vec<[f64; 12]> = runs.iter().map(|r| metrics_of(r)).collect();
     std::array::from_fn(|i| {
@@ -1446,7 +1448,7 @@ scripted_sources = ["x.txt"]
         };
         let r = run_case(&s, &s.cases[0], &opts);
         assert!(r.pass, "{r:?}");
-        assert_eq!(r.demo, Some(true), "the demo ran through both scenarios: {r:?}");
+        assert_eq!(r.walkthrough, Some(true), "the walkthrough ran through both scenarios: {r:?}");
         assert_eq!(r.sources, 1);
         assert!(summary(&[r]).contains("| yes |"));
     }

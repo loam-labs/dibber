@@ -81,8 +81,8 @@ pub struct ToolCtx {
     pub goals: Vec<String>,
     /// Proposals must cite one of `goals` (bugs and security fixes excepted).
     pub goal_required: bool,
-    /// A demo run: the request's scenarios, which `submit_demo` must all answer.
-    pub demo_scenarios: Vec<String>,
+    /// A walkthrough run: the request's scenarios, which `submit_walkthrough` must all answer.
+    pub walkthrough_scenarios: Vec<String>,
     /// What `start_services` brings up as the toolchain container, when the
     /// repo has a devcontainer.json (see `toolchain.rs`).
     pub toolchain_plan: Option<Arc<crate::toolchain::Plan>>,
@@ -122,7 +122,7 @@ impl ToolCtx {
             base_env: Arc::new(crate::envscrub::scrubbed(crate::envscrub::current(), &Default::default())),
             goals: vec![],
             goal_required: false,
-            demo_scenarios: vec![],
+            walkthrough_scenarios: vec![],
             toolchain_plan: None,
             toolchain: None,
             not_isolated: None,

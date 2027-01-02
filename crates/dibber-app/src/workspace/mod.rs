@@ -247,7 +247,7 @@ pub struct Workspace {
     /// What happened in each project since `last_seen`, refreshed now and then.
     digests: HashMap<usize, (Instant, Digest)>,
     /// When you last marked the digest as seen.
-    last_seen: chrono::DateTime<chrono::Utc>,
+    last_seen: Option<chrono::DateTime<chrono::Utc>>,
     /// OS notifications for new things that wait on you.
     notifier: Notifier,
     /// Quiet hours, from `[notify]` in ~/.dibber/config.toml.
@@ -1053,7 +1053,10 @@ impl Render for Workspace {
         match &session {
             _ if self.guide_shown() => main = main.child(self.render_guide(c, cx)),
             _ if settings.is_some() => main = main.children(settings),
-            _ if self.show_inbox => main = main.child(self.render_inbox(&inbox_items, &digests, &home, c, cx)),
+            _ if self.show_inbox => {
+                let open = active.zip(session.as_ref());
+                main = main.child(self.render_inbox(&inbox_items, &digests, &home, open, c, cx))
+            }
             Some(s) => {
                 main = main.child(self.render_header(s, c, cx));
                 // The review screen takes the whole area below the header.

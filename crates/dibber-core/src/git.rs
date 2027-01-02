@@ -1161,7 +1161,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
-    /// What wedged a demo project: the coder ignored `.dibber/` to quiet a
+    /// What wedged a real project: the coder ignored `.dibber/` to quiet a
     /// linter, and every commit of the ticket failed after that.
     #[test]
     fn an_ignore_rule_hiding_the_board_is_taken_out_before_the_commit() {

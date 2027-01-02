@@ -39,7 +39,8 @@
 //!     (`check_page`), and the before/after screenshots shown to you and in PRs;
 //!     `files_server`: serves project files to it when no app is configured;
 //!     `tdd`: the red-green proof that a change's new tests actually test it;
-//!     `web`: keyless web search and page reading (`web_search`, `fetch_url`)
+//!     `web`: keyless web search and page reading (`web_search`, `fetch_url`);
+//!     `registry`: package pages, read from the registry's API
 //! 13. `services`: backing services (databases…) in Docker, one copy per
 //!     ticket, whose connection details reach every command as env vars
 //!     `guide`: the first-run guide (tools on this computer, trying a model)
@@ -47,7 +48,7 @@
 //!     services, AGENTS.md) as a single card you approve
 //! 15. `product`: `.dibber/product.md` (vision, users, goals, non-goals,
 //!     constitution) that steers what agents refine and propose
-//! 16. `demo`: request-level acceptance: a demo run walks a finished
+//! 16. `walkthrough`: request-level acceptance: the tester walks a finished
 //!     request's scenarios on the merged base. What looks broken is fixed
 //!     first, then you accept or reply
 //!
@@ -75,7 +76,6 @@ pub mod command_times;
 pub mod config;
 pub mod decisions;
 pub mod deeplink;
-pub mod demo;
 pub mod devcontainer;
 pub mod digest;
 pub mod docs;
@@ -100,6 +100,7 @@ pub mod orchestrator;
 pub mod priority;
 pub mod proc;
 pub mod product;
+pub mod registry;
 pub mod research;
 pub mod retro;
 pub mod review;
@@ -119,5 +120,6 @@ pub mod tools;
 pub mod trust;
 pub mod update;
 pub mod volume;
+pub mod walkthrough;
 pub mod web;
 pub mod workflow;

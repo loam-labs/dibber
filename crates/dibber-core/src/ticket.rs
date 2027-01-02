@@ -49,8 +49,9 @@ pub mod sections {
     pub const FOLLOW_UPS: &str = "Follow-ups";
     /// What agents decided instead of asking (see `assumptions.rs`), rendered from the ledger.
     pub const ASSUMPTIONS: &str = "Assumptions";
-    /// A request's demo card: did each scenario work on the merged base (see `demo.rs`).
-    pub const DEMO: &str = "Demo";
+    /// A request's walkthrough card: did each scenario work on the merged base
+    /// (see `walkthrough.rs`).
+    pub const WALKTHROUGH: &str = "Walkthrough";
     /// Heading of the summary section.
     pub const SUMMARY: &str = "Summary";
 
@@ -74,7 +75,7 @@ pub mod sections {
         ESCALATIONS,
         FOLLOW_UPS,
         ASSUMPTIONS,
-        DEMO,
+        WALKTHROUGH,
         SUMMARY,
     ];
 }
@@ -150,7 +151,7 @@ pub enum Status {
     AwaitingUser,
     SpecReview,
     FannedOut,
-    /// All its tickets are done: a demo run walked its scenarios on the
+    /// All its tickets are done: the tester walked its scenarios on the
     /// merged base, and the human decides whether the request worked.
     Acceptance,
     // --- task lifecycle ---
@@ -307,21 +308,21 @@ pub enum PriorityClass {
     Security,
 }
 
-/// The numbers of a request's demo (the card itself is the `Demo` section).
+/// The numbers of a request's walkthrough (the card itself is the `Walkthrough` section).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
-pub struct DemoSummary {
+pub struct WalkthroughSummary {
     /// Scenarios that passed, out of `total`.
     pub passed: usize,
     pub total: usize,
     /// The scenarios that didn't (their text), for the reply's follow-up request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
-    /// Why the demo couldn't run (then there are no numbers to trust).
+    /// Why the walkthrough couldn't run (then there are no numbers to trust).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-impl DemoSummary {
+impl WalkthroughSummary {
     /// Every scenario was shown to work.
     pub fn all_passed(&self) -> bool {
         self.error.is_none() && self.total > 0 && self.passed == self.total
@@ -330,7 +331,7 @@ impl DemoSummary {
     /// "3 of 4 scenarios passed", or why there is no answer.
     pub fn line(&self) -> String {
         match &self.error {
-            Some(e) => format!("The demo couldn't run: {e}"),
+            Some(e) => format!("The walkthrough couldn't run: {e}"),
             None => format!("{} of {} scenarios passed", self.passed, self.total),
         }
     }
@@ -425,13 +426,13 @@ pub struct Meta {
     /// the fix hasn't answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks_owed: Option<String>,
-    /// On a request in acceptance: how its demo went. None = the demo hasn't
-    /// run yet (the scheduler starts it); "Run the demo again" clears it.
+    /// On a request in acceptance: how its walkthrough went. None = the walkthrough hasn't
+    /// run yet (the scheduler starts it); "Walk through it again" clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub demo: Option<DemoSummary>,
-    /// How often Dibber made tickets from what a demo of this request found.
+    pub walkthrough: Option<WalkthroughSummary>,
+    /// How often Dibber made tickets from what a walkthrough of this request found.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub demo_fixes: u32,
+    pub walkthrough_fixes: u32,
     /// Off the board: a finished ticket filed under `.dibber/archive/`
     /// (see `archive.rs`). Its file and history are kept.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -509,8 +510,8 @@ impl Ticket {
                 conflicts: vec![],
                 setup_fix: None,
                 checks_owed: None,
-                demo: None,
-                demo_fixes: 0,
+                walkthrough: None,
+                walkthrough_fixes: 0,
                 archived: false,
                 continuations: 0,
                 assets: None,

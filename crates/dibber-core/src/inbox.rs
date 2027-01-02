@@ -29,11 +29,11 @@ pub fn waits_on_you(s: Status) -> bool {
 /// Does `t` wait on you? Also a project's setup proposal (`onboarding.rs`):
 /// it sits in the backlog like other proposals, but until you decide, agents
 /// work without checks or a way to run the app. And a finished request once
-/// its demo card is ready (before that, the demo run has it).
+/// its walkthrough card is ready (before that, the tester has it).
 pub fn needs_you(t: &Ticket) -> bool {
     waits_on_you(t.meta.status)
         || (t.meta.status == Status::Backlog && (t.meta.setup.is_some() || t.meta.trust.is_some()))
-        || (t.meta.status == Status::Acceptance && t.meta.demo.is_some())
+        || (t.meta.status == Status::Acceptance && t.meta.walkthrough.is_some())
 }
 
 /// One thing waiting on you, with what you can decide right there.
@@ -54,6 +54,8 @@ pub struct Item {
     pub score: f32,
     /// The refiner's questions, so none is answered without being seen.
     pub questions: Vec<Question>,
+    /// It asks you to pick a look, which nobody can do from the names alone.
+    pub pictures: bool,
     /// When it started waiting (its last change).
     pub since: DateTime<Utc>,
     /// Decisions you can make right in the Inbox, one key each.
@@ -110,7 +112,7 @@ pub enum SendBack {
     Spec,
     Merge,
     /// Acceptance: your note becomes a follow-up request.
-    Demo,
+    Walkthrough,
 }
 
 impl SendBack {
@@ -119,7 +121,7 @@ impl SendBack {
         match self {
             SendBack::Spec => "Send the spec back",
             SendBack::Merge => "Request changes",
-            SendBack::Demo => "Reply with what didn't work",
+            SendBack::Walkthrough => "Reply with what didn't work",
         }
     }
 
@@ -128,7 +130,7 @@ impl SendBack {
         match self {
             SendBack::Spec => HumanAction::RejectSpec { comment },
             SendBack::Merge => HumanAction::RequestChanges { comment },
-            SendBack::Demo => HumanAction::Reply { text: comment },
+            SendBack::Walkthrough => HumanAction::Reply { text: comment },
         }
     }
 }
@@ -179,9 +181,9 @@ pub fn quick_actions(t: &Ticket) -> (Vec<QuickAction>, Option<SendBack>) {
         Status::MergeReview => {
             (vec![qa('a', "Approve the merge", "", HumanAction::ApproveMerge, true)], Some(SendBack::Merge))
         }
-        Status::Acceptance if t.meta.demo.is_some() => (
+        Status::Acceptance if t.meta.walkthrough.is_some() => (
             vec![qa('a', "Accept the request", "Marks the request done", HumanAction::Accept, false)],
-            Some(SendBack::Demo),
+            Some(SendBack::Walkthrough),
         ),
         // Only when every question has a recommended option to take.
         Status::AwaitingUser
@@ -244,6 +246,7 @@ pub fn items<'a>(board: impl IntoIterator<Item = &'a Ticket>, cfg: &PriorityConf
                 held_secs: own + dependents.iter().map(|d| est.agent_secs(d.meta.size)).sum::<f64>(),
                 score: priority::score(t, cfg).score,
                 questions: t.meta.questions.clone(),
+                pictures: t.meta.assets.as_ref().is_some_and(|s| s.choosing().is_some()),
                 since: t.meta.updated,
                 actions,
                 send_back,
@@ -327,14 +330,14 @@ fn ask(t: &Ticket) -> (String, String, usize) {
             ("Approve the merge".into(), detail, 0)
         }
         Status::Acceptance => {
-            let detail = match t.meta.demo.as_ref() {
+            let detail = match t.meta.walkthrough.as_ref() {
                 Some(d) if d.error.is_some() => {
-                    format!("The demo couldn't run: {}", first_line(d.error.as_deref().unwrap_or("")))
+                    format!("The walkthrough couldn't run: {}", first_line(d.error.as_deref().unwrap_or("")))
                 }
-                Some(d) => format!("Demo: {} of {} scenarios passed", d.passed, d.total),
+                Some(d) => format!("Walkthrough: {} of {} scenarios passed", d.passed, d.total),
                 None => String::new(),
             };
-            ("Did this request work?".into(), waiting_reason(t, sections::DEMO).unwrap_or(detail), 0)
+            ("Did this request work?".into(), waiting_reason(t, sections::WALKTHROUGH).unwrap_or(detail), 0)
         }
         Status::NeedsHuman => match &t.meta.escalation {
             Some(e) => {

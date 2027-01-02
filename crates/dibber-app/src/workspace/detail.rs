@@ -152,7 +152,7 @@ impl Workspace {
                         let raised = e.raised_by.map_or("dibber", |r| r.as_str());
                         let mut opts = v_flex().gap_1();
                         for (i, o) in e.options.iter().enumerate() {
-                            opts = opts.children(self.render_look(s, t, &o.label, c));
+                            opts = opts.children(self.render_look(s, t, &o.label, 200., c));
                             let label = if i == 0 { format!("Recommended: {}", o.label) } else { o.label.clone() };
                             opts = opts.child(
                                 v_flex()
@@ -343,13 +343,14 @@ impl Workspace {
                         ));
                 }
                 Status::Acceptance => {
-                    let ask = match t.meta.demo.as_ref() {
-                        None => "Its tickets are done. A demo will run through its scenarios next.".to_string(),
+                    let ask = match t.meta.walkthrough.as_ref() {
+                        None => "Its tickets are done. The tester will walk through its scenarios next.".to_string(),
                         Some(d) if d.error.is_some() => {
-                            "The demo couldn't run. Demo below says why. Did the request work anyway?".to_string()
+                            "The walkthrough couldn't run. The card below says why. Did the request work anyway?"
+                                .to_string()
                         }
                         Some(d) => {
-                            format!("{} of {} demo scenarios passed. Did it work?", d.passed, d.total)
+                            format!("{} of {} scenarios passed the walkthrough. Did it work?", d.passed, d.total)
                         }
                     };
                     actions = actions
@@ -365,7 +366,7 @@ impl Workspace {
                             h_flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("reply-demo")
+                                    Button::new("reply-walkthrough")
                                         .label("Send as a follow-up request")
                                         .tooltip("Closes this request and files your reply as a new one")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -375,10 +376,15 @@ impl Workspace {
                                             }
                                         })),
                                 )
-                                .when(t.meta.demo.is_some(), |d| {
-                                    d.child(Button::new("rerun-demo").ghost().label("Run the demo again").on_click(
-                                        cx.listener(|this, _, window, cx| this.act(HumanAction::RerunDemo, window, cx)),
-                                    ))
+                                .when(t.meta.walkthrough.is_some(), |d| {
+                                    d.child(
+                                        Button::new("rerun-walkthrough")
+                                            .ghost()
+                                            .label("Walk through it again")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.act(HumanAction::RerunWalkthrough, window, cx)
+                                            })),
+                                    )
                                 }),
                         );
                 }
@@ -426,6 +432,12 @@ impl Workspace {
             let text = match sec.body.find("```json") {
                 Some(i) => sec.body[..i].trim_end(),
                 None => sec.body.as_str(),
+            };
+            let text = match sec.heading.as_str() {
+                sections::CONVERSATION if status == Status::AwaitingUser => {
+                    Question::without_open(text, &t.meta.questions)
+                }
+                _ => text,
             };
             if text.trim().is_empty() {
                 continue;
@@ -976,11 +988,11 @@ impl Workspace {
     }
 
     /// The pictures of a look you can pick, above its button on the card.
-    fn render_look(&self, s: &Session, t: &Ticket, name: &str, c: Colors) -> Option<AnyElement> {
+    pub(super) fn render_look(&self, s: &Session, t: &Ticket, name: &str, side: f32, c: Colors) -> Option<AnyElement> {
         let samples = t.meta.assets.as_ref()?.choosing()?;
         let i = samples.options.iter().position(|o| o.name == name)?;
         let made = samples.options[i].made.iter().flatten().enumerate();
-        let pictures = made.map(|(n, file)| asset_picture(s, t, format!("look-{i}-{n}"), Some(file), 200., c));
+        let pictures = made.map(|(n, file)| asset_picture(s, t, format!("look-{i}-{n}"), Some(file), side, c));
         Some(h_flex().gap(px(space::M)).pt(px(space::M)).flex_wrap().children(pictures).into_any_element())
     }
 
@@ -997,7 +1009,7 @@ impl Workspace {
                 h_flex()
                     .gap(px(space::M))
                     .items_start()
-                    .child(picture(format!("image-{i}-{}", l.number), l.image.as_ref()))
+                    .children(l.image.as_ref().map(|n| picture(format!("image-{i}-{}", l.number), Some(n))))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1267,7 +1279,7 @@ pub(super) enum DetailTab {
     /// What waits on you, then the spec and the conversation.
     #[default]
     Overview,
-    /// Is it ready to merge: proof, follow-ups, the review log, the demo.
+    /// Is it ready to merge: proof, follow-ups, the review log, the walkthrough.
     Checks,
     /// What happened: the work log, escalations and the timeline.
     Activity,
@@ -1285,7 +1297,7 @@ impl DetailTab {
     /// Which tab a ticket section belongs on.
     fn of_section(heading: &str) -> Self {
         match heading {
-            sections::REVIEW_LOG | sections::DEMO | sections::FOLLOW_UPS => DetailTab::Checks,
+            sections::REVIEW_LOG | sections::WALKTHROUGH | sections::FOLLOW_UPS => DetailTab::Checks,
             sections::WORK_LOG | sections::ESCALATIONS | sections::SUMMARY => DetailTab::Activity,
             _ => DetailTab::Overview,
         }

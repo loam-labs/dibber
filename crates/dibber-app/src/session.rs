@@ -202,10 +202,15 @@ impl Session {
         inbox::items(self.tickets.values(), &self.priority, &self.estimates)
     }
 
+    /// The git setup, when something about it has to be fixed now.
+    pub fn setup_to_fix(&self) -> Option<&GitSetup> {
+        self.setup.as_ref().filter(|s| s.needs_fixing(self.tickets.values()))
+    }
+
     /// The project's light on the Home view; `snoozed` of what waits on you
     /// is put off until office hours.
     pub fn health(&self, snoozed: usize) -> health::Health {
-        let unbacked = self.setup.as_ref().is_some_and(|s| !s.issues.is_empty());
+        let unbacked = self.setup_to_fix().is_some();
         let (no_model, model_down) = match &self.model_down {
             Some(d) if d.kind == dibber_core::llm::ModelErrorKind::NotConfigured => (true, false),
             Some(_) => (false, true),

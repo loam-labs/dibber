@@ -9,7 +9,7 @@
 //! - `never`: approve whatever the agents approved
 //!
 //! The `acceptance` gate (is a finished request accepted for you?) is the
-//! exception to "never": a demo where a scenario failed, or that couldn't run,
+//! exception to "never": a walkthrough where a scenario failed, or that couldn't run,
 //! always waits, because there is nothing to accept.
 //!
 //! Risk comes from cheap deterministic signals, never from a model's opinion:
@@ -30,7 +30,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 
 use crate::tdd::Verdict;
-use crate::ticket::{DemoSummary, PriorityClass, Size, Ticket, sections};
+use crate::ticket::{PriorityClass, Size, Ticket, WalkthroughSummary, sections};
 use crate::workflow::TicketDraft;
 
 /// How a gate is handled: wait for you, or approve itself when it is safe.
@@ -67,7 +67,7 @@ pub struct Autonomy {
     pub spec_review: Gate,
     /// Approving a reviewer-approved change for merging.
     pub merge_review: Gate,
-    /// Accepting a request whose demo passed every scenario. Anything less
+    /// Accepting a request whose walkthrough passed every scenario. Anything less
     /// than all passing always waits for you, whatever the gate says.
     pub acceptance: Gate,
     /// The biggest ticket that can pass a `risky` gate without you.
@@ -156,7 +156,7 @@ pub fn grouped(risks: &[Risk]) -> Vec<String> {
 /// idea from code review practice): skim it, look at a few files, or read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
-    /// Nothing flagged: read the summary, try the demo.
+    /// Nothing flagged: read the summary, skim the change.
     Auto,
     /// Something flagged: look at the files it names.
     Targeted,
@@ -260,10 +260,10 @@ impl Autonomy {
     }
 }
 
-/// Why a finished demo should wait for you (empty = every scenario passed).
-pub fn acceptance_risks(d: &DemoSummary) -> Vec<String> {
+/// Why a finished walkthrough should wait for you (empty = every scenario passed).
+pub fn acceptance_risks(d: &WalkthroughSummary) -> Vec<String> {
     if let Some(e) = &d.error {
-        return vec![format!("the demo couldn't run ({e})")];
+        return vec![format!("the walkthrough couldn't run ({e})")];
     }
     if d.total == 0 {
         return vec!["the request has no scenarios to show".into()];

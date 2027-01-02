@@ -211,15 +211,8 @@ fn preflight(command: &str, ctx: &ToolCtx) -> Option<String> {
                 .into(),
         );
     }
-    if ctx.toolchain.is_none()
-        && let Some(part) = super::machine::machine_change(command)
-    {
-        return Some(format!(
-            "error: not run: `{part}` changes the whole computer, and other work there depends on it. Use what \
-             is installed if it fits, or a version that belongs to this project, such as a dev dependency. If \
-             only this will do, don't look for a way around it: escalate if you can, or say in your summary \
-             which command the product manager has to run and why."
-        ));
+    if let Some(refusal) = changes_the_machine(command, ctx) {
+        return Some(refusal);
     }
     syntax_error(command, ctx).map(|e| {
         format!(
@@ -227,6 +220,18 @@ fn preflight(command: &str, ctx: &ToolCtx) -> Option<String> {
              a multi-line script, write it to a file with write_file and run that."
         )
     })
+}
+
+/// The refusal for a command that would change more than the project, unless
+/// it runs in a container. For every tool that runs what a model wrote.
+pub(super) fn changes_the_machine(command: &str, ctx: &ToolCtx) -> Option<String> {
+    let part = if ctx.toolchain.is_none() { super::machine::machine_change(command)? } else { return None };
+    Some(format!(
+        "error: not run: `{part}` changes the whole computer, and other work there depends on it. Use what \
+         is installed if it fits, or a version that belongs to this project, such as a dev dependency. If \
+         only this will do, don't look for a way around it: escalate if you can, or say in your summary \
+         which command the product manager has to run and why."
+    ))
 }
 
 /// For POSIX shells: `sh -n` reads the command without running it. Catches

@@ -383,6 +383,9 @@ fn images_asked_for_late_follow_the_ticket_and_flaws_go_back() {
     assert_eq!(set(&w.board["T-004"]).style, "Flat", "the look it was made in");
     let crow = &set(&w.board["T-004"]).items[0];
     assert_eq!((crow.best.as_deref(), crow.round), (Some("0-sent"), 2), "counts toward the same limit");
+    let folder = w.repo.join(DIBBER_DIR).join("assets/T-004");
+    let shown = |l: &crate::assets::ledger::Look| folder.join(format!("{}.png", l.image.as_ref().unwrap())).exists();
+    assert!(crow.looks.len() == 3 && crow.looks.iter().all(shown), "with the pictures: {:?}", crow.looks);
     assert_eq!(made(&p, "edit: Make it lighter"), 2);
     let seen = format!("{:?}", model.seen.lock().unwrap().last().unwrap());
     assert!(seen.contains("Lost on the dark sky"), "{seen:.900}");
@@ -472,4 +475,28 @@ fn the_reviewer_gets_a_first_look_at_the_screenshots() {
     assert!(review.contains("First look at the screenshots") && review.contains("Last watered 7 days late"));
     drop(seen);
     w.handle.send(Command::Shutdown);
+}
+
+#[test]
+fn new_images_pass_the_checks_before_they_merge() {
+    for (name, check, end) in
+        [("art-green", "test -f crow.png", Status::Done), ("art-red", "test ! -f crow.png", Status::NeedsHuman)]
+    {
+        let (mut w, _) = world(name, vec![verdict(1, "accept", "")], Painter::good(), |r| {
+            let file = r.join(".dibber/project.toml");
+            let mut toml: toml_edit::DocumentMut = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+            toml["checks"] = toml_edit::value(toml_edit::Array::from_iter([check]));
+            std::fs::write(&file, toml.to_string()).unwrap();
+            asset_ticket(r, &["crow.png"], Status::Todo);
+        });
+        w.wait("T-001", Status::MergeReview);
+        w.human("T-001", HumanAction::ApproveMerge);
+        let t = w.wait("T-001", end);
+        assert_eq!(w.repo.join("crow.png").exists(), end == Status::Done, "{name}");
+        if end == Status::NeedsHuman {
+            let card = t.meta.escalation.unwrap().summary;
+            assert!(card.contains("checks fail on the branch with these images") && card.contains(check), "{card}");
+        }
+        w.handle.send(Command::Shutdown);
+    }
 }

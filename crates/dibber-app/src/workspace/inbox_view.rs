@@ -18,15 +18,16 @@ impl Workspace {
     /// metrics and tickets on disk, so closed projects count too).
     pub(super) fn digests(&mut self) -> Vec<(usize, Digest)> {
         let mut out = vec![];
+        let since = self.last_seen.unwrap_or_else(|| chrono::Utc::now() - chrono::Duration::days(1));
         for i in 0..self.projects.len() {
             if !self.digests.get(&i).is_some_and(|(at, _)| at.elapsed() < DISK_PEEK) {
                 let repo = self.projects[i].path.clone();
                 let transitions = metrics::load(&repo).unwrap_or_default();
                 let records = dibber_core::forecast::load_records(&repo);
                 let d = match self.sessions.get(&i) {
-                    Some(s) => digest::since(s.tickets.values(), &transitions, &records, self.last_seen),
+                    Some(s) => digest::since(s.tickets.values(), &transitions, &records, since),
                     None if Board::tickets_dir(&repo).is_dir() => Board::load(&repo)
-                        .map(|b| digest::since(b.all(), &transitions, &records, self.last_seen))
+                        .map(|b| digest::since(b.all(), &transitions, &records, since))
                         .unwrap_or_default(),
                     None => Digest::default(),
                 };
@@ -45,7 +46,7 @@ impl Workspace {
         if let Err(e) = digest::mark_seen(now) {
             self.notice = Some(format!("Could not save ~/.dibber/last_seen: {e:#}"));
         }
-        self.last_seen = now;
+        self.last_seen = Some(now);
         self.digests.clear();
         cx.notify();
     }
@@ -61,17 +62,17 @@ impl Workspace {
         if digests.is_empty() {
             return None;
         }
-        let ago = human_duration((chrono::Utc::now() - self.last_seen).num_seconds().max(0) as f64);
+        let heading = match self.last_seen {
+            Some(at) => {
+                let ago = human_duration((chrono::Utc::now() - at).num_seconds().max(0) as f64);
+                format!("Since you last looked {ago} ago")
+            }
+            None => "In the last day".to_string(),
+        };
         let mut card = v_flex().pt(px(space::L)).gap(px(space::S)).child(
             h_flex()
                 .justify_between()
-                .child(
-                    div()
-                        .t_secondary()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.fg2)
-                        .child(format!("Since you last looked {ago} ago")),
-                )
+                .child(div().t_secondary().font_weight(FontWeight::SEMIBOLD).text_color(c.fg2).child(heading))
                 .child(
                     Button::new("mark-seen")
                         .small()
@@ -377,6 +378,7 @@ impl Workspace {
         items: &[(usize, inbox::Item)],
         digests: &[(usize, Digest)],
         home: &[HomeRow],
+        open: Option<(usize, &Session)>,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -498,7 +500,7 @@ impl Workspace {
                         .child(div().flex_none().t_tertiary().text_color(c.fg3).child(meta)),
                 );
             if is_focused {
-                card = card.child(self.render_inbox_actions(i, item, c, cx));
+                card = card.child(self.render_inbox_actions(i, item, open, c, cx));
             } else {
                 let focus_id = id.clone();
                 card = card.cursor_pointer().hover(|d| d.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| {
@@ -539,13 +541,28 @@ impl Workspace {
 
     /// The focused Inbox item's decisions: its options and approvals (with
     /// their keys), a note box, sending work back, and opening the ticket.
+    /// `open` is the project on screen, which is not in `sessions` while drawing.
     pub(super) fn render_inbox_actions(
         &self,
         i: usize,
         item: &inbox::Item,
+        open: Option<(usize, &Session)>,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The looks to choose from. Without them, in a project that isn't open,
+        // the ticket is the place to pick one.
+        let session = open.filter(|(at, _)| *at == i).map(|(_, s)| s).or_else(|| self.sessions.get(&i));
+        let ticket = session.and_then(|s| Some((s, s.tickets.get(&item.id)?)));
+        let looks = ticket.filter(|_| item.pictures).map(|(s, t)| {
+            let options = t.meta.escalation.iter().flat_map(|e| &e.options);
+            let sheets = options.filter_map(|o| Some((o.label.clone(), self.render_look(s, t, &o.label, 120., c)?)));
+            h_flex()
+                .gap(px(space::XL))
+                .flex_wrap()
+                .children(sheets.map(|(name, pictures)| v_flex().child(div().t_label().child(name)).child(pictures)))
+        });
+        let unseen = item.pictures && looks.is_none();
         let mut buttons = h_flex().gap_2().flex_wrap();
         for (n, qa) in item.actions.iter().enumerate() {
             let (id, qa2) = (item.id.clone(), qa.clone());
@@ -557,7 +574,7 @@ impl Workspace {
                     this.inbox_note.update(cx, |s, cx| s.set_value("", window, cx));
                     this.decide(i, id.clone(), action, cx);
                 }));
-            if n == 0 {
+            if n == 0 && !unseen {
                 b = b.primary();
             }
             if !qa.hint.is_empty() {
@@ -593,12 +610,14 @@ impl Workspace {
         );
         let id = item.id.clone();
         buttons = buttons.child(
-            Button::new(SharedString::from(format!("open-{i}-{}", item.id))).small().ghost().label("o  Open").on_click(
-                cx.listener(move |this, _, _, cx| {
+            Button::new(SharedString::from(format!("open-{i}-{}", item.id)))
+                .small()
+                .map(|b| if unseen { b.primary() } else { b.ghost() })
+                .label(if unseen { "o  Open to see the looks" } else { "o  Open" })
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_item(i, id.clone());
                     cx.notify();
-                }),
-            ),
+                })),
         );
         let takes_note = item.actions.iter().any(|a| a.takes_note) || item.send_back.is_some();
         // Every question with its recommended answer: taking them all is one key.
@@ -610,6 +629,7 @@ impl Workspace {
         v_flex()
             .gap_2()
             .children(questions)
+            .children(looks)
             .when(item.actions.is_empty(), |d| {
                 d.child(div().t_tertiary().text_color(c.fg2).child("Press o to answer this one from its ticket."))
             })

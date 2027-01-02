@@ -190,6 +190,15 @@ impl Question {
         out
     }
 
+    /// A Conversation without the questions at its end that still wait for an
+    /// answer: the ticket asks them in a form, and once is enough.
+    pub fn without_open<'a>(conversation: &'a str, open: &[Question]) -> &'a str {
+        if open.is_empty() {
+            return conversation;
+        }
+        conversation.trim_end().strip_suffix(Self::ask_markdown(open).trim_end()).map_or(conversation, str::trim_end)
+    }
+
     /// The `**You:**` block: each question with its answer. A question left
     /// blank means "your call", which the refiner reads as "use your default".
     pub fn answers_markdown(questions: &[Question], answers: &[Answer], note: &str) -> String {
@@ -222,6 +231,18 @@ mod tests {
 
     /// The coffee store's interview showed "(recommended — standard for a
     /// store) (recommended)": the model's own marker, then Dibber's.
+    #[test]
+    fn open_questions_are_left_out_of_the_conversation_until_answered() {
+        let mut q = Question::new("Which colour?");
+        q.options = vec!["Red".into(), "Blue".into()];
+        let open = [q];
+        let talk = format!("**You:** a button\n\n{}", Question::ask_markdown(&open).trim());
+        assert_eq!(Question::without_open(&talk, &open), "**You:** a button");
+        let answered = format!("{talk}\n\n**You:** red");
+        assert_eq!(Question::without_open(&answered, &open), answered, "only what is at the end");
+        assert_eq!(Question::without_open(&talk, &[]), talk, "none are open");
+    }
+
     #[test]
     fn a_model_written_recommended_marker_is_not_shown_twice() {
         let q: Question = serde_json::from_str(

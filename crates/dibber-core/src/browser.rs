@@ -107,7 +107,8 @@ pub struct PageReport {
     /// Page width when it is wider than the viewport (sideways scrolling).
     pub overflow_width: Option<u32>,
     /// Elements that don't fit: clipped content, off screen, or sticking out
-    /// of their container. Catches a broken layout the page width hides.
+    /// of their container. Catches a broken layout the page width hides. Also
+    /// text the window's edge cuts, and text too faint to read.
     pub layout: Vec<String>,
     pub status: Option<u64>,
     pub title: String,
@@ -543,10 +544,73 @@ const REPORT: &str = r#"
       const p = el.parentElement;
       if (p && p !== document.body && !scrolls(p)) {
         const pr = p.getBoundingClientRect();
-        if (pr.width > 0 && r.right > pr.right + 4) why = name(el) + ' sticks out of ' + name(p) + ' by ' + Math.round(r.right - pr.right) + 'px';
+        // A 1px box is text for screen readers only.
+        if (pr.width > 2 && r.right > pr.right + 4) why = name(el) + ' sticks out of ' + name(p) + ' by ' + Math.round(r.right - pr.right) + 'px';
       }
     }
     if (why) { layout.push(why); flagged.push(el); }
+  }
+  // Text the window's edge cuts and no scrolling brings back: in something
+  // fixed to the window, or on a page that doesn't scroll.
+  const vh = window.innerHeight;
+  const written = [...document.querySelectorAll('body *')].slice(0, 3000).filter(el =>
+    visible(el) && [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim()));
+  const still = [de, document.body].some(el => el && /hidden|clip/.test(getComputedStyle(el).overflowY));
+  const scrollsDown = el => /auto|scroll/.test(getComputedStyle(el).overflowY);
+  const stuck = el => { for (let a = el; a && a !== document.body; a = a.parentElement) {
+    if (a !== el && scrollsDown(a)) return false;
+    if (getComputedStyle(a).position === 'fixed') return true; } return still; };
+  let cut = 0;
+  for (const el of written) {
+    if (cut >= 3) break;
+    if (flagged.some(a => a.contains(el))) continue;
+    const r = el.getBoundingClientRect();
+    const edge = r.top < vh - 2 && r.bottom > vh + 2 ? 'bottom' : r.top < -2 && r.bottom > 2 ? 'top'
+      : r.left < vw - 2 && r.right > vw + 2 ? 'right' : r.left < -2 && r.right > 2 ? 'left' : null;
+    if (edge && stuck(el)) { layout.push('"' + label(el) + '" is cut off by the ' + edge + ' edge of the window'); cut++; }
+  }
+  // Text too faint to read (WCAG 2 AA), where the colours can be worked out:
+  // not over a picture or a gradient.
+  const paint = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgba = colour => { paint.clearRect(0, 0, 1, 1); paint.fillStyle = colour; paint.fillRect(0, 0, 1, 1);
+    const d = paint.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const over = (top, under) => top.slice(0, 3).map((v, i) => v * top[3] + under[i] * (1 - top[3]));
+  const light = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const behind = el => {
+    const r = el.getBoundingClientRect(), stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const at = stack.indexOf(el);
+    if (at < 0 || stack.slice(0, at).some(a => !el.contains(a))) return null; // off screen or covered
+    const layers = [];
+    for (const a of stack.slice(at)) {
+      const s = getComputedStyle(a);
+      if (/^(img|video|canvas|svg|iframe|picture)$/i.test(a.tagName) || s.backgroundImage !== 'none') return null;
+      if (['::before', '::after'].some(p => { const q = getComputedStyle(a, p);
+        return q.content !== 'none' && (q.backgroundImage !== 'none' || rgba(q.backgroundColor)[3] > 0); })) return null;
+      const c = rgba(s.backgroundColor);
+      if (c[3] > 0) layers.push(c);
+      if (c[3] >= 1) break;
+    }
+    return layers.reverse().reduce((under, top) => over(top, under), [255, 255, 255]);
+  };
+  const faint = new Set();
+  for (const el of written) {
+    if (faint.size >= 3) break;
+    const s = getComputedStyle(el);
+    if (el.closest(':disabled,[aria-disabled=true],[inert]') || s.textShadow !== 'none' || /text/.test(s.webkitBackgroundClip)) continue;
+    let clear = false;
+    for (let a = el; a; a = a.parentElement) if (getComputedStyle(a).opacity < 1) clear = true;
+    if (clear) continue; // fading in or out
+    const under = behind(el);
+    if (!under) continue;
+    const a = light(over(rgba(s.webkitTextFillColor || s.color), under)), b = light(under);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const px = parseFloat(s.fontSize), needs = px >= 24 || (px >= 18.66 && s.fontWeight >= 700) ? 3 : 4.5;
+    const key = s.color + under;
+    if (ratio < needs && !faint.has(key)) {
+      faint.add(key);
+      layout.push('"' + label(el) + '" is hard to read: its contrast is ' + (Math.floor(ratio * 10) / 10).toFixed(1) + ' to 1, and text this size needs ' + needs + ' to 1');
+    }
   }
   return JSON.stringify({
     url: location.href, title: document.title, status: nav ? (nav.responseStatus || null) : null,
@@ -558,6 +622,11 @@ const REPORT: &str = r#"
 "#;
 
 impl Session {
+    /// Does it show the project's app, and not only its files?
+    pub fn has_app(&self) -> bool {
+        self.preview.is_some()
+    }
+
     /// Launch a browser looking at `preview` (if any) with project files under `root`.
     pub fn launch(cfg: &PreviewConfig, preview: Option<Preview>, root: &Path) -> Result<Self> {
         let path = find_browser(&cfg.browser)?;
@@ -1086,6 +1155,29 @@ mod tests {
         assert!(r.layout.iter().any(|l| l.starts_with("div.tray cuts off")), "{:?}", r.layout);
         assert_eq!(r.layout.len(), 2, "children of a flagged element aren't repeated: {:?}", r.layout);
         assert!(r.to_text().contains("layout problems"));
+
+        // Faint text is reported once per colour, unless it can't be judged or
+        // isn't meant to be read. So is text a bar at the bottom can't fit.
+        std::fs::write(
+            dir.join("faint.html"),
+            r#"<!doctype html><title>Faint</title><body style="margin:0;background:#fff;color:#111">
+               <p>Fine to read</p><p style="color:#bbb">Pale note</p><p style="color:#bbb">Another pale note</p>
+               <h1 style="color:#888">Large grey</h1><p style="color:#888">Small grey</p>
+               <div style="background:#123"><p style="color:rgba(255,255,255,.2)">Ghost</p><p style="color:#fff">Clear</p></div>
+               <button disabled style="color:#ccc">Off</button>
+               <h2 style="position:absolute;width:1px;height:1px;overflow:hidden"><span>For screen readers</span></h2>
+               <p style="background:linear-gradient(#000,#333);color:#bbb">On a gradient</p>
+               <div style="position:fixed;bottom:0;height:20px;left:0"><p style="margin:0;height:60px">Total due</p></div>
+               <div style="position:fixed;left:-300px;top:0;width:300px">A drawer that is closed</div>"#,
+        )
+        .unwrap();
+        let r = s.check(Some("faint.html"), &[], Capture::None).unwrap();
+        let has = |text: &str| r.layout.iter().filter(|l| l.contains(text)).count();
+        assert_eq!(has("\"Pale note\" is hard to read: its contrast is 1.9 to 1"), 1, "{:?}", r.layout);
+        assert_eq!(has("\"Small grey\" is hard to read: its contrast is 3.5 to 1"), 1, "{:?}", r.layout);
+        assert_eq!(has("\"Ghost\" is hard to read"), 1, "{:?}", r.layout);
+        assert_eq!(has("\"Total due\" is cut off by the bottom edge"), 1, "{:?}", r.layout);
+        assert_eq!(r.layout.len(), 4, "{:?}", r.layout);
 
         // A wide element on a phone: reported as overflow; full page is taller than the viewport.
         std::fs::write(

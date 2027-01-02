@@ -24,6 +24,7 @@ use anyhow::Result;
 use crate::config::{DIBBER_DIR, MergeMode, ProjectConfig};
 use crate::git::{self, git, git_raw};
 use crate::github::CodeHost;
+use crate::ticket::{Kind, Status, Ticket};
 
 /// Title of the chore that moves a project onto the open standards.
 pub const ADOPT_TITLE: &str = "Adopt AGENTS.md and Agent Skills";
@@ -303,6 +304,16 @@ pub fn initial_commit(repo: &Path) -> Result<()> {
     Ok(())
 }
 
+impl GitSetup {
+    /// Is there something to fix now? What stops the work, always. A missing
+    /// backup only once there is finished work to lose: on a new project it is
+    /// one more thing to read before the first request.
+    pub fn needs_fixing<'a>(&self, tickets: impl IntoIterator<Item = &'a Ticket>) -> bool {
+        let merged = |t: &Ticket| t.meta.kind != Kind::Request && t.meta.status == Status::Done;
+        !self.issues.is_empty() && (!self.code_ready || tickets.into_iter().any(merged))
+    }
+}
+
 /// Look at the repo, the remote and the code host; decide where merges go.
 pub fn detect(repo: &Path, project: &ProjectConfig, host: &dyn CodeHost) -> GitSetup {
     let base = &project.base_branch;
@@ -377,7 +388,7 @@ pub fn detect(repo: &Path, project: &ProjectConfig, host: &dyn CodeHost) -> GitS
             local(issues, summary)
         }
     };
-    let only_here = format!("Merges into local {base}. Not backed up anywhere else");
+    let only_here = format!("Merges into local {base}");
 
     let Ok(url) = git(repo, &["remote", "get-url", remote]) else {
         if project.merge == MergeMode::Local {
@@ -501,6 +512,24 @@ mod tests {
     fn with_identity(repo: &Path) {
         git(repo, &["config", "user.email", "dibber@example.invalid"]).unwrap();
         git(repo, &["config", "user.name", "Dibber Test"]).unwrap();
+    }
+
+    #[test]
+    fn a_missing_backup_is_only_worth_saying_once_there_is_work_to_lose() {
+        let no_remote = GitSetup {
+            code_ready: true,
+            merge: MergeMode::Local,
+            summary: String::new(),
+            issues: vec![issue("there's no remote", &["add one"])],
+        };
+        let ticket = |kind, status| Ticket::new("T-001", "t", kind, status);
+        assert!(!no_remote.needs_fixing([]));
+        assert!(!no_remote.needs_fixing(&[ticket(Kind::Task, Status::Review), ticket(Kind::Request, Status::Done)]));
+        assert!(no_remote.needs_fixing(&[ticket(Kind::Task, Status::Done)]));
+        let no_git = GitSetup { code_ready: false, ..no_remote.clone() };
+        assert!(no_git.needs_fixing([]), "nothing can be built until this is fixed");
+        let fine = GitSetup { issues: vec![], ..no_remote };
+        assert!(!fine.needs_fixing(&[ticket(Kind::Task, Status::Done)]));
     }
 
     #[test]

@@ -68,8 +68,9 @@ pub(super) enum ImageStep {
     Look(Look),
     /// The reviewer: after it approves, a look at the images where they're used.
     InPlace { desk: Desk, prompt: String },
-    /// The demo: after its scenarios, a look at the screenshots it took.
-    Screens { prompt: String, request: String },
+    /// The tester: after its scenarios, a look at the screenshots it took, and a
+    /// second question about what that look complains of.
+    Screens { prompt: String, doubts: String, request: String, pictures: String },
 }
 
 /// What the refiner's run needs to plan images after its spec.
@@ -452,7 +453,7 @@ impl Orchestrator {
     /// is merged. `tasks` are the request's new tickets, in the plan's order.
     pub(super) fn fan_out_images(&mut self, parent: &Ticket, tasks: &[String]) -> Result<()> {
         let Some(plan) = parent.meta.assets.clone() else { return Ok(()) };
-        // Tickets that come later, from a demo, find them made.
+        // Tickets that come later, from a walkthrough, find them made.
         if self.board.all().any(|t| t.meta.kind == Kind::Asset && t.meta.parent.as_deref() == Some(parent.id())) {
             return Ok(());
         }
@@ -643,6 +644,15 @@ impl Orchestrator {
                         .with_context(|| format!("copying {}", source.display()))?;
                 }
                 asset.best = Some(name);
+                // And so does what each look was about, or the ticket shows empty frames.
+                for l in &mut asset.looks {
+                    let name = format!("{}-was-{}", set.items.len(), l.number);
+                    let brought = l.image.take().is_some_and(|image| {
+                        let source = self.asset_folder(&maker).join(format!("{image}.png"));
+                        std::fs::copy(source, folder.join(format!("{name}.png"))).is_ok()
+                    });
+                    l.image = brought.then_some(name);
+                }
             }
             let inside: Vec<String> = set.items.iter().map(|a| a.path.clone()).collect();
             if asset.series.is_some() || asset.based_on.as_ref().is_some_and(|b| b.file.is_none()) {

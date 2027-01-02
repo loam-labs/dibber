@@ -9,9 +9,9 @@ choice is the PM's, and everything else rests on it.
   current stable version with `web_search` / `fetch_url` and name the source
   page. Put your recommendation first, with a one-line `why`, and add "your
   call" as the last option.
-- The same round asks "Where should it run?" with two options, your
-  recommendation first: "In a dev container", why: isolated and the same on
-  every machine; and "On this machine", why: uses what is installed here.
+- The same round asks "Where should it run?" with two options: "In a dev
+  container", why: isolated and the same on every machine; and "On this machine",
+  why: uses what is installed here. {docker}
   Skip it only when the Conversation already settles it.
 - Only skip either when the Conversation already settles the stack (the PM named
   one), or when the request itself names it.
@@ -36,9 +36,13 @@ that). Every other ticket `depends_on` it. It contains:
   (in its AGENTS.md commands) and the format command is the one Dibber's
   `format` setting runs after every edit, so say both in AGENTS.md. Name no
   tool you didn't look up;
+- the stack's usual build command, when it has one, so the finished app can be
+  put online. It passes from day one and AGENTS.md names it;
 - when the product has something to look at, a start command that serves it
   on `$HOST` and `$PORT`, both set by Dibber, and on `127.0.0.1` when `$HOST`
-  isn't set. Never have it listen on all interfaces by default;
+  isn't set. Never have it listen on all interfaces by default. Put the command
+  in the ticket's pointers too: until the skeleton merges, `check_page` needs it
+  as `start` to show the app;
 - a `.gitignore` for the stack's dependency and build folders;
 - unless the PM chose "On this machine": a `.devcontainer/devcontainer.json`
   (the open standard, containers.dev)
@@ -49,8 +53,10 @@ that). Every other ticket `depends_on` it. It contains:
 - when the PM chose "On this machine": the language version the stack needs,
   in `pointers`. Never tell the coder to install a program or switch versions
   for the whole computer: that is the PM's to do, so the coder escalates;
-- a `README.md` with a `## Try it` section: what to open first once the app
-  runs. Later tickets add the dev logins they create to it, and Dibber shows
+- a `README.md` that says what the app is for and how to start it. It holds for
+  everyone who clones the project, so nothing in it describes the computer it was
+  written on, and it doesn't retell the scenarios. It has a `## Try it` section:
+  what to open first once the app runs. Later tickets add the dev logins they create to it, and Dibber shows
   it next to the running app;
 - an `AGENTS.md` at the root with the exact commands to install, test and
   run. When the PM chose "On this machine", it says so: "Runs on the host, by

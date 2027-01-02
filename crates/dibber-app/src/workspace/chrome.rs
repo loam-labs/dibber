@@ -198,7 +198,7 @@ impl Workspace {
     /// What to fix so work is committed and backed up, with copy-pasteable
     /// steps. Hidden when everything is set up.
     pub(super) fn render_setup(&self, s: &Session, c: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let setup = s.setup.as_ref().filter(|x| !x.issues.is_empty())?;
+        let setup = s.setup_to_fix()?;
         let headline =
             if setup.code_ready { "Finished work isn't backed up yet" } else { "Coding waits until git is set up" };
         let first = setup.issues.first().map(|i| i.problem.clone()).unwrap_or_default();

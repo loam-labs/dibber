@@ -105,7 +105,7 @@ fn msg_to_json(m: &Msg) -> Value {
                     .map(|c| {
                         json!({
                             "id": c.id, "type": "function",
-                            "function": { "name": c.name, "arguments": c.arguments }
+                            "function": { "name": c.name, "arguments": readable_arguments(&c.arguments) }
                         })
                     })
                     .collect();
@@ -115,6 +115,16 @@ fn msg_to_json(m: &Msg) -> Value {
         Msg::Tool { call_id, content } => {
             json!({ "role": "tool", "tool_call_id": call_id, "content": content })
         }
+    }
+}
+
+/// Some servers parse the arguments of earlier calls and refuse the whole
+/// conversation when one was cut off, so it could never go on. The tool's own
+/// answer already tells the model that its call couldn't be read.
+fn readable_arguments(arguments: &str) -> &str {
+    match serde_json::from_str::<Value>(arguments) {
+        Ok(Value::Object(_)) => arguments,
+        _ => "{}",
     }
 }
 
@@ -649,6 +659,15 @@ data: [DONE]
         assert_eq!(models_list_vision(&list, "a/text"), Some(false));
         assert_eq!(models_list_vision(&list, "plain"), None);
         assert_eq!(models_list_vision(&list, "missing"), None);
+    }
+
+    #[test]
+    fn a_call_cut_off_halfway_is_not_sent_back() {
+        for (wrote, sent) in [(r#"{"path":"a.rs"}"#, r#"{"path":"a.rs"}"#), (r#"{"path":"a"#, "{}"), ("", "{}")] {
+            let call = ToolCall { id: "c1".into(), name: "read_file".into(), arguments: wrote.into() };
+            let msg = msg_to_json(&Msg::Assistant { text: String::new(), tool_calls: vec![call] });
+            assert_eq!(msg["tool_calls"][0]["function"]["arguments"], sent);
+        }
     }
 
     #[test]

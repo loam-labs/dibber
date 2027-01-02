@@ -13,7 +13,7 @@ fn role_hue(role: &str) -> f32 {
         "refiner" => 0.75,  // violet
         "coder" => 0.58,    // blue
         "reviewer" => 0.08, // orange
-        "demo" => 0.45,     // teal
+        "tester" => 0.45,   // teal
         "assistant" => 0.9, // pink
         _ => 0.33,          // green: ceremonies and the rest
     }

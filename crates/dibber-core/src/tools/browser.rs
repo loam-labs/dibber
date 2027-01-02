@@ -33,6 +33,7 @@ impl Tool for CheckPage {
     fn parameters(&self) -> Value {
         json!({"type":"object","properties":{
             "target":{"type":"string","description":"A path on the app ('/', '/settings'), a project file ('docs/index.html') or a full URL. Without an app server, Dibber serves the project's files over http itself (ES modules and fetch work), and '/' is its index.html. Loads it fresh. Omit to stay on the current page as it is now (or open '/' if nothing is open yet)."},
+            "start":{"type":"string","description":"Only for a project whose app server isn't set up in Dibber yet, such as a brand-new one: the command that starts the app from your working folder. It has to serve on $HOST and $PORT, which are set for it. Give it once; the app keeps running for later calls."},
             "steps":steps_schema("Done in order after opening."),
             "js":{"type":"string","description":"JavaScript to run in the page after the steps; the reply says what it returns. Short for a last step with action js."},
             "viewport":{"type":"string","enum":["desktop","tablet","mobile"],"description":"Screen size to look at (desktop 1280x800, tablet 820x1180, mobile 390x844). Stays set for later calls. Default: desktop."},
@@ -64,10 +65,25 @@ impl Tool for CheckPage {
             None => None,
         };
 
+        // A new project's app server is set up only after its skeleton merged,
+        // and until then the coder would never see its own page.
+        let mut app = ctx.preview.clone();
+        let start = args.get("start").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let own_start = !start.is_empty() && !app.configured();
+        if own_start {
+            if let Some(refusal) = super::shell::changes_the_machine(start, ctx) {
+                return Ok(ToolResult::Output(refusal));
+            }
+            app.start = start.to_string();
+        }
+
         let mut guard = lock_browser(ctx)?;
+        if own_start && guard.as_ref().is_some_and(|s| !s.has_app()) {
+            *guard = None; // it was showing plain files
+        }
         if guard.is_none() {
             let preview = Preview::start(
-                &ctx.preview,
+                &app,
                 &ctx.root,
                 &ctx.shell,
                 &ctx.base_env,
@@ -75,7 +91,7 @@ impl Tool for CheckPage {
                 ctx.toolchain.as_ref(),
                 &ctx.cancel,
             )?;
-            *guard = Some(Session::launch(&ctx.preview, preview, &ctx.root)?);
+            *guard = Some(Session::launch(&app, preview, &ctx.root)?);
         }
         let session = guard.as_ref().unwrap();
         if let Some(&(_, w, h, mobile)) = viewport {
@@ -123,7 +139,7 @@ pub fn steps_schema(description: &str) -> Value {
 }
 
 /// The steps, then the script a model gives next to them instead of as a step.
-/// It was ignored without a word once, and a demo spent 20 turns on scripts
+/// It was ignored without a word once, and a walkthrough spent 20 turns on scripts
 /// that never ran.
 fn all_steps(args: &Value) -> Result<Vec<Step>> {
     let mut steps = parse_steps(args.get("steps"))?;
@@ -211,6 +227,38 @@ mod tests {
         assert!(matches!(&steps[..], [Step::WaitMs { .. }, Step::Js { script }] if script == "1 + 1"), "{steps:?}");
         assert_eq!(all_steps(&json!({"script":"document.title"})).unwrap().len(), 1);
         assert!(all_steps(&json!({"target":"/"})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_start_command_may_not_change_the_computer() {
+        let ctx = ToolCtx::new(std::env::temp_dir(), vec![]);
+        let args = json!({"target": "/", "start": "npm install -g vite && vite"});
+        let Ok(ToolResult::Output(refused)) = CheckPage.run(args, &ctx) else { panic!() };
+        assert!(refused.starts_with("error: not run"), "{refused}");
+    }
+
+    /// Needs Python and a browser: `cargo test -p dibber-core -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_new_projects_app_starts_with_the_command_you_give() {
+        let dir = std::env::temp_dir().join(format!("dibber-own-start-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("index.html"), "plain files").unwrap();
+        std::fs::write(dir.join("app/index.html"), "the real app").unwrap();
+        let ctx =
+            ToolCtx { shell: crate::config::ProjectConfig::default().shell_prefix(), ..ToolCtx::new(&dir, vec![]) };
+        let look = |args: Value| match CheckPage.run(args, &ctx).unwrap() {
+            ToolResult::Output(text) => text,
+            _ => panic!("no screenshot was asked for"),
+        };
+        assert!(look(json!({"target": "/"})).contains("plain files"));
+        let serve = "python -m http.server $PORT --bind $HOST --directory app";
+        for args in [json!({"target": "/", "start": serve}), json!({"target": "/"})] {
+            let seen = look(args);
+            assert!(seen.contains("the real app"), "{seen}");
+        }
+        *ctx.browser.lock().unwrap() = None; // stops the server, so the folder can go
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
