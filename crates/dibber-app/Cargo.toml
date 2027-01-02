@@ -38,7 +38,7 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The tray icon: closing the window keeps Dibber running in the background.
-tray-icon = { version = "0.28", default-features = false }
+tray-icon = { version = "0.29", default-features = false }
 raw-window-handle = "0.6"
 # The `dibber://` URL scheme under HKCU\Software\Classes.
 winreg = "0.56"
