@@ -105,7 +105,11 @@ impl Orchestrator {
         self.unblock_merge(&id);
         let res = match step {
             Ok(MergeStep::Merged(note)) => workflow::apply_merge_result(&mut t, Ok(note), &self.rules),
-            Ok(MergeStep::Conflict(text) | MergeStep::CiFailed(text)) => {
+            Ok(step @ (MergeStep::Conflict(_) | MergeStep::CiFailed(_))) => {
+                if matches!(step, MergeStep::CiFailed(_)) {
+                    t.meta.approval = None; // the fix may be anything, so you look again
+                }
+                let (MergeStep::Conflict(text) | MergeStep::CiFailed(text)) = step else { unreachable!() };
                 workflow::apply_merge_result(&mut t, Err(text), &self.rules)
             }
             Ok(MergeStep::Waiting | MergeStep::Closed(_) | MergeStep::Blocked(_)) => Ok(()),

@@ -19,7 +19,7 @@ use crate::escalation::{Answer, Choice, Escalation, Question};
 use crate::research::Fact;
 use crate::shots::{Shot, ShotRequest};
 use crate::tdd::Proof;
-use crate::ticket::{Kind, Lead, LeadKind, LeadStatus, PriorityClass, Size, Status, Ticket, sections};
+use crate::ticket::{Approval, Kind, Lead, LeadKind, LeadStatus, PriorityClass, Size, Status, Ticket, sections};
 
 pub use render::{follow_up_text, render_follow_ups, render_human_review};
 use render::{render_feedback, render_proposal};
@@ -660,6 +660,11 @@ pub fn move_to(t: &mut Ticket, to: Status) -> Result<()> {
         bail!("{}: illegal move {from} -> {to}", t.id());
     }
     t.meta.status = to;
+    // Sent back, asked about or started over: what comes out is new to you.
+    let sent_back = from == Status::MergeReview && to == Status::ChangesRequested;
+    if sent_back || matches!(to, Status::NeedsHuman | Status::Backlog | Status::Intake | Status::Todo) {
+        t.meta.approval = None;
+    }
     t.touch();
     Ok(())
 }
@@ -991,6 +996,7 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
             move_to(t, Intake)?;
         }
         (MergeReview, HumanAction::ApproveMerge) => {
+            note_approval(t);
             move_to(t, Merging)?;
             return Ok(Effect::StartMerge);
         }
@@ -1007,6 +1013,7 @@ pub fn apply_human(t: &mut Ticket, action: HumanAction, rules: &Rules) -> Result
                 let (block, _) = render_human_review("Product manager: approved", &comments, &note, false);
                 t.append_section(sections::REVIEW_LOG, &block);
             }
+            note_approval(t);
             move_to(t, Merging)?;
             return Ok(Effect::StartMerge);
         }
@@ -1125,7 +1132,39 @@ pub fn auto_approve(t: &mut Ticket, rules: &Rules) -> Result<Effect> {
         s => bail!("{}: nothing to auto-approve in {s}", t.id()),
     };
     let effect = apply_human(t, action, rules)?;
+    t.meta.approval = None; // it wasn't you, so the gate looks again next time
     t.append_section(section, "**Approved by Dibber for you** (autonomy: nothing about it is risky).");
+    Ok(effect)
+}
+
+fn note_approval(t: &mut Ticket) {
+    if let Some(a) = &mut t.meta.approval {
+        a.given = true;
+    }
+}
+
+/// A ticket is at merge review with `now` to show you. If you approved it
+/// before a conflict sent it back and nothing in `now` is new, it merges on
+/// that approval. Otherwise it waits, and the answer is what is new.
+/// Err(empty) = it waits like any other: you hadn't approved it.
+pub fn approval_stands(t: &mut Ticket, now: Approval, rules: &Rules) -> std::result::Result<Effect, Vec<String>> {
+    let seen = t.meta.approval.replace(now.clone()).filter(|a| a.given);
+    let Some(seen) = seen else { return Err(vec![]) };
+    let mut new: Vec<String> = now.risks.into_iter().filter(|r| !seen.risks.contains(r)).collect();
+    let assumed = now.assumptions.iter().filter(|a| !seen.assumptions.contains(a)).count();
+    if assumed > 0 {
+        let s = if assumed == 1 { "a new assumption" } else { "new assumptions" };
+        new.push(format!("the coder made {s}, listed under Assumptions"));
+    }
+    if !new.is_empty() {
+        return Err(new);
+    }
+    let effect = apply_human(t, HumanAction::ApproveMerge, rules).map_err(|e| vec![format!("{e:#}")])?;
+    t.append_section(
+        sections::REVIEW_LOG,
+        "**Your approval stands.** The coder fitted this to newer work and the reviewer approved it again. \
+         Nothing you would decide on has changed.",
+    );
     Ok(effect)
 }
 
@@ -1342,6 +1381,7 @@ pub fn apply_pr_review(t: &mut Ticket, review: &crate::github::PrReview) -> Resu
             }
             t.append_section(sections::REVIEW_LOG, &block);
             t.meta.open_items = open;
+            t.meta.approval = None;
             move_to(t, Status::ChangesRequested)?;
             Ok(false)
         }
@@ -1993,6 +2033,40 @@ mod tests {
         let fx = apply_human(&mut r, HumanAction::ApproveSpec { note: String::new() }, &rules).unwrap();
         assert_eq!((r.meta.status, fx), (Status::Done, Effect::None));
         assert!(r.section(sections::SUMMARY).unwrap().contains(NOTHING_TO_BUILD));
+    }
+
+    #[test]
+    fn an_approval_stands_until_something_new_shows_up() {
+        let rules = Rules::default();
+        let now = |risks: &[&str], assumptions: &[&str]| Approval {
+            risks: risks.iter().map(|s| s.to_string()).collect(),
+            assumptions: assumptions.iter().map(|s| s.to_string()).collect(),
+            given: false,
+        };
+        let conflict = |t: &mut Ticket| {
+            apply_merge_result(t, Err("CONFLICT".into()), &rules).unwrap();
+            t.meta.status = Status::MergeReview; // fixed and reviewed again
+        };
+        let mut t = ticket(Status::MergeReview);
+        assert_eq!(approval_stands(&mut t, now(&["it's a bug fix"], &["A1"]), &rules), Err(vec![]), "not approved yet");
+        apply_human(&mut t, HumanAction::ApproveMerge, &rules).unwrap();
+        conflict(&mut t);
+        // It holds for one conflict after another.
+        for _ in 0..2 {
+            let fx = approval_stands(&mut t, now(&["it's a bug fix"], &["A1"]), &rules);
+            assert_eq!((fx, t.meta.status), (Ok(Effect::StartMerge), Status::Merging));
+            t.meta.merge_attempts = 0;
+            conflict(&mut t);
+        }
+        let new = approval_stands(&mut t, now(&["it adds no tests"], &["A1", "A2"]), &rules).unwrap_err();
+        assert!(new[0] == "it adds no tests" && new[1].contains("a new assumption"), "{new:?}");
+        assert_eq!(t.meta.status, Status::MergeReview);
+        // Your own change request ends it.
+        apply_human(&mut t, HumanAction::ApproveMerge, &rules).unwrap();
+        conflict(&mut t);
+        apply_human(&mut t, HumanAction::RequestChanges { comment: "no".into() }, &rules).unwrap();
+        t.meta.status = Status::MergeReview;
+        assert_eq!(approval_stands(&mut t, now(&[], &[]), &rules), Err(vec![]));
     }
 
     #[test]

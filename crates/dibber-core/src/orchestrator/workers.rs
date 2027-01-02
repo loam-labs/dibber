@@ -157,11 +157,15 @@ impl Orchestrator {
         let code_role = matches!(role, Role::Coder | Role::Reviewer);
         let base_ref = if code_role { self.base_ref() } else { String::new() };
         let project = &self.cfg.project;
+        let mut newer_work = None;
         let root = match role {
             Role::Coder | Role::Reviewer => {
                 let path = self.worktree_path(t.id());
                 let branch = t.meta.branch.clone().context("ticket has no branch")?;
                 git::ensure_worktree(&repo, &path, &branch, &base_ref)?;
+                if role == Role::Coder && t.meta.claimed_from == Some(Status::ChangesRequested) {
+                    newer_work = self.start_from_latest(t.id(), &path, &base_ref);
+                }
                 if role == Role::Coder {
                     self.place_placeholders(t.id(), &path)?;
                 }
@@ -169,7 +173,8 @@ impl Orchestrator {
             }
             _ => repo.clone(),
         };
-        let mut attachments = vec![];
+        let mut attachments: Vec<(String, String)> =
+            newer_work.map(|text| ("Newer work in your branch".to_string(), text)).into_iter().collect();
         let mut images = vec![];
         if role == Role::Reviewer {
             let branch = t.meta.branch.as_deref().unwrap_or_default();
@@ -271,6 +276,43 @@ impl Orchestrator {
             images: step,
             first_look: (role == Role::Reviewer).then(|| roles::load_prompt("review_look", &repo)).transpose()?,
         })
+    }
+
+    /// A fix round starts from the base as it is now, so the coder fixes, and
+    /// you see, the app as it will ship. What the coder should know about it,
+    /// if anything came in. Work left by an earlier run is not touched.
+    fn start_from_latest(&self, id: &str, worktree: &Path, base: &str) -> Option<String> {
+        if !git::dirty_files(worktree, &format!("{DIBBER_DIR}/")).is_ok_and(|d| d.is_empty()) {
+            return None;
+        }
+        match git::merge_into_worktree(worktree, base) {
+            Ok(Ok(false)) => None,
+            Ok(Ok(true)) => {
+                self.emit(Event::Info(format!("{id}: merged {base} into the branch before the next round")));
+                Some(format!(
+                    "Dibber merged `{base}` into your branch: other tickets landed since your last round, and \
+                     their work is in your files now. Nothing conflicted. Read again what you change, and look \
+                     at the screens it shares with them."
+                ))
+            }
+            Ok(Err(files)) => {
+                self.emit(Event::Info(format!(
+                    "{id}: the next round starts with newer work from {base}, which conflicts in {}",
+                    files.join(", ")
+                )));
+                Some(format!(
+                    "Other tickets landed since your last round. Dibber started the merge of `{base}` in your \
+                     worktree and left conflict markers in: {}. Resolve them first, by editing the files (skill \
+                     `merge-conflicts`), then do what the review asks. Dibber finishes the merge when you submit.",
+                    files.join(", ")
+                ))
+            }
+            // The merge step tries again and says what is wrong.
+            Err(e) => {
+                self.emit(Event::Info(format!("{id}: couldn't bring {base} into the branch yet: {e:#}")));
+                None
+            }
+        }
     }
 
     /// A worker reported back: apply its outcome through the rails.
@@ -418,6 +460,7 @@ impl Orchestrator {
     pub(super) fn autonomy_gate(&self, t: &mut Ticket, effect: Effect) -> Effect {
         let a = &self.cfg.project.autonomy;
         let x = crate::review::ticket_signals(&self.cfg.repo, t);
+        let mut new = vec![];
         let (gate, mut risks) = match t.meta.status {
             Status::SpecReview => (
                 a.spec_review,
@@ -430,6 +473,23 @@ impl Orchestrator {
                 let branch = t.meta.branch.clone().unwrap_or_default();
                 let has_checks = !self.cfg.project.checks.is_empty();
                 let risks = crate::review::merge_risks(&self.cfg.repo, &self.base_ref(), &branch, t, x, has_checks, a);
+                if let Ok((risks, _)) = &risks
+                    && t.meta.kind != Kind::Asset
+                {
+                    let bugs = t.meta.follow_ups.iter().filter(|l| l.kind == LeadKind::Bug && !l.risk);
+                    let now = Approval {
+                        risks: autonomy::lasting(risks)
+                            .into_iter()
+                            .chain(bugs.map(|l| format!("the {} noted a bug: {}", l.from, l.title)))
+                            .collect(),
+                        assumptions: assumptions::ids(&assumptions::load(&self.cfg.repo), t.id()),
+                        given: false,
+                    };
+                    match workflow::approval_stands(t, now, &self.rules) {
+                        Ok(fx) => return fx,
+                        Err(why) => new = why,
+                    }
+                }
                 (
                     a.merge_review,
                     match risks {
@@ -440,6 +500,10 @@ impl Orchestrator {
             }
             _ => return effect,
         };
+        if !new.is_empty() {
+            workflow::note_waiting(t, &[format!("this is new since you approved it: {}", new.join("; "))]);
+            return effect;
+        }
         if gate == Gate::Always {
             return effect;
         }

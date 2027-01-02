@@ -138,6 +138,24 @@ fn risk(dim: Dimension, why: impl Into<String>) -> Risk {
     Risk { dim, why: why.into() }
 }
 
+/// The reasons that are about the work itself: what it touches, deletes or
+/// leaves untested. How long it took and how many lines it has are left out,
+/// because settling a conflict changes those without changing the work.
+pub fn lasting(risks: &[Risk]) -> Vec<String> {
+    risks
+        .iter()
+        .filter(|r| match r.dim {
+            Dimension::Damage | Dimension::Reversibility => true,
+            Dimension::BlastRadius => r.why.starts_with(SENSITIVE),
+            Dimension::Complexity => false,
+        })
+        .map(|r| r.why.clone())
+        .collect()
+}
+
+/// How the risk of touching [`Autonomy::sensitive_paths`] starts.
+const SENSITIVE: &str = "it touches sensitive files";
+
 /// The reasons, one line per dimension in a fixed order:
 /// "damage: it's a bug fix and it adds no tests".
 pub fn grouped(risks: &[Risk]) -> Vec<String> {
@@ -365,7 +383,7 @@ pub fn merge_risk_list(t: &Ticket, changed: &[String], has_checks: bool, x: &Sig
         out.push(risk(Reversibility, format!("it touches one-way files: {}", listed(&one_way))));
     }
     if !wide.is_empty() {
-        out.push(risk(BlastRadius, format!("it touches sensitive files: {}", listed(&wide))));
+        out.push(risk(BlastRadius, format!("{SENSITIVE}: {}", listed(&wide))));
     }
     out
 }

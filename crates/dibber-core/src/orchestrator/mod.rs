@@ -78,7 +78,7 @@ use crate::setup::{self, GitSetup};
 use crate::shots;
 use crate::skillsmith;
 use crate::tdd;
-use crate::ticket::{Kind, LeadKind, LeadStatus, Priority, PriorityClass, Status, Ticket, sections};
+use crate::ticket::{Approval, Kind, LeadKind, LeadStatus, Priority, PriorityClass, Status, Ticket, sections};
 use crate::tools::ToolCtx;
 use crate::trust;
 use crate::walkthrough;
