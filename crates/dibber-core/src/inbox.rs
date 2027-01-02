@@ -18,7 +18,7 @@ use crate::config::PriorityConfig;
 use crate::escalation::{Answer, Question};
 use crate::forecast::Estimates;
 use crate::priority;
-use crate::ticket::{Status, Ticket, sections};
+use crate::ticket::{Lead, LeadKind, LeadStatus, Status, Ticket, sections};
 use crate::workflow::{self, HumanAction, ReviewVerdict};
 
 /// Statuses where the ball is in your court.
@@ -46,6 +46,8 @@ pub struct Item {
     pub ask: String,
     /// One line of context: the question, the recommendation, why it waits.
     pub detail: String,
+    /// For a merge: what to know before you approve it, most important first.
+    pub brief: Vec<BriefLine>,
     /// Other tickets that can't go on until you act.
     pub blocks: usize,
     /// Expected agent time of the work waiting on this decision: its own
@@ -63,6 +65,60 @@ pub struct Item {
     /// Decisions that need words: `RejectSpec` / `RequestChanges` with
     /// your note as the comment.
     pub send_back: Option<SendBack>,
+}
+
+/// One thing to know before you approve a merge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BriefLine {
+    pub label: &'static str,
+    pub text: String,
+}
+
+/// At most this many concerns, faults or assumptions each: the ticket has them all.
+const BRIEF_MAX: usize = 4;
+
+/// What a merge gives you, and what the agents know about it that you would
+/// want to: the reviewer's concerns, faults left for later, and the product
+/// decisions nobody asked you about.
+pub fn brief(t: &Ticket) -> Vec<BriefLine> {
+    if t.meta.status != Status::MergeReview {
+        return vec![];
+    }
+    let mut out = vec![];
+    let mut add = |label, texts: Vec<String>| {
+        let more = texts.len().saturating_sub(BRIEF_MAX);
+        out.extend(texts.into_iter().take(BRIEF_MAX).map(|text| BriefLine { label, text }));
+        if more > 0 {
+            out.push(BriefLine { label, text: format!("{more} more on the ticket.") });
+        }
+    };
+    let summary = t.section(sections::SUMMARY).unwrap_or("").split("\n\n").next().unwrap_or("").trim();
+    if !summary.is_empty() {
+        add("What you get", vec![short(summary)]);
+    }
+    let open = || t.meta.follow_ups.iter().filter(|l| l.status == LeadStatus::Open);
+    let told = |l: &Lead| short(&format!("{}. {}", l.title.trim().trim_end_matches('.'), l.note.trim()));
+    add("Look at this", open().filter(|l| l.risk).map(told).collect());
+    add("Known fault", open().filter(|l| !l.risk && l.kind == LeadKind::Bug).map(told).collect());
+    // The ones that are costly to undo come first. You have seen the ones you decided on.
+    let section = t.section(sections::ASSUMPTIONS).unwrap_or("");
+    let ending = |end: &str| -> Vec<String> {
+        let texts = section.lines().filter_map(|l| l.strip_prefix("- **")?.split_once("** ")?.1.strip_suffix(end));
+        texts.map(short).collect()
+    };
+    add("Assumed", [ending(" One-way, waiting for your review."), ending(" Noted.")].concat());
+    out
+}
+
+/// One paragraph, cut at a word when it is too long for a card.
+fn short(text: &str) -> String {
+    const MAX: usize = 320;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= MAX {
+        return text;
+    }
+    let cut: String = text.chars().take(MAX).collect();
+    format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head).trim_end_matches([',', '.', ';', ':']))
 }
 
 /// One decision made from the Inbox with a key press.
@@ -242,6 +298,7 @@ pub fn items<'a>(board: impl IntoIterator<Item = &'a Ticket>, cfg: &PriorityConf
                 status: t.meta.status,
                 ask,
                 detail,
+                brief: brief(t),
                 blocks: dependents.len() + held,
                 held_secs: own + dependents.iter().map(|d| est.agent_secs(d.meta.size)).sum::<f64>(),
                 score: priority::score(t, cfg).score,
@@ -378,6 +435,7 @@ mod tests {
     use super::*;
     use crate::escalation::{Choice, Escalation};
     use crate::ticket::Kind;
+    use crate::workflow::FollowUp;
 
     fn t(id: &str, status: Status) -> Ticket {
         Ticket::new(id, id, Kind::Task, status)
@@ -409,6 +467,52 @@ mod tests {
         assert_eq!(items[0].ask, "Decide: Keep the old format?");
         assert_eq!(items[0].detail, "Recommended: Keep");
         assert_eq!(items[2].detail, "Waits because it's size M.");
+    }
+
+    /// A wrong total was waved through because the card said only that the
+    /// forecast was uncertain. The assumption behind it stood on the ticket.
+    #[test]
+    fn a_merge_card_says_what_the_agents_know() {
+        let mut ticket = t("T-003", Status::MergeReview);
+        ticket.set_section(sections::SUMMARY, "You see your spending\nby category.\n\nOpened pull request: x");
+        ticket.set_section(
+            sections::ASSUMPTIONS,
+            "- **A1** Refunds are left out of last month. Noted.\n- **A2** Old rows stay. Confirmed.\n\
+             - **A3** Money is stored in cents. One-way, waiting for your review.",
+        );
+        let lead = |kind, title: &str, risk| FollowUp {
+            kind,
+            title: title.into(),
+            file: None,
+            line: None,
+            note: "Shows $0.".into(),
+            risk,
+        };
+        let leads = vec![
+            lead(LeadKind::Improvement, "Share a helper", false),
+            lead(LeadKind::Bug, "An empty month.", false),
+            lead(LeadKind::Bug, "Totals can be wrong", true),
+        ];
+        workflow::add_leads(&mut ticket, leads, "reviewer");
+        let lines: Vec<String> = brief(&ticket).iter().map(|l| format!("{}: {}", l.label, l.text)).collect();
+        assert_eq!(
+            lines,
+            [
+                "What you get: You see your spending by category.",
+                "Look at this: Totals can be wrong. Shows $0.",
+                "Known fault: An empty month. Shows $0.",
+                "Assumed: Money is stored in cents.",
+                "Assumed: Refunds are left out of last month.",
+            ]
+        );
+        // Long lists and long texts are cut: the ticket has the rest.
+        let many: Vec<String> = (1..=7).map(|i| format!("- **A{i}** {}. Noted.", "word ".repeat(100).trim())).collect();
+        ticket.set_section(sections::ASSUMPTIONS, many.join("\n"));
+        let assumed: Vec<BriefLine> = brief(&ticket).into_iter().filter(|l| l.label == "Assumed").collect();
+        assert_eq!((assumed.len(), assumed[4].text.as_str()), (5, "3 more on the ticket."));
+        assert!(assumed[0].text.ends_with("word…") && assumed[0].text.len() < 330, "{}", assumed[0].text);
+        ticket.meta.status = Status::Review;
+        assert!(brief(&ticket).is_empty());
     }
 
     #[test]

@@ -480,7 +480,14 @@ impl Workspace {
                 )
                 .child(div().t_strong().child(item.ask.clone()))
                 .when(!item.detail.is_empty() && !(is_focused && !item.questions.is_empty()), |d| {
-                    d.child(div().t_secondary().text_color(c.fg2).truncate().child(item.detail.clone()))
+                    // The focused card has room for all of it.
+                    d.child(
+                        div()
+                            .t_secondary()
+                            .text_color(c.fg2)
+                            .when(!is_focused, |d| d.truncate())
+                            .child(item.detail.clone()),
+                    )
                 });
             let mut card = v_flex()
                 .id(SharedString::from(format!("inbox-{i}-{id}")))
@@ -499,6 +506,9 @@ impl Workspace {
                         .child(head)
                         .child(div().flex_none().t_tertiary().text_color(c.fg3).child(meta)),
                 );
+            if is_focused && !item.brief.is_empty() {
+                card = card.child(render_brief(&item.brief, c));
+            }
             if is_focused {
                 card = card.child(self.render_inbox_actions(i, item, open, c, cx));
             } else {
@@ -657,4 +667,23 @@ fn asked_today(home: &[HomeRow]) -> String {
         1 => "1 decision asked of you today".into(),
         n => format!("{n} decisions asked of you today"),
     }
+}
+
+/// What to know before you approve: a label on the left, once per group.
+fn render_brief(lines: &[inbox::BriefLine], c: Colors) -> AnyElement {
+    let mut list = v_flex().gap(px(space::XS)).pl(px(size::DOT + space::M));
+    let mut last = "";
+    for line in lines {
+        let label = if line.label == last { "" } else { line.label };
+        last = line.label;
+        list = list.child(
+            h_flex()
+                .items_start()
+                .gap(px(space::M))
+                .t_secondary()
+                .child(div().w(px(96.)).flex_none().text_color(c.fg3).child(label))
+                .child(div().flex_1().min_w_0().text_color(c.fg).child(line.text.clone())),
+        );
+    }
+    list.into_any_element()
 }

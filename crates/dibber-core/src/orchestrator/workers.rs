@@ -118,6 +118,15 @@ impl Orchestrator {
         format!("{remote}/{base}")
     }
 
+    /// The request a ticket comes from, in the product manager's own words, so
+    /// the reviewer can hold the coder's assumptions against it.
+    fn asked_for(&self, t: &Ticket) -> Option<String> {
+        let request = self.board.get(t.meta.parent.as_deref()?)?;
+        let said = request.section(sections::CONVERSATION).unwrap_or("").trim();
+        (!said.is_empty())
+            .then(|| format!("{}: {}\n\n{}", request.id(), request.meta.title, crate::tools::truncate(said, 6000)))
+    }
+
     pub(super) fn worktree_path(&self, id: &str) -> PathBuf {
         self.cfg.worktrees_dir.join(id)
     }
@@ -183,6 +192,9 @@ impl Orchestrator {
             }
             // Numbered by new-file line, so findings can cite `file:line`.
             attachments.push(("Diff".to_string(), git::fit_diff(&git::number_diff(&diff), 60_000)));
+            if let Some(words) = self.asked_for(t) {
+                attachments.push(("What the product manager asked for".to_string(), words));
+            }
             if let Some((text, pngs)) = screenshots_for_review(t, &repo) {
                 attachments.push(("Screenshots".to_string(), text));
                 images = pngs;
