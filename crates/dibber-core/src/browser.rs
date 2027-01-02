@@ -16,16 +16,18 @@
 //! evaluation plus a handful of DevTools calls.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use headless_chrome::browser::tab::point::Point;
+use headless_chrome::protocol::cdp::types::Event;
 use headless_chrome::protocol::cdp::{Emulation, Input, Page, Runtime};
 use headless_chrome::{Browser, LaunchOptions, Tab};
 use serde::{Deserialize, Serialize};
@@ -76,6 +78,13 @@ pub enum Step {
     WaitMs { ms: u64 },
     /// Scroll an element into view.
     ScrollTo { selector: String },
+    /// How to answer the next dialog the page opens (`confirm`, `prompt`...).
+    /// Comes before the step that opens it; without one the answer is OK.
+    Dialog {
+        accept: bool,
+        #[serde(default)]
+        text: Option<String>,
+    },
 }
 
 /// Whether and how `check` takes a screenshot.
@@ -120,6 +129,8 @@ pub struct PageReport {
     pub text: String,
     /// What the `js` steps returned.
     pub answers: Vec<String>,
+    /// The dialogs the page opened, and how they were answered.
+    pub dialogs: Vec<String>,
     /// Steps that couldn't be done (the rest still ran).
     pub step_errors: Vec<String>,
     pub png: Option<Vec<u8>>,
@@ -150,6 +161,9 @@ impl PageReport {
         }
         if !self.answers.is_empty() {
             out.push_str(&format!("js returned:{}\n", list(&self.answers)));
+        }
+        if !self.dialogs.is_empty() {
+            out.push_str(&format!("dialogs the page opened:{}\n", list(&self.dialogs)));
         }
         out.push_str(&format!("console errors/warnings:{}\n", list(&self.console)));
         if !self.logs.is_empty() {
@@ -428,6 +442,69 @@ pub struct Session {
     viewport: Cell<[u32; 2]>,
     /// How long the page may leave a call unanswered (`FROZEN_AFTER`).
     patience: Duration,
+    dialogs: Arc<Dialogs>,
+    /// The browser had to be closed: this session can't be used any more.
+    gone: Arc<AtomicBool>,
+}
+
+/// Answers the dialogs a page opens (`alert`, `confirm`, `prompt`, "leave this
+/// page?"). While one is open the page answers nothing, so an unanswered one
+/// stops everything that needs the browser.
+#[derive(Default)]
+struct Dialogs {
+    /// What the steps asked for, next first: OK or Cancel, and a prompt's text.
+    planned: Mutex<VecDeque<(bool, Option<String>)>>,
+    seen: Mutex<Vec<String>>,
+}
+
+/// A page that keeps asking until it hears "no" gets one after this many.
+const MAX_DIALOGS: usize = 20;
+
+impl Dialogs {
+    /// Answer every dialog of `tab` from now on.
+    fn watch(tab: &Arc<Tab>) -> Result<Arc<Self>> {
+        let (dialogs, page) = (Arc::new(Self::default()), Arc::downgrade(tab));
+        let on_event = dialogs.clone();
+        tab.add_event_listener(Arc::new(move |event: &Event| {
+            if let (Event::PageJavascriptDialogOpening(opened), Some(tab)) = (event, page.upgrade()) {
+                let (accept, text) = on_event.answer(&opened.params);
+                let _ = tab.call_method(Page::HandleJavaScriptDialog { accept, prompt_text: text });
+            }
+        }))?;
+        Ok(dialogs)
+    }
+
+    /// The answer to one dialog, noted for the report.
+    fn answer(&self, dialog: &Page::events::JavascriptDialogOpeningEventParams) -> (bool, Option<String>) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let planned = self.planned.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+        let (accept, text) = planned.unwrap_or((seen.len() < MAX_DIALOGS, None));
+        // A prompt left alone gives back what it suggested.
+        let text = text.or_else(|| dialog.default_prompt.clone()).filter(|_| accept);
+        let kind = match dialog.Type {
+            Page::DialogType::Alert => "alert",
+            Page::DialogType::Confirm => "confirm",
+            Page::DialogType::Prompt => "prompt",
+            Page::DialogType::Beforeunload => "leave this page?",
+        };
+        if seen.len() <= MAX_DIALOGS {
+            let typed = text.as_ref().filter(|t| !t.is_empty()).map(|t| format!(" with {t:?}")).unwrap_or_default();
+            let button = if accept { "OK" } else { "Cancel" };
+            seen.push(format!("{kind} {:?}, answered {button}{typed}", truncate(&dialog.message, 300)));
+        }
+        (accept, text)
+    }
+
+    fn plan(&self, accept: bool, text: Option<String>) {
+        self.planned.lock().unwrap_or_else(PoisonError::into_inner).push_back((accept, text));
+    }
+
+    /// The dialogs since the last call, and how many planned answers went unused.
+    fn take(&self) -> (Vec<String>, usize) {
+        let seen = std::mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner));
+        let unused = std::mem::take(&mut *self.planned.lock().unwrap_or_else(PoisonError::into_inner)).len();
+        (seen, unused)
+    }
 }
 
 /// A page that doesn't answer for this long is stuck in a script. No step
@@ -436,25 +513,42 @@ const FROZEN_AFTER: Duration = Duration::from_secs(30);
 const FROZEN: &str = "the page froze: a script ran without ever ending, so Dibber stopped it. Look for a loop that \
                       never ends, in the app or in the script you ran. Open the page again before you go on";
 
-/// Stops a script that never ends. Without it the call waits an hour, with
-/// everything that needs the browser behind it. Ends when dropped.
+/// Close the browser after this many silent waits in a row. Not sooner: an app
+/// that builds its first page on demand can be slow to answer.
+const GIVE_UP_AFTER: u32 = 3;
+
+/// Stops a script that never ends, and closes the browser if the page stays
+/// stuck after that. Without it the call waits an hour, with everything that
+/// needs the browser behind it. Ends when dropped.
 struct Watch {
     alive: mpsc::Sender<()>,
     froze: Arc<AtomicBool>,
 }
 
 impl Watch {
-    fn new(tab: &Arc<Tab>, patience: Duration) -> Self {
+    fn new(session: &Session) -> Self {
         let (alive, news) = mpsc::channel();
-        let (tab, froze) = (tab.clone(), Arc::new(AtomicBool::new(false)));
+        let (tab, froze) = (session.tab.clone(), Arc::new(AtomicBool::new(false)));
+        let (pid, patience, gone) = (session._browser.get_process_id(), session.patience, session.gone.clone());
         let flag = froze.clone();
         std::thread::spawn(move || {
+            let mut silent = 0;
             loop {
                 match news.recv_timeout(patience) {
-                    Ok(()) => {}
+                    Ok(()) => silent = 0,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        silent += 1;
                         flag.store(true, Ordering::Relaxed);
-                        let _ = tab.call_method(Runtime::TerminateExecution(None));
+                        if silent == 1 {
+                            // Its own thread: a stuck page may not answer this either.
+                            let tab = tab.clone();
+                            std::thread::spawn(move || tab.call_method(Runtime::TerminateExecution(None)).is_ok());
+                        } else if silent == GIVE_UP_AFTER
+                            && !gone.swap(true, Ordering::Relaxed)
+                            && let Some(pid) = pid
+                        {
+                            stop_process(pid); // every call still waiting for it fails now
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -468,6 +562,18 @@ impl Watch {
         let _ = self.alive.send(());
         if self.froze.swap(false, Ordering::Relaxed) { bail!(FROZEN) } else { Ok(()) }
     }
+}
+
+/// Stop the browser with this process id, and its helpers on Windows.
+fn stop_process(pid: u32) {
+    let pid = pid.to_string();
+    let mut cmd = crate::proc::command(if cfg!(windows) { "taskkill" } else { "kill" });
+    if cfg!(windows) {
+        cmd.args(["/PID", &pid, "/T", "/F"])
+    } else {
+        cmd.args(["-KILL", &pid])
+    };
+    let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// Injected into every page before its own scripts: records console errors,
@@ -649,6 +755,7 @@ impl Session {
             include_command_line_api: None,
             run_immediately: None,
         })?;
+        let dialogs = Dialogs::watch(&tab)?;
         let files = if preview.is_none() { FilesServer::start(root).ok() } else { None };
         let s = Self {
             tab,
@@ -658,10 +765,17 @@ impl Session {
             files,
             viewport: Cell::new([w, h]),
             patience: FROZEN_AFTER,
+            dialogs,
+            gone: Arc::default(),
         };
         // The window size includes browser chrome; pin the page area itself.
         s.set_viewport(w, h, false)?;
         Ok(s)
+    }
+
+    /// Was the browser closed because it stopped answering?
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
     }
 
     /// Resize the page area, e.g. to check a mobile layout. Stays until changed.
@@ -739,7 +853,8 @@ impl Session {
 
     /// Open `target` (or stay on the current page), run `steps`, report.
     pub fn check(&self, target: Option<&str>, steps: &[Step], capture: Capture) -> Result<PageReport> {
-        let watch = Watch::new(&self.tab, self.patience);
+        let watch = Watch::new(self);
+        self.dialogs.take(); // only what this call does counts
         // Nothing open yet: no target means the home page, not about:blank.
         let target =
             target.filter(|t| !t.trim().is_empty()).or_else(|| (self.tab.get_url() == "about:blank").then_some("/"));
@@ -764,6 +879,12 @@ impl Session {
                 step_errors.push(format!("step {} {}: {e:#}", i + 1, serde_json::to_string(step).unwrap_or_default()));
                 break; // later steps usually depend on this one
             }
+        }
+        let (dialogs, unused) = self.dialogs.take();
+        if unused > 0 {
+            step_errors.push(
+                "no dialog opened after a dialog step. It has to come before the step that opens the dialog".into(),
+            );
         }
         let raw = self.tab.evaluate(REPORT, false)?.value.context("page report was empty")?;
         let v: Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
@@ -794,6 +915,7 @@ impl Session {
             controls: strings("controls"),
             text: truncate(v["text"].as_str().unwrap_or_default().trim(), 4000),
             answers,
+            dialogs,
             step_errors,
             png,
         })
@@ -821,7 +943,7 @@ impl Session {
     /// Open `url` and return the page's HTML after its scripts have run
     /// (`fetch_url` on pages built by scripts).
     pub fn rendered_html(&self, url: &str) -> Result<String> {
-        let _watch = Watch::new(&self.tab, self.patience);
+        let _watch = Watch::new(self);
         self.tab.navigate_to(url).with_context(|| format!("opening {url}"))?;
         self.tab.wait_until_navigated().with_context(|| format!("loading {url}"))?;
         self.settle();
@@ -905,6 +1027,7 @@ impl Session {
                 let css = self.mark(Some(selector), None)?;
                 self.tab.find_element(&css)?.scroll_into_view()?;
             }
+            Step::Dialog { accept, text } => self.dialogs.plan(*accept, text.clone()),
         }
         Ok(())
     }
@@ -1242,6 +1365,83 @@ mod tests {
         let r = s.check(Some("/"), &parse(r#"[{"action":"js","script":"1 + 1"}]"#), Capture::None).unwrap();
         assert!(r.answers == ["2"] && r.step_errors.is_empty(), "{r:?}");
         drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app asked "Delete this?" and nothing answered: every later call found
+    /// the browser busy, and the run stood still for 20 minutes.
+    #[test]
+    fn dialogs_are_answered_and_reported() {
+        if find_browser("").is_err() {
+            eprintln!("skipping: no Chrome/Edge/Chromium installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dibber-dialogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<title>Ask</title><p id="o">kept</p><script>const say = t => o.textContent = t;</script>
+               <button onclick="say(confirm('Delete it?') ? 'deleted' : 'still here')">Delete</button>
+               <button onclick="say('hi ' + prompt('Your name?', 'nobody'))">Name</button>
+               <button onclick="while (confirm('Again?')); say('enough')">Nag</button>"#,
+        )
+        .unwrap();
+        let s = Session::launch(&PreviewConfig::default(), None, &dir).unwrap();
+        let look = |steps: &str| s.check(Some("/"), &parse(steps), Capture::Viewport).unwrap();
+
+        let r = look(r#"[{"action":"click","text":"Delete"}]"#);
+        assert!(r.text.contains("deleted") && r.step_errors.is_empty(), "{r:?}");
+        assert!(r.to_text().contains("- confirm \"Delete it?\", answered OK"), "{}", r.to_text());
+
+        let r = look(r#"[{"action":"dialog","accept":false},{"action":"click","text":"Delete"}]"#);
+        assert!(r.text.contains("still here"), "{r:?}");
+        assert_eq!(r.dialogs, ["confirm \"Delete it?\", answered Cancel"]);
+
+        let r = look(r#"[{"action":"dialog","accept":true,"text":"Ada"},{"action":"click","text":"Name"}]"#);
+        assert!(r.text.contains("hi Ada"), "{r:?}");
+        assert!(look(r#"[{"action":"click","text":"Name"}]"#).text.contains("hi nobody"));
+
+        // One that asks until it hears no gets a no in the end.
+        let r = look(r#"[{"action":"click","text":"Nag"}]"#);
+        assert!(r.text.contains("enough") && r.dialogs.len() == MAX_DIALOGS + 1, "{r:?}");
+
+        // An answer given too late says so, and doesn't wait for the next call.
+        let r = look(r#"[{"action":"click","text":"Delete"},{"action":"dialog","accept":false}]"#);
+        assert!(r.step_errors[0].contains("before the step that opens"), "{r:?}");
+        assert!(look(r#"[{"action":"click","text":"Delete"}]"#).text.contains("deleted"));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When stopping the script doesn't help, the browser is closed, so that
+    /// nothing keeps waiting for it.
+    #[test]
+    fn a_page_that_stays_stuck_costs_the_browser_not_the_run() {
+        if find_browser("").is_err() {
+            eprintln!("skipping: no Chrome/Edge/Chromium installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dibber-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<title>Stuck</title>").unwrap();
+        let mut s = Session::launch(&PreviewConfig::default(), None, &dir).unwrap();
+        s.patience = Duration::from_secs(2);
+        // Paused in a debugger nobody continues: the page answers nothing.
+        let pause = headless_chrome::protocol::cdp::Debugger::Enable { max_scripts_cache_size: None };
+        s.tab.call_method(pause).unwrap();
+        let ctx = crate::tools::ToolCtx::new(&dir, vec![]);
+        *ctx.browser.lock().unwrap() = Some(s);
+        let look = |args| crate::tools::Tool::run(&crate::tools::browser::CheckPage, args, &ctx);
+        let start = Instant::now();
+        let Err(stuck) = look(serde_json::json!({"target": "/", "js": "debugger"})) else { panic!("it answered") };
+        assert!(stuck.to_string().contains("starts a fresh one"), "{stuck:#}");
+        assert!(start.elapsed() < Duration::from_secs(40), "{:?}", start.elapsed());
+        // The next call works, in a new browser.
+        let Ok(crate::tools::ToolResult::Output(seen)) = look(serde_json::json!({"target": "/"})) else { panic!() };
+        assert!(seen.contains("title: Stuck"), "{seen}");
+        ctx.close_browser();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

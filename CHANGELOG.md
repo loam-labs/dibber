@@ -96,6 +96,11 @@ Dibber is pre-1.0: anything can change between 0.x releases.
 - Agents can use what is drawn on a canvas, such as a game, a map or a chart.
   `check_page` clicks, moves and drags the mouse at a point, and can run
   JavaScript in the page.
+- Agents can use pages that ask "Are you sure?". Dibber answers the question and
+  tells the agent what it said, and the agent can choose Cancel. Such a page used
+  to stop the whole run for many minutes.
+- A page that stays stuck no longer holds up the run. Dibber closes the browser
+  and starts a fresh one the next time the agent looks.
 - Placeholder images have a colour of their own and a grid, so a stretched or
   far too large picture shows before the real one is in.
 - Dibber learns each model's context window from the server instead of

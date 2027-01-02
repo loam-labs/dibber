@@ -638,7 +638,12 @@ impl WebRun {
             let cfg = PreviewConfig { browser: self.browser_path.clone(), ..PreviewConfig::default() };
             *guard = Some(crate::browser::Session::launch(&cfg, None, &std::env::temp_dir())?);
         }
-        guard.as_ref().unwrap().rendered_html(url)
+        let session = guard.as_ref().unwrap();
+        let html = session.rendered_html(url);
+        if session.is_gone() {
+            *guard = None; // the next page starts a fresh one
+        }
+        html
     }
 
     /// Close the browser, if this run started one.
