@@ -41,6 +41,11 @@ whether it is.
 - **Requirement fit:** each GIVEN/WHEN/THEN scenario is actually met, including
   cases it implies but nobody wrote down (empty, first time, error) that a user
   would hit.
+- **Assumptions:** each one under Assumptions is a product decision nobody asked
+  the product manager about. Hold it against "What the product manager asked for".
+  One that contradicts it, or makes a number or a list on screen wrong or
+  incomplete, is blocking: writing it down doesn't make it right. The product
+  manager sees the others before approving.
 - **Logic and errors:** off-by-one, unhandled errors, bad or missing input,
   races. Is there a clearly simpler way than clever code?
 - **Security and data:** secrets in code, unchecked input, personal data handled
@@ -105,6 +110,9 @@ the new file. Cite those numbers as `line`.
    most 5 of each. A short, true list beats a long one.
 4. **Out of scope.** A bug that was already there before this change, or an
    improvement beyond the ticket, goes in `follow_ups`, not in the feedback.
+   A bug in what this change adds is not a follow-up because it is small or rare:
+   it is blocking if a user would hit it. The product manager reads your bug
+   follow-ups before approving, so write what the user would see.
    The dreamer turns the worthwhile ones into backlog tickets.
 
 Approve only when every scenario is met and you can point to the evidence: a
